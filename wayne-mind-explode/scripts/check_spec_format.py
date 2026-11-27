@@ -7,8 +7,10 @@
 
 Covers only what a machine can decide: the bounded sections downstream stages
 parse, the R/D contracts, the narrative/appendix split, architectural layering,
-and the prose habits with a measurable signature. Everything else in the
-contract is a human review item and is deliberately absent here.
+and the prose habits with a measurable signature; in a repository with site
+matrices under `docs/current_status/coupling/`, also the `## Coupling impact`
+table. Everything else in the contract is a human review item and is
+deliberately absent here.
 
 Usage:
     uv run check_spec_format.py <spec.md> [--compare <original.md>]
@@ -46,6 +48,14 @@ NARRATIVE = (
 )
 
 DIVIDER = "# Appendices"
+COUPLING_HEADING = "## Coupling impact"
+COUPLING_COLUMNS = (
+    "Sites and DPs touched",
+    "New FR×DP cells and connascence",
+    "Tables written and owner",
+    "Hot-deploy overlap",
+)
+COUPLING_DIR = Path("docs/current_status/coupling")
 
 
 def section(text: str, name: str) -> str:
@@ -147,6 +157,77 @@ def check_prose(text: str) -> list[str]:
     return findings
 
 
+def governed(spec: Path, cwd: Path) -> Path | None:
+    """The nearest ancestor of the spec, then of the cwd, that keeps site matrices."""
+    for start in (spec.resolve().parent, cwd.resolve()):
+        for root in (start, *start.parents):
+            if any((root / COUPLING_DIR).glob("*.matrix.json")):
+                return root
+    return None
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _is_row(line: str) -> bool:
+    return line.strip().startswith("|")
+
+
+def _is_delimiter(line: str) -> bool:
+    return _is_row(line) and all(re.fullmatch(r":?-+:?", cell) for cell in _cells(line))
+
+
+def _column_key(cell: str) -> str:
+    return re.sub(r"\s+", " ", cell.strip().lower()).replace("×", "x")
+
+
+def _table_findings(body: str) -> list[str]:
+    lines = body.splitlines()
+    rows = [i for i, line in enumerate(lines) if _is_row(line)]
+    if not rows:
+        return [f"{COUPLING_HEADING} has no markdown table"]
+    head = rows[0]
+    if head + 1 >= len(lines) or not _is_delimiter(lines[head + 1]):
+        return [f"{COUPLING_HEADING} table header is not followed by a delimiter row"]
+    findings: list[str] = []
+    found = _cells(lines[head])
+    if [_column_key(c) for c in found] != [_column_key(c) for c in COUPLING_COLUMNS]:
+        findings.append(
+            f"{COUPLING_HEADING} table header must be {', '.join(COUPLING_COLUMNS)}; found {', '.join(found)}"
+        )
+    data = []
+    for line in lines[head + 2:]:
+        if not _is_row(line):
+            break
+        data.append(_cells(line))
+    if not any(len(row) == 4 for row in data):
+        findings.append(f"{COUPLING_HEADING} table has no data row with four cells")
+    return findings
+
+
+def check_coupling_impact(text: str) -> list[str]:
+    """`## Coupling impact` above the divider: template header, delimiter, one four-cell row."""
+    masked = re.sub(
+        r"(?ms)^```.*?^```",
+        lambda match: re.sub(r"[^\n]", " ", match.group()),
+        text,
+    )
+    split = re.search(rf"^{re.escape(DIVIDER)}\b", masked, re.M)
+    head_end = split.start() if split else len(text)
+    head_masked, tail_masked = masked[:head_end], masked[head_end:]
+    heading = re.compile(rf"^{re.escape(COUPLING_HEADING)}\b", re.M)
+    match = heading.search(head_masked)
+    if match is None:
+        if heading.search(tail_masked):
+            return [f"{COUPLING_HEADING} sits below the divider"]
+        return [f"omits {COUPLING_HEADING}"]
+    rest = text[match.end():head_end]
+    rest_masked = head_masked[match.end():]
+    nxt = re.search(r"(?m)^#{1,2} ", rest_masked)
+    return _table_findings(strip_code(rest[: nxt.start()] if nxt else rest))
+
+
 def report(label: str, findings: list[str]) -> bool:
     if findings:
         logger.error(f"{label}: {len(findings)} finding(s)")
@@ -168,6 +249,13 @@ def main(spec: Path, compare: Path | None, verbose: bool) -> None:
 
     text = spec.read_text(encoding="utf-8")
     logger.info(f"checking {spec} ({len(text.splitlines())} lines)")
+    root = governed(spec, Path.cwd())
+    if root is None:
+        logger.info(
+            f"coupling impact: not required (no {COUPLING_DIR}/*.matrix.json above {spec.resolve()} or {Path.cwd()})"
+        )
+    else:
+        logger.info(f"coupling impact: required (site matrices under {root})")
 
     split_findings, head_lines, tail_lines = check_split(text)
     layer_findings, levels = check_layering(text)
@@ -179,6 +267,7 @@ def main(spec: Path, compare: Path | None, verbose: bool) -> None:
         report("narrative/appendix split", split_findings),
         report("architecture layering", layer_findings),
         report("prose", check_prose(text)),
+        root is None or report("coupling impact", check_coupling_impact(text)),
     ])
 
     logger.info(f"narrative {head_lines} lines / appendix {tail_lines} lines")

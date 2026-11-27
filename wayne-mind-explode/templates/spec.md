@@ -157,6 +157,14 @@ sequenceDiagram
 
 <How this is undone if it goes wrong, and what becomes unrecoverable.>
 
+## Coupling impact
+
+<Required in repositories with `docs/current_status/coupling/*.matrix.json`; delete this section elsewhere.>
+
+| Sites and DPs touched | New FR×DP cells and connascence | Tables written and owner | Hot-deploy overlap |
+| --- | --- | --- | --- |
+| <site or DP touched> | <new FR×DP cells and connascence> | <table written and its owner> | <none, or the hot-deploy overlap> |
+
 ---
 
 # Appendices
