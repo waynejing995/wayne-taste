@@ -98,12 +98,44 @@ capture_mux() {
 }
 case $mux in
 tern)
+  win_args=() info=
   if run_mux tern process "$pane" --json; then info=$mux_output alive=true
-  elif [ $? -eq 2 ]; then alive=error; fi
+  elif [ "$mux_status" -eq 2 ]; then alive=error
+  else
+    # `ls` covers one window; inspect's clients name every connected window.
+    if run_mux tern inspect --json; then
+      if windows=$(printf '%s' "$mux_output" | python3 -c '
+import base64, json, sys
+clients = json.load(sys.stdin)["clients"]
+if not isinstance(clients, list): raise ValueError("clients is not a list")
+seen = set()
+for client in clients:
+    window = client["window"]
+    if not isinstance(window, str): raise ValueError("window is not a string")
+    if window and window not in seen:
+        seen.add(window)
+        print(base64.b64encode(window.encode()).decode())
+' 2>&1); then
+        while IFS= read -r encoded; do
+          [ -n "$encoded" ] || continue
+          window=$(printf '%s' "$encoded" | base64 -d)
+          if run_mux tern process --window "$window" "$pane" --json; then
+            info=$mux_output alive=true win_args=(--window "$window")
+            break
+          elif [ "$mux_status" -eq 2 ]; then alive=error; break; fi
+        done <<< "$windows"
+      else
+        add_error "tern inspect JSON: ${windows##*$'\n'}"; alive=error
+      fi
+    else
+      [ "$mux_status" -eq 1 ] && add_error "$mux_output"
+      alive=error
+    fi
+  fi
   pid=$(printf '%s' "$info" | sed -n 's/.*"foreground": *{ *"pid": *\([0-9]*\).*/\1/p' | head -1)
   [ -z "$pid" ] && pid=$(printf '%s' "$info" | tr -d '\n' | sed -n 's/.*"foreground": *{[^}]*"pid": *\([0-9]*\).*/\1/p')
   find_agent "$pid"
-  capture_mux tern capture "$pane"; [ "$mux_status" -eq 0 ] && cap=$value || { capture_failed; cap=; }
+  capture_mux tern capture "${win_args[@]}" "$pane"; [ "$mux_status" -eq 0 ] && cap=$value || { capture_failed; cap=; }
   text=$(printf '%s' "$cap" | md5sum | cut -c1-16) ;;
 herdr)
   if run_mux herdr agent get "$pane"; then info=$mux_output alive=true
