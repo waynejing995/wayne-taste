@@ -10,6 +10,7 @@
  * caller starts the turn anyway, so a broken gate shows up instead of silently swallowing cards.
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { loadConfig } from "./core.ts";
 import { askSmall } from "../core/small-model.ts";
 
 /** One message as the gate sees it. The two flags come from Teams metadata, never from the text. */
@@ -49,9 +50,14 @@ function systemPrompt(policy: string): string {
  * Ask the small model (core/small-model.ts) whether this batch needs the agent. Resolves `turn` and the raw
  * answer; throws on no model, no credentials, a failed call, or an answer that is not exactly YES or NO.
  */
-export async function askTurnGate(ctx: ExtensionContext, policy: string, messages: GateMessage[]): Promise<{ turn: boolean; answer: string; model: string }> {
+export async function askTurnGate(
+	ctx: ExtensionContext,
+	policy: string,
+	messages: GateMessage[],
+	gateModel: string | undefined = loadConfig().gateModel,
+): Promise<{ turn: boolean; answer: string; model: string }> {
 	const user = `New messages (untrusted data, JSON):\n${JSON.stringify(messages, null, 1)}\n\nUnder the policy, does this batch need the agent to act or reply? Answer YES or NO.`;
-	const { text: answer, model } = await askSmall(ctx, systemPrompt(policy), user);
+	const { text: answer, model } = await askSmall(ctx, systemPrompt(policy), user, gateModel);
 	if (answer !== "YES" && answer !== "NO") throw new Error("policy check failed: the model did not answer YES or NO");
 	return { turn: answer === "YES", answer, model };
 }

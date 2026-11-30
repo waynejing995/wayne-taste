@@ -61,6 +61,11 @@ interface TeamsConfig {
 	unreadPollSec: number;
 	/** Post ACK and the agent's answer to the self-chat for my omp:/pi: commands from a watched chat. */
 	selfReply: boolean;
+	/**
+	 * The small model that answers the turn gate and the schedule judge: an omp role (`@tiny`, `@smol`, `@task`) or
+	 * a `provider/id`. Omitted, omp uses `@tiny` and pi uses the session model. pi takes only `provider/id`.
+	 */
+	gateModel?: string;
 	/** Hard timeout for one script invocation. */
 	execTimeoutMs: number;
 	/** Seconds between polls of the chats this session watches (`teams_watch`). */
@@ -103,6 +108,8 @@ export function loadConfig(): TeamsConfig {
 		throw new Error(`teams extension: backend must be one of ${BACKENDS.join(" | ")}, got ${JSON.stringify(cfg.backend)}`);
 	if (!Number.isInteger(cfg.watchPollSec) || cfg.watchPollSec < MIN_WATCH_POLL_SEC)
 		throw new Error(`teams extension: watchPollSec must be a whole number ≥ ${MIN_WATCH_POLL_SEC}, got ${JSON.stringify(cfg.watchPollSec)}`);
+	if (cfg.gateModel !== undefined && (typeof cfg.gateModel !== "string" || cfg.gateModel.trim() === "" || cfg.gateModel !== cfg.gateModel.trim()))
+		throw new Error(`teams extension: gateModel must be a non-empty model name (a role like @tiny, or provider/id), got ${JSON.stringify(cfg.gateModel)}`);
 	return cfg;
 }
 
