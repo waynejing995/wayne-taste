@@ -78,7 +78,7 @@ capture_failed() {
 missing_target() {
 	mux=$1; text=$2
 	case $mux in
-		tern) case $text in *"no block is called"*) return 0 ;; esac ;;
+		tern) case $text in *"no block is called"*|*"no window has key"*) return 0 ;; esac ;;
 		hc) case $text in *'"kind":"not_found"'*) return 0 ;; esac ;;
 		herdr) case $text in *agent_not_found*|*pane_not_found*) return 0 ;; esac ;;
 		tmux) case $text in *"can't find pane"*|*"can't find window"*|*"can't find session"*) return 0 ;; esac ;;
@@ -102,35 +102,24 @@ tern)
   if run_mux tern process "$pane" --json; then info=$mux_output alive=true
   elif [ "$mux_status" -eq 2 ]; then alive=error
   else
-    # `ls` covers one window; inspect's clients name every connected window.
-    if run_mux tern inspect --json; then
-      if windows=$(printf '%s' "$mux_output" | python3 -c '
-import base64, json, sys
-clients = json.load(sys.stdin)["clients"]
-if not isinstance(clients, list): raise ValueError("clients is not a list")
-seen = set()
-for client in clients:
-    window = client["window"]
-    if not isinstance(window, str): raise ValueError("window is not a string")
-    if window and window not in seen:
-        seen.add(window)
-        print(base64.b64encode(window.encode()).decode())
-' 2>&1); then
-        while IFS= read -r encoded; do
-          [ -n "$encoded" ] || continue
-          window=$(printf '%s' "$encoded" | base64 -d)
-          if run_mux tern process --window "$window" "$pane" --json; then
-            info=$mux_output alive=true win_args=(--window "$window")
-            break
-          elif [ "$mux_status" -eq 2 ]; then alive=error; break; fi
-        done <<< "$windows"
-      else
-        add_error "tern inspect JSON: ${windows##*$'\n'}"; alive=error
-      fi
-    else
-      [ "$mux_status" -eq 1 ] && add_error "$mux_output"
-      alive=error
-    fi
+    # A moved pane's processes can keep a stale (empty or old) window key, so the pane's own keys are tried first, then
+    # every key any process on the host carries. Each distinct key is tried once.
+    declare -A seen_windows=()
+    window_keys=()
+    while IFS= read -r -d '' env_file; do
+      while IFS= read -r -d '' entry; do
+        case $entry in TERN_WINDOW_KEY=?*) window_keys+=("${entry#TERN_WINDOW_KEY=}") ;; esac
+      done 2>/dev/null < "$env_file"
+    done < <(grep -alZzxF -- "TERN_PANE=$pane" /proc/[0-9]*/environ 2>/dev/null)
+    while IFS= read -r -d '' entry; do window_keys+=("${entry#TERN_WINDOW_KEY=}"); done < <(grep -aozh '^TERN_WINDOW_KEY=..*' /proc/[0-9]*/environ 2>/dev/null)
+    for window in "${window_keys[@]}"; do
+      [ -n "${seen_windows[$window]+x}" ] && continue
+      seen_windows[$window]=1
+      if run_mux tern process --window "$window" "$pane" --json; then
+        info=$mux_output alive=true win_args=(--window "$window")
+        break
+      elif [ "$mux_status" -eq 2 ]; then alive=error; break; fi
+    done
   fi
   pid=$(printf '%s' "$info" | sed -n 's/.*"foreground": *{ *"pid": *\([0-9]*\).*/\1/p' | head -1)
   [ -z "$pid" ] && pid=$(printf '%s' "$info" | tr -d '\n' | sed -n 's/.*"foreground": *{[^}]*"pid": *\([0-9]*\).*/\1/p')

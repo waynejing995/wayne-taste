@@ -185,6 +185,15 @@ function makeFixture(dir) {
 			if (session) for (let i = 0; i < 250 && !fs.existsSync(`/proc/${child.pid}/fd/9`); i++) await sleep(20);
 			return child.pid;
 		},
+		async holdWindowPane(pane, key) {
+			const child = spawn("sleep", ["30"], { stdio: "ignore", env: { ...process.env, TERN_PANE: pane, TERN_WINDOW_KEY: key } });
+			f.children.push(child);
+			for (let i = 0; i < 250; i++) {
+				if (fs.readFileSync(`/proc/${child.pid}/environ`, "utf8").split("\0").includes(`TERN_PANE=${pane}`)) return child.pid;
+				await sleep(20);
+			}
+			throw new Error(`process ${child.pid} did not expose TERN_PANE=${pane}`);
+		},
 		/** A fake `tern` under HOME, which probe.sh finds first on PATH. */
 		writeTern(pid, pane) {
 			const tern = path.join(process.env.HOME, ".local", "bin", "tern");
@@ -242,7 +251,7 @@ async function withFixture(body) {
 }
 
 const MISSING = {
-	tern: { pane: "99999", command: "case \"$1\" in inspect) echo '{\"clients\":[]}' ;; *) echo \"tern process: no block is called `99999`\" >&2; exit 1 ;; esac" },
+	tern: { pane: "99999", command: "echo 'tern process: no block is called 99999' >&2; exit 1" },
 	hc: { pane: "nope-xyz", command: "echo '{\"error\":{\"kind\":\"not_found\",\"message\":\"no terminal\"}}'; exit 3" },
 	herdr: { pane: "missing-agent", command: "echo '{\"error\":{\"code\":\"agent_not_found\"}}'; exit 1" },
 	tmux: { pane: "%9999", command: "echo \"can't find pane: %9999\" >&2; exit 1" },
@@ -253,42 +262,77 @@ for (const mux of Object.keys(MISSING)) {
 		strictEqual(r.alive, false);
 	}));
 }
-await check("tern finds a moved pane and captures it in the same window", () => withFixture(async (f) => {
+await check("tern finds a pane in a non-default window from its processes' TERN_WINDOW_KEY", () => withFixture(async (f) => {
+	const pane = "987654321987";
+	const calls = path.join(f.dir, "calls");
+	await f.holdWindowPane(pane, "2");
+	const command = `echo "$*" >> '${calls}'
+case "$*" in
+  'process ${pane} --json') echo 'tern process: no block is called ${pane}' >&2; exit 1 ;;
+  'process --window 2 ${pane} --json') echo '{"foreground":{"pid":${process.pid}}}' ;;
+  'capture --window 2 ${pane}') printf 'w2 pane\\n' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac`;
+	const r = await f.probeMux("tern", pane, command);
+	strictEqual(r.alive, true);
+	strictEqual(r.text, md5("w2 pane\n"));
+	ok(fs.readFileSync(calls, "utf8").split("\n").includes(`capture --window 2 ${pane}`));
+}));
+
+await check("tern finds a moved pane whose processes carry a stale window key", () => withFixture(async (f) => {
+	const pane = "987654321991";
+	await f.holdWindowPane(pane, "");
+	await f.holdWindowPane("987654321992", "2");
+	const command = `case "$*" in
+  'process ${pane} --json') echo 'tern process: no block is called ${pane}' >&2; exit 1 ;;
+  'process --window 2 ${pane} --json') echo '{"foreground":{"pid":${process.pid}}}' ;;
+  'capture --window 2 ${pane}') printf 'moved\\n' ;;
+  'process --window '*' ${pane} --json') echo "tern process: no window has key $3, and no window is open" >&2; exit 1 ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac`;
+	const r = await f.probeMux("tern", pane, command);
+	strictEqual(r.alive, true);
+	strictEqual(r.text, md5("moved\n"));
+}));
+
+await check("tern reports gone when no process carries the pane", () => withFixture(async (f) => {
+	const pane = "987654321988";
 	const calls = path.join(f.dir, "calls");
 	const command = `echo "$*" >> '${calls}'
 case "$*" in
-  'process 123 --json') echo 'tern process: no block is called 123' >&2; exit 1 ;;
-  'inspect --json') echo '{"clients":[{"window":""},{"window":"2"},{"window":"2"}]}' ;;
-  'process --window 2 123 --json') echo '{"foreground":{"pid":${process.pid}}}' ;;
-  'capture --window 2 123') printf 'moved pane\\n' ;;
+  'process --window '*) echo "tern process: no window has key $3, and no window is open" >&2; exit 1 ;;
+  *) echo 'tern: no block is called ${pane}' >&2; exit 1 ;;
+esac`;
+	const r = await f.probeMux("tern", pane, command);
+	strictEqual(r.alive, false);
+	ok(!fs.readFileSync(calls, "utf8").split("\n").some((line) => line.startsWith("capture --window")), "no window capture for a gone pane");
+}));
+
+await check("tern another window fails stays an operational error", () => withFixture(async (f) => {
+	const pane = "987654321989";
+	await f.holdWindowPane(pane, "2");
+	const command = `case "$*" in
+  'process ${pane} --json'|'capture ${pane}') echo 'no block is called ${pane}' >&2; exit 1 ;;
+  'process --window 2 ${pane} --json') echo retry-broke >&2; exit 1 ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac`;
-	const r = await f.probeMux("tern", "123", command);
-	strictEqual(r.alive, true);
-	strictEqual(r.agent_pid, process.pid);
-	strictEqual(r.text, md5("moved pane\n"));
-	deepStrictEqual(fs.readFileSync(calls, "utf8").trim().split("\n"), ["process 123 --json", "inspect --json", "process --window 2 123 --json", "capture --window 2 123"]);
+	await failsWith(f.probeMux("tern", pane, command), "retry-broke");
 }));
 
-await check("tern reports gone only after checking other windows", () => withFixture(async (f) => {
+await check("tern reports gone when the window key no longer exists", () => withFixture(async (f) => {
+	const pane = "987654321990";
 	const calls = path.join(f.dir, "calls");
+	await f.holdWindowPane(pane, "2");
 	const command = `echo "$*" >> '${calls}'
-case "$1" in inspect) echo '{"clients":[{"window":""},{"window":"2"}]}' ;; *) echo "tern $1: no block is called 123" >&2; exit 1 ;; esac`;
-	const r = await f.probeMux("tern", "123", command);
+case "$*" in
+  'process ${pane} --json'|'capture ${pane}') echo 'no block is called ${pane}' >&2; exit 1 ;;
+  'process --window '*' ${pane} --json') echo "tern process: no window has key $3, and no window is open" >&2; exit 1 ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac`;
+	const r = await f.probeMux("tern", pane, command);
 	strictEqual(r.alive, false);
-	deepStrictEqual(fs.readFileSync(calls, "utf8").trim().split("\n"), ["process 123 --json", "inspect --json", "process --window 2 123 --json", "capture 123"]);
+	ok(fs.readFileSync(calls, "utf8").split("\n").includes(`process --window 2 ${pane} --json`));
 }));
-
-for (const [label, inspect, retry, expected] of [
-	["inspect fails", "echo inspect-broke >&2; exit 1", ":", "inspect-broke"],
-	["inspect is invalid JSON", "echo broken", ":", "tern inspect JSON"],
-	["another window fails", "echo '{\"clients\":[{\"window\":\"2\"}]}'", "echo retry-broke >&2; exit 1", "retry-broke"],
-]) {
-	await check(`tern ${label} stays an operational error`, () => withFixture(async (f) => {
-		const command = `case "$*" in 'process 123 --json'|'capture 123') echo 'no block is called 123' >&2; exit 1 ;; 'inspect --json') ${inspect} ;; 'process --window 2 123 --json') ${retry} ;; esac`;
-		await failsWith(f.probeMux("tern", "123", command), expected);
-	}));
-}
 // Real tmux 3.4 output for a gone window or session (no leading dot), and for a stopped server.
 for (const [what, line] of [["window", "can't find window: 9"], ["session", "can't find session: nosess"]]) {
 	await check(`a missing tmux ${what} is not alive`, () => withFixture(async (f) => {
