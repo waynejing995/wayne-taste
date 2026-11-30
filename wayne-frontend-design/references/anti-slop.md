@@ -38,15 +38,19 @@ Bias corrections for known LLM design defaults. Every rule here yields to an exi
 
 - **Radius lock.** One corner-radius system per product: all-sharp, all-soft (12-16px), or all-pill for interactive. A mixed system needs a stated rule ("buttons pill, cards 16, inputs 8") followed everywhere.
 - Cards only when elevation communicates real hierarchy or the card _is_ the interaction. Otherwise group with `border-t`, `divide-y`, or space.
+- **No decorative chips, badges, or nested card cages.** Do not attach non-interactive badges, pills, or category tags (rounded capsule or square/bordered box) above headings, over images, or inside cards — reserve bordered/capsule shapes for interactive controls or genuine semantic status cells in data tables/API references. Never nest bordered cards inside cards.
+- **No button walls.** Give content sections at most one primary CTA button. For mode, size, filter, or setting choices, use non-button controls (segmented toggle, tabs, radios, switches, `<select>`) instead of clusters of separate bordered buttons.
 - Tint shadows to the background hue. No pure-black shadow on light ground.
 - **Theme lock.** One theme per page/app. Sections do not invert. A single deliberate full theme switch is allowed once, only when the brief asks for it.
 
 ## 4. Layout diversification (Marketing surfaces)
 
+- **Skip a hero banner when immediacy is the point.** News front pages, blogs, dashboards, analytics consoles, documentation, search/directory indexes, utility tools, and minimalist resumes/CVs open directly into live content, masthead + story grid, workspace, or document sheet — never behind a marketing hero banner.
 - Centered hero is avoided when `DESIGN_VARIANCE > 4`. Prefer asymmetric split, left-content / right-asset, or scroll-pinned structures. Centered is fine for manifesto / launch-announcement briefs where the message is the design.
 - **Hero fits the first viewport.** Headline ≤ 2 lines, subtext ≤ 20 words and ≤ 4 lines, CTAs visible without scrolling. Hero top padding ≤ `pt-24` desktop.
 - **Hero stack ≤ 4 text elements**: (eyebrow OR brand strip OR neither), headline, subtext, CTAs (1 primary + at most 1 secondary). Trust micro-strips, pricing teasers, feature bullets, logo walls, avatar rows all move below.
 - **Eyebrow restraint.** The small uppercase wide-tracking label above every section headline is the most common AI rhythm tell. At most one per three sections. Usually the headline alone is enough.
+- **No hero KPI footer strip, decorative numbering, or fake telemetry.** Never append a 3–4 column stat/spec strip to the bottom of a hero. Never prefix headings with `01`/`02`/Roman numerals unless steps are a genuine sequence, and omit synthetic `"LIVE"` dots or `"SCROLL"` cues.
 - **Split-header ban.** "Big headline left + small explainer paragraph right" as a section header is a default tell. Stack vertically unless the right column carries a real visual or interactive element.
 - **Layout family repetition.** A layout family appears at most once per page. Eight sections need at least four families. Max 2 consecutive image+text zigzag splits; a third is a fail.
 - **Bento cells equal content count.** 5 items → 5 cells. No blank filler tile. At least 2-3 cells need real visual variation (image, pattern, tinted ground), not six white-on-white text cards.
@@ -84,6 +88,7 @@ Marketing composition rules above do not transfer. For `Application` / `Operatio
 
 - **Every animation states what it communicates**: hierarchy, storytelling, feedback, or state transition. "It looked cool" is not an answer — drop it.
 - Animate `transform` and `opacity` only. Never `top` / `left` / `width` / `height`.
+- Name explicit CSS transition properties (`140ms–240ms`, ease-out such as `cubic-bezier(0.22, 1, 0.36, 1)`); never `transition: all` / `transition-all`, `ease-in`, or idle bobbing loops.
 - Never `window.addEventListener("scroll")` or `window.scrollY` in React state. Use `useScroll` / motion values, ScrollTrigger, IntersectionObserver, or CSS `animation-timeline: view()`.
 - Never drive continuous pointer/scroll values through `useState` — motion values only, outside the render cycle.
 - `useEffect` animations need strict cleanup. GSAP work uses `gsap.context()` with `ctx.revert()`.

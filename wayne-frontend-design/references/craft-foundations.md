@@ -37,7 +37,12 @@ From a 14-16px body this yields a visibly distinct scale, not 15/16/17 mush. 14p
 
 **Weight and color do more hierarchy work than size.** A single 14px size holds three tiers through weight plus opacity — value `600/primary`, label `500/secondary`, meta `400/muted` — more cleanly than two regular weights two points apart. Build from three levers together, never size alone.
 
-Worked example, a metric. _Flat_: `Revenue` and `$48,200` both 14px regular grey in three identical boxes — no focal point. _Decided_: `REVENUE` 11px/500/muted/tracked · `$48,200` 28px/600/primary/`tabular-nums` · `↑12%` 12px/500/success. Same data, opposite legibility.
+**Quantitative type ceilings (mechanically checkable):**
+- **At most 2 font families** per project (1 versatile sans across weights, or 1 purposeful 2-font pairing). Do not add a 3rd monospace font for prices, timers, or counts — use `font-variant-numeric: tabular-nums` on the body font unless building a code, documentation, or terminal tool.
+- **At most 3 body font-size steps** below the hero (a 4th compact step is allowed only for dense dashboards or multi-column data tables). Above-the-fold hero display `<h1>` and the navbar brand wordmark are exempt, while **zero `< 13px` (`0.8125rem`) text** belongs above the fold.
+- **One consistent body scale**: render body paragraphs and body bullet/numbered lists at the same size (no oversized `.lead` splitting consecutive paragraphs, no caption-sized body bullets). Use **sentence case** for UI labels and table headers rather than tracked-out `ALL CAPS` micro-labels.
+
+Worked example, a metric. _Flat_: `Revenue` and `$48,200` both 14px regular grey in three identical boxes — no focal point. _Decided_: `Revenue` 13px/500/muted · `$48,200` 28px/600/primary/`tabular-nums` · `↑12%` 13px/500/success. Same data, opposite legibility.
 
 Squint test: if you cannot tell headline from body from label, the hierarchy is too weak.
 
@@ -80,6 +85,8 @@ Surfaces stack: a dropdown above a card above the page. Build a numbered ladder 
 - Errors do not apologise and are never vague: what happened, how to fix it.
 - An empty screen is an invitation to act, not a mood.
 - Each element does exactly one job. A label labels; an example demonstrates.
+- Lead headings (`<h1>`–`<h3>`) with user benefits rather than raw specs ("Lightweight shell", not "2.6 kg Cabin Mass"); keep headlines whole without `<br><em>` italic breaks.
+- Avoid em-dashes or spaced en-dashes in generated UI copy; always preserve user-supplied text verbatim.
 
 ## 10. Self-checks before showing
 

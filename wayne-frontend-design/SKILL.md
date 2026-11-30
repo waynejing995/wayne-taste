@@ -245,3 +245,4 @@ Extremely brief, in Chinese. Caveats and next steps only. Do not restate what yo
 - **VoltAgent awesome-design-md** — marketing/brand DESIGN.md corpus; ladder tier 3, `Marketing` only
 - **Wayne global rules** (`AGENTS.md`) — bilingual operation, KISS/DRY/YAGNI
 - **compound-engineering:agent-browser** — visual verification
+- **google-gemini/demolab `gemini-frontend-design`** (Apache-2.0) — quantitative font/size ceilings, no-hero format list, DOM-level decorative chrome bans, benefit-led copy hygiene, explicit transition discipline
