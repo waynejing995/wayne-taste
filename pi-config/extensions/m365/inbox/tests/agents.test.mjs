@@ -117,7 +117,7 @@ await check("ask maps question, options, goal and fields", () => withFixture(asy
 await check("idle and done result map output and keep the watch", () => withFixture(async (f) => {
 	await f.start();
 	f.append(f.event("idle", 1, { text: "clipped last text" }));
-	f.append(f.event("result", 2, { text: "finished", result: { status: "done", path: "/answer", version: "abc123" } }));
+	f.append(f.event("result", 2, { text: "finished", result: { status: "done", path: "/answer", version: "abc123", retro: false } }));
 	await f.tailer.poke();
 	const [idle, result] = [...f.rows.values()];
 	equal(arg(idle, "--note"), "turn ended with no new RESULT. Last output: clipped last text");
@@ -129,6 +129,29 @@ await check("idle and done result map output and keep the watch", () => withFixt
 	equal(f.observed().one.phase, "idle");
 }));
 
+await check("reporter retro result is marked and an older reporter is re-probed", () => withFixture(async (f) => {
+	await f.start([{ ...f.watched(), result: "/remote/RESULT.md" }]);
+	f.append(f.event("result", 1, { text: "retro", result: { status: "done", path: "/remote/RESULT.md", version: "event1", retro: true } }));
+	await f.tailer.poke();
+	equal(arg([...f.rows.values()][0], "--note"), "RESULT status: done (retro). Last output: retro");
+	f.append(f.event("result", 2, { text: "old reporter", result: { status: "done", path: "/remote/RESULT.md", version: "probed" } }));
+	await f.tailer.poke();
+	const row = [...f.rows.values()][1];
+	equal(arg(row, "--key"), "agents:one:result:probed");
+	equal(arg(row, "--note"), "RESULT status: done (retro). Last output: old reporter");
+}, { result: async () => ({ version: "probed", status: "done", open: "", mtime: 0, retro: true }) }));
+
+await check("an older event keeps version A when the probe has already moved to retro version B", () => withFixture(async (f) => {
+	await f.start();
+	f.append(f.event("result", 1, { text: "original", result: { status: "done", open: "event detail", path: "/remote/A.md", version: "versionA" } }));
+	await f.tailer.poke();
+	const [row] = [...f.rows.values()];
+	equal(arg(row, "--key"), "agents:one:result:versionA");
+	equal(arg(row, "--note"), "RESULT status: done. Open: event detail. Last output: original");
+	equal(arg(row, "--link"), "/remote/A.md");
+	ok(!row.join(" ").includes("versionB") && !row.join(" ").includes("probe detail"));
+}, { result: async () => ({ version: "versionB", status: "blocked", open: "probe detail", mtime: 0, retro: true }) }));
+
 await check("an old entry with generation, stamped, instance and push is read as it is and works; nothing rewrites the list", () => withFixture(async (f) => {
 	const text = YAML.stringify({ agent_watch: [
 		{ ...f.watched(), generation: "launch-0001", stamped: true, instance: "first-add", migratedGeneration: "legacy", push: true },
@@ -139,7 +162,7 @@ await check("an old entry with generation, stamped, instance and push is read as
 	await f.tailer.poke();
 	deepStrictEqual(readAgents().map((a) => [a.name, a.generation, a.stamped, a.push]), [["one", "launch-0001", true, true], ["bare", undefined, undefined, undefined]]);
 	// A reporter of an older clone still stamps a launch id on its events: it is not read.
-	f.append(f.event("result", 1, { generation: "another-launch", text: "finished", result: { status: "done", path: "/answer", version: "0000000000000001" } }));
+	f.append(f.event("result", 1, { generation: "another-launch", text: "finished", result: { status: "done", path: "/answer", version: "0000000000000001", retro: false } }));
 	f.append(f.event("idle", 2, { generation: "another-launch", text: "and again" }));
 	await f.tailer.poke();
 	deepStrictEqual([...f.rows.keys()], ["agents:one:result:0000000000000001", "agents:one:session:idle:2"]);
@@ -191,7 +214,7 @@ await check("an event of another session under the same name does not reach a li
 	const other = { pid: 99, session: "other" };
 	f.append(f.event("started", 2, other));
 	f.append(f.event("ask", 3, { ...other, ask: { kind: "ask", question: "Not yours?" } }));
-	f.append(f.event("result", 4, { ...other, text: "not this watch's", result: { status: "done", path: "/x", version: "9".repeat(16) } }));
+	f.append(f.event("result", 4, { ...other, text: "not this watch's", result: { status: "done", path: "/x", version: "9".repeat(16), retro: false } }));
 	await f.tailer.poke();
 	deepStrictEqual([...f.rows.keys()], [], "no row, so no plan of the watch fires");
 	deepStrictEqual([f.observed().one.phase, f.observed().one.agent], ["working", { pid: 17, session: "session", sessionFile: "", cwd: "" }]);
@@ -250,7 +273,7 @@ await check("an old reporter's events (no pane, no launch id) reach a --host wat
 
 await check("each RESULT version makes its row; the same version again does not; an exit makes no row", () => withFixture(async (f) => {
 	await f.start();
-	const partial = (seq, open, text) => f.event("result", seq, { text, result: { status: "partial", path: "/r", open, version: String(seq === 2 ? 1 : seq).padStart(16, "0") } });
+	const partial = (seq, open, text) => f.event("result", seq, { text, result: { status: "partial", path: "/r", open, version: String(seq === 2 ? 1 : seq).padStart(16, "0"), retro: false } });
 	f.append(partial(1, "confirm TRACE_PUBLIC_URL in prod .env", "waiting"));
 	f.append(partial(2, "confirm TRACE_PUBLIC_URL in prod .env", "still waiting, other words"));
 	await f.tailer.poke();
@@ -280,7 +303,7 @@ await check("ssh gets a validated host after -- and rejects an option-shaped hos
 
 await check("a repeated turn end of the same RESULT version is one result row and one no-result row", () => withFixture(async (f) => {
 	await f.start();
-	const event = f.event("result", 7, { text: "same", result: { status: "done", path: "/r", version: "0000000000000007" } });
+	const event = f.event("result", 7, { text: "same", result: { status: "done", path: "/r", version: "0000000000000007", retro: false } });
 	f.append(event); f.append({ ...event, seq: 8 });
 	await f.tailer.poke();
 	deepStrictEqual([...f.rows.keys()], ["agents:one:result:0000000000000007", "agents:one:session:idle:8"]);
@@ -304,7 +327,7 @@ await check("an old reporter's result event with an unchanged RESULT makes no se
 	unchanged = false;
 	await f.tailer.poke();
 	deepStrictEqual([...f.rows.values()].filter((row) => fields(row).includes("event=result")).map((row) => arg(row, "--key")).at(-1), "agents:one:result:00000000000000aa", "a changed file is a new result");
-}, { result: async () => ({ version: unchanged ? "5c0c42e3ea1fedce" : "00000000000000aa", status: "done", open: "", mtime: 0 }) }));
+}, { result: async () => ({ version: unchanged ? "5c0c42e3ea1fedce" : "00000000000000aa", status: "done", open: "", mtime: 0, retro: false }) }));
 
 await check("heartbeat and activity events add no row; activity moves the record", () => withFixture(async (f) => {
 	await f.start();
@@ -414,10 +437,10 @@ await check("unchanged rules are not reread", () => withFixture(async (f) => {
 
 await check("the same RESULT version again is a no-result row, not a second result card; an exit makes no row", () => withFixture(async (f) => {
 	await f.start();
-	f.append(f.event("result", 1, { text: "done", result: { status: "done", path: "/answer", version: "0000000000000001" } }));
+	f.append(f.event("result", 1, { text: "done", result: { status: "done", path: "/answer", version: "0000000000000001", retro: false } }));
 	await f.tailer.poke();
 	equal(f.rows.size, 1);
-	f.append(f.event("result", 2, { text: "late", result: { status: "done", path: "/answer", version: "0000000000000001" } }));
+	f.append(f.event("result", 2, { text: "late", result: { status: "done", path: "/answer", version: "0000000000000001", retro: false } }));
 	f.append(f.event("ended", 3));
 	await f.tailer.poke();
 	deepStrictEqual([...f.rows.keys()], ["agents:one:result:0000000000000001", "agents:one:session:idle:2"], "the same version is seen; the exit is no row");
@@ -521,7 +544,7 @@ await check("agent-push-smart, reporters with `prompted`: an agent-started conti
 	const name = "agent-push-smart";
 	const session = "01a1c313-0982-718e-b686-6bf23cddede2";
 	const ev = (type, seq, ts, extra = {}) => f.event(type, 1794274167959000 + seq, { name, session, ts, pid: 4059262, ...extra });
-	const done = (seq, ts, text) => ev("result", seq, ts, { text, result: { status: "done", path: "/runs/agent-push-smart/RESULT.md", version: String(seq).padStart(16, "0") } });
+	const done = (seq, ts, text) => ev("result", seq, ts, { text, result: { status: "done", path: "/runs/agent-push-smart/RESULT.md", version: String(seq).padStart(16, "0"), retro: false } });
 	await f.start([f.watched(name, "local", "2026-11-10 09:29:20")]);
 	f.append(done(72, "2026-11-10T02:35:33.557Z", "round 1 done"));
 	await f.tailer.poke();
@@ -547,7 +570,7 @@ await check("agent-push-smart 2026-11-10, the stream as written (no `prompted`):
 	// the name, and 247 was held forever with no card and no warning.
 	const name = "agent-push-smart";
 	const session = "00000000-0000-4000-8000-000000000001";
-	const result = (seq) => ({ path: "/tmp/demo/RESULT.md", status: "done", version: String(seq).padStart(16, "0") });
+	const result = (seq) => ({ path: "/tmp/demo/RESULT.md", status: "done", version: String(seq).padStart(16, "0"), retro: false });
 	const real = (seq, type, ts) => ({ v: 1, ts, name, host: "example-host", pid: 1001, session, seq: 1794274167959000 + seq, type, ...(type === "result" ? { result: result(seq) } : {}) });
 	const key = (seq) => `agents:${name}:result:${String(seq).padStart(16, "0")}`;
 	await f.start([f.watched(name, "local", "2026-11-10 09:29:20")]);
@@ -583,11 +606,11 @@ await check("agent-push-smart 2026-11-10, the stream as written (no `prompted`):
 
 await check("no `prompted`: a follow-up whose result repeats the retiring one still makes its card when it asked first", () => withFixture(async (f) => {
 	await f.start();
-	f.append(f.event("result", 1, { text: "done", result: { status: "done", path: "/answer", version: "0000000000000001" } }));
+	f.append(f.event("result", 1, { text: "done", result: { status: "done", path: "/answer", version: "0000000000000001", retro: false } }));
 	await f.tailer.poke();
 	f.append(f.event("working", 2));
 	f.append(f.event("ask", 3, { ask: { kind: "ask", question: "Which branch?" } }));
-	f.append(f.event("result", 4, { text: "again", result: { status: "done", path: "/answer", version: "0000000000000004" } }));
+	f.append(f.event("result", 4, { text: "again", result: { status: "done", path: "/answer", version: "0000000000000004", retro: false } }));
 	await f.tailer.poke();
 	f.advance(1000);
 	f.writeRules([f.watched("one", "local", f.since())]);
@@ -598,12 +621,12 @@ await check("no `prompted`: a follow-up whose result repeats the retiring one st
 
 await check("a prompted follow-up that finishes before re-registration still makes its cards", () => withFixture(async (f) => {
 	await f.start();
-	f.append(f.event("result", 1, { text: "done", result: { status: "done", path: "/answer", version: "0000000000000001" } }));
+	f.append(f.event("result", 1, { text: "done", result: { status: "done", path: "/answer", version: "0000000000000001", retro: false } }));
 	await f.tailer.poke();
 	// The same shape as 073-075 above, but the coordinator's prompt started it: [working, ask, result done], all before `agent add`.
 	f.append(f.event("working", 2, { prompted: true }));
 	f.append(f.event("ask", 3, { ask: { kind: "ask", question: "Which branch?" } }));
-	f.append(f.event("result", 4, { text: "again", result: { status: "done", path: "/answer", open: "none", version: "0000000000000004" } }));
+	f.append(f.event("result", 4, { text: "again", result: { status: "done", path: "/answer", open: "none", version: "0000000000000004", retro: false } }));
 	await f.tailer.poke();
 	equal(f.rows.size, 3, "the follow-up is recorded as it happens");
 	f.advance(1000);

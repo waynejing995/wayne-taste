@@ -67,6 +67,7 @@ export interface Probe {
 	/** First 16 hex of that file's sha256. Empty when none exists. */
 	rhash?: string;
 	rstatus?: string;
+	rretro?: boolean;
 	ropen?: string;
 	ropen_text?: string;
 	/** The RESULT block's last `verified:` line. Empty when it has none. */
@@ -146,13 +147,14 @@ export interface ResultOf {
 	open: string;
 	file: string;
 	mtime: number;
+	retro: boolean;
 }
 
 /** The newest RESULT*.md of a watch, read where the pane lives. All empty/0 when `result` is unset or no file exists. mux `none` touches no pane. */
 export async function resultOf(a: { host?: string; result?: string }): Promise<ResultOf> {
-	if (!a.result) return { version: "", status: "", open: "", file: "", mtime: 0 };
+	if (!a.result) return { version: "", status: "", open: "", file: "", mtime: 0, retro: false };
 	const p = await runProbe({ name: "", mux: "none", pane: "", host: a.host || "local", result: a.result }, false);
-	return { version: p.rhash ?? "", status: p.rstatus ?? "", open: p.ropen_text ?? "", file: p.rfile ?? "", mtime: p.rmtime || 0 };
+	return { version: p.rhash ?? "", status: p.rstatus ?? "", open: p.ropen_text ?? "", file: p.rfile ?? "", mtime: p.rmtime || 0, retro: p.rretro ?? false };
 }
 
 /** Whitespace collapsed to single spaces, the newest CLIP characters, with a leading … when cut. */
@@ -534,7 +536,7 @@ function observe(a: AgentEntry, prev: Observed | undefined, p: Probe, stallS: nu
 	if (p.rstatus && version && settled && !legacyReported(a.name, p.rmtime)) {
 		const file = p.rfile && p.rfile !== (a.result ?? "") ? ` File: ${p.rfile}.` : "";
 		const open = p.ropen_text ? ` Open: ${p.ropen_text}.` : "";
-		events.push({ key: `result:${version}`, event: "result", state: p.rstatus, note: `RESULT status: ${p.rstatus}.${open}${file}`, link: p.rfile || a.result || "" });
+		events.push({ key: `result:${version}`, event: "result", state: p.rstatus, note: `RESULT status: ${p.rstatus}${p.rretro ? " (retro)" : ""}.${open}${file}`, link: p.rfile || a.result || "" });
 	}
 	if (phase !== "asking") delete next.ask;
 	// Asking with no sightings: the event tailer recorded this ask when it happened.

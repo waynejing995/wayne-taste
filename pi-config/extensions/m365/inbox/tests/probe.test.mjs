@@ -18,7 +18,8 @@ import YAML from "yaml";
 import { AgentTailer } from "../agents.ts";
 import { addAgent, readAgents } from "../cli/agents.ts";
 import { inbox } from "../cli/main.ts";
-import { cardStatus, latestLine, paneLine, phaseOf, probeAgents, runProbe, teamsSender } from "../cli/probe.ts";
+import { parseLedger } from "../card.ts";
+import { cardStatus, latestLine, paneLine, phaseOf, probeAgents, resultOf, runProbe, teamsSender } from "../cli/probe.ts";
 import { isAgentSend } from "../../teams/card.ts";
 
 let failed = 0;
@@ -70,7 +71,7 @@ const live = (tail, kind) => (now, want) => {
 };
 const ompLive = live(OMP_TAIL, "jsonl");
 const paneLive = live("older\nlast pane line\n\n", "pane");
-const finished = (now, want) => ({ ...ompLive(now, want), rmtime: now, rstatus: "done" });
+const finished = (now, want) => ({ ...ompLive(now, want), rmtime: now, rstatus: "done", waiting: true });
 const dead = (now) => ({ alive: false, agent: "", state: "", session: "", smtime: 0, waiting: false, text: "", rmtime: 0, rstatus: "", now });
 const broken = () => {
 	throw new Error("ssh: connect refused");
@@ -626,6 +627,22 @@ await check("a RESULT version makes one row, and the same version again makes no
 	}),
 );
 
+await check("the probe result event marks retro instead of starting another retro round", () =>
+	withFixture(async (f) => {
+		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true, rstatus: "done", rmtime: now, rhash: "1".repeat(16), rretro: true }));
+		f.tagResults();
+		await f.run();
+		const [row] = parseLedger(fs.readFileSync(path.join(f.dir, "ledger.tsv"), "utf8"));
+		strictEqual(row.note, "RESULT status: done (retro).");
+		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true, rstatus: "done", rmtime: now, rhash: "2".repeat(16), rretro: false }));
+		f.tagResults();
+		f.now += 120;
+		await f.run();
+		const [next] = parseLedger(fs.readFileSync(path.join(f.dir, "ledger.tsv"), "utf8"));
+		strictEqual(next.note, "RESULT status: done.");
+	}),
+);
+
 const HASH = "3".repeat(16);
 
 await check("a then armed on a RESULT version does not fire on its row; the next version fires it", () =>
@@ -870,6 +887,24 @@ for (const [text, status] of RESULT_CASES) {
 		}),
 	);
 }
+
+await check("probe reads retro from the RESULT on its host, including CRLF and no RESULT", () =>
+	withFixture(async (f) => {
+		const file = path.join(f.dir, "RESULT.md");
+		strictEqual((await runProbe({ name: "", mux: "none", pane: "", host: "local", result: file }, false)).rretro, false);
+		strictEqual((await resultOf({ result: file })).retro, false);
+		for (const [body, expected] of [
+			["status: done\n## Retrospective\n", false],
+			["status: done\r\n##\tRetro: notes\r\n", true],
+			["status: done\ntext ## Retro\n", false],
+		]) {
+			fs.writeFileSync(file, body);
+			const probe = await runProbe({ name: "", mux: "none", pane: "", host: "local", result: file }, false);
+			strictEqual(probe.rretro, expected, body);
+			strictEqual((await resultOf({ result: file })).retro, expected, body);
+		}
+	}),
+);
 
 // ---- the progress card's status: only a real ask needs the user ----
 

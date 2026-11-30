@@ -269,7 +269,7 @@ await check("6. a turn end carries the newest RESULT*.md beside WAYNE_AGENT_RESU
 	b.handlers.agent_end(said("x"), ui);
 	elapse();
 	const version = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
-	deepStrictEqual(events(b.file).find((e) => e.type === "result").result, { path: result2, status: "partial", open: "confirm the rollout switch", version: version(body) });
+	deepStrictEqual(events(b.file).find((e) => e.type === "result").result, { path: result2, status: "partial", open: "confirm the rollout switch", version: version(body), retro: false });
 
 	// The follow-up round writes a new file in the same run directory: that one is the RESULT now.
 	const round2 = path.join(dir2, "RESULT-topic-r2.md");
@@ -279,7 +279,19 @@ await check("6. a turn end carries the newest RESULT*.md beside WAYNE_AGENT_RESU
 	b.handlers.agent_start({}, ui);
 	b.handlers.agent_end(said("y"), ui);
 	elapse();
-	deepStrictEqual(events(b.file).filter((e) => e.type === "result").at(-1).result, { path: round2, status: "done", version: version("status: done\n") });
+	deepStrictEqual(events(b.file).filter((e) => e.type === "result").at(-1).result, { path: round2, status: "done", version: version("status: done\n"), retro: false });
+});
+
+await check("a CRLF retro RESULT carries retro true rather than starting another retro round", async () => {
+	const dir = mkdtempSync(path.join(os.tmpdir(), "wayne-agent-report-"));
+	const result = path.join(dir, "RESULT.md");
+	writeFileSync(result, "status: done\r\n## Retro\r\nnone\r\n");
+	const a = await load({ watch: "w", result, inbox: dir });
+	a.handlers.session_start({}, ui);
+	a.handlers.agent_start({}, ui);
+	a.handlers.agent_end(said("retro complete"), ui);
+	elapse();
+	strictEqual(events(a.file).find((e) => e.type === "result").result.retro, true);
 });
 
 // Field report 11-18 (layerfs-impl): a session that stopped mid-work, its RESULT files unchanged, sent `result`

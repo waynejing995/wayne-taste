@@ -108,7 +108,7 @@ function askFromArgs(args: unknown): { question: string; options: string[]; kind
  * the same run directory. `version` is the first 16 hex of its sha256; `status` and `open` are the last such lines
  * (shared task-prompt contract; a `|` line is the template). Undefined when there is none.
  */
-function newestResult(): { path: string; status?: string; open?: string; version: string } | undefined {
+function newestResult(): { path: string; status?: string; open?: string; version: string; retro: boolean } | undefined {
 	if (!resultPath) return;
 	try {
 		const dir = path.dirname(resultPath);
@@ -124,14 +124,16 @@ function newestResult(): { path: string; status?: string; open?: string; version
 		const bytes = fs.readFileSync(newest.file);
 		let status: string | undefined;
 		let open: string | undefined;
-		for (const line of bytes.toString("utf8").split("\n")) {
+		const lines = bytes.toString("utf8").replaceAll("\r", "").split("\n");
+		const retro = lines.some((line) => /^##\s+Retro\b/.test(line));
+		for (const line of lines) {
 			if (line.includes("|")) continue;
 			const m = STATUS_RE.exec(line);
 			if (m) status = m[1];
 			const o = OPEN_RE.exec(line);
 			if (o) open = clip(o[1].trim(), 500);
 		}
-		return { path: newest.file, status, open, version: createHash("sha256").update(bytes).digest("hex").slice(0, 16) };
+		return { path: newest.file, status, open, version: createHash("sha256").update(bytes).digest("hex").slice(0, 16), retro };
 	} catch (err) {
 		console.warn(`wayne-agent-report: ${err instanceof Error ? err.message : String(err)}`);
 		return;

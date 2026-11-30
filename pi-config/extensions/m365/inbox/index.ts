@@ -28,12 +28,14 @@
  * `bin/inbox` launcher runs. The inbox_* agent tools (mcp/inbox.ts) run `bin/inbox` as a child process instead.
  *
  * A `bash` call that kills the pane of a watched agent session is blocked until `inbox agent close` acknowledged it.
+ * A once-per-session `before_agent_start` message reminds the coordinator to dispatch from the template and run a retro round; it never blocks a tool call.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as auth from "../core/auth.ts";
 import { card, statusCard, type Row } from "./card.ts";
+import { dispatchPrompt } from "./dispatch-prompt.ts";
 import { inbox as inboxCli } from "./cli/main.ts";
 import { KILL_VERB, killGuard, type AgentEntry } from "./cli/agents.ts";
 import { widgetLines } from "./cli/jobs.ts";
@@ -57,6 +59,7 @@ const BACKSTOP_MS = 60_000;
 const MAIL_PAGE = 50;
 
 export default function inbox(pi: ExtensionAPI) {
+	dispatchPrompt(pi, isSetUp);
 	const mailbox = new Mailbox(new GraphClient(() => auth.getToken({ scopes: auth.GRAPH_SCOPES })));
 	// The inbox_* tools: the MCP server's definitions, run through bin/inbox as a child process (see mcp/inbox.ts).
 	for (const tool of inboxTools) pi.registerTool(tool as Parameters<ExtensionAPI["registerTool"]>[0]);

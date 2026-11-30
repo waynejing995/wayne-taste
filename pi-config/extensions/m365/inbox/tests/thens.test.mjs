@@ -123,7 +123,7 @@ await check("the watched session's RESULT event fires the plan and leaves the wa
 	const id = await row();
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "the plan"]);
 	const tailer = new AgentTailer({ dir: home, inbox, warn: () => {} });
-	const event = (session, pid, seq) => JSON.stringify({ v: 1, ts: new Date(Date.now() + 5000 + seq).toISOString(), name: "fixer", pid, session, seq, type: "result", text: "done", result: { status: "done", path: "/r", version: String(seq).padStart(16, "0") } });
+	const event = (session, pid, seq) => JSON.stringify({ v: 1, ts: new Date(Date.now() + 5000 + seq).toISOString(), name: "fixer", pid, session, seq, type: "result", text: "done", result: { status: "done", path: "/r", version: String(seq).padStart(16, "0"), retro: false } });
 	// `agent add` bound the watch to the pane's agent process (this one): its event binds the session.
 	writeFileSync(join(home, "agent-events.jsonl"), `${event("mine", process.pid, 1)}\n${event("another", 2, 2)}\n`);
 	tailer.start();

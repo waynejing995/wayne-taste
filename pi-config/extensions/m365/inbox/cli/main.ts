@@ -13,6 +13,7 @@ import { migrateRules, migrateRulesText } from "./migrate-rules.ts";
 import { setup } from "./setup.ts";
 import { addThen, checkThens, guardDone, openThenLines, thenDone } from "./thens.ts";
 import { sweep } from "./sweep.ts";
+import { dispatch } from "./dispatch.ts";
 import { BoardClient, type BoardStatus, buildThreadUrl, formatBoardList, requirePersonalBoard } from "../../teams/board.ts";
 
 function minutes(value: string, flag: string): number {
@@ -185,6 +186,40 @@ const COMMANDS: Record<string, Command> = {
 		run: (p) => closeAgent(p.args[0], { ack: p.opts.ack, note: p.opts.note }),
 	},
 	"agent ls": { help: "Watched sessions: name, mux, host, pane, result, since, goal, phase (as last observed, plus ` closing`).", run: () => listAgents() },
+	dispatch: {
+		help: "Launch a delegated session from a brief that meets _shared/task-prompt.md on tern, herdr, hc or tmux, locally or with --host; wait until its agent is up; register it with the post-done wayne-compress retro round armed on --row. --dry-run prints the commands and runs none.",
+		opts: {
+			brief: { required: true, help: "absolute path of the brief" },
+			name: { required: true, help: "watch name: lowercase letters, digits, _ and -, at most 32" },
+			mux: { required: true, choices: MUXES },
+			cwd: { required: true, help: "absolute working directory on the mux's host" },
+			result: { required: true, help: "absolute path the session writes RESULT.md to; the brief's Report: must name it" },
+			row: { required: true, help: "the live ledger row the session works for" },
+			then: { required: true, help: "the plan for the session's RESULT; the retro round is appended" },
+			host: { default: "local", help: "local, or the ssh host the mux runs on" },
+			goal: { default: "", help: "one line; default: the brief's Goal:" },
+			ui: { flag: true, help: "the brief must carry the UI flow" },
+			"dry-run": { flag: true, help: "print the staging, launch and register commands; run nothing" },
+			template: { default: "", help: "the task-prompt template (default: the repository's _shared/task-prompt.md)" },
+			"startup-timeout": { default: "60", help: "seconds to wait for the agent to show" },
+		},
+		run: (p) =>
+			dispatch({
+				brief: p.opts.brief!,
+				name: p.opts.name!,
+				mux: p.opts.mux!,
+				cwd: p.opts.cwd!,
+				result: p.opts.result!,
+				row: p.opts.row!,
+				then: p.opts.then!,
+				host: p.opts.host,
+				goal: p.opts.goal,
+				ui: !!p.flags.ui,
+				dryRun: !!p.flags["dry-run"],
+				template: p.opts.template || undefined,
+				startupTimeout: Number(p.opts["startup-timeout"]),
+			}),
+	},
 	"agent probe": {
 		help: "Probe every watched session once: record result / ended / stalled / ask / idle events, send the progress digest when due.",
 		opts: {

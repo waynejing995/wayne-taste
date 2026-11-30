@@ -20,6 +20,8 @@ export const groups = [
 	{ label: "inbox thens", script: join(root, "inbox", "tests", "thens.test.mjs"), local: false },
 	{ label: "inbox verdict", script: join(root, "inbox", "tests", "verdict.test.mjs"), local: false },
 	{ label: "inbox facts", script: join(root, "inbox", "tests", "facts.test.mjs"), local: false },
+	{ label: "inbox dispatch", script: join(root, "inbox", "tests", "dispatch.test.mjs"), local: false },
+	{ label: "inbox dispatch prompt", script: join(root, "inbox", "tests", "dispatch-prompt.test.mjs"), local: false },
 	{ label: "inbox rules migrate", script: join(root, "inbox", "tests", "migrate.test.mjs"), local: false },
 	{ label: "teams active since", script: join(root, "tests", "active-since.test.mjs"), local: false },
 	{ label: "inbox tools", script: join(root, "inbox", "tests", "tools.test.mjs"), local: false },

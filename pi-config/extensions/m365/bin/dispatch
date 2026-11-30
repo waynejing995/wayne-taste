@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# `inbox dispatch`: launch a delegated session from a brief that meets _shared/task-prompt.md (see inbox/cli/dispatch.ts).
+set -euo pipefail
+here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+exec "$here/inbox" dispatch "$@"

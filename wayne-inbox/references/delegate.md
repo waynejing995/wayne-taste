@@ -54,7 +54,9 @@ When the brief pushes to a public remote, put these in the brief as hard rules, 
 
 ## Launch
 
-Write the brief to a file first. For a remote host, run `ssh <host> mkdir -p <state>/runs/<topic>`, then `scp -q` the file there as `brief.md`. Run `export PATH=$HOME/.local/bin:$HOME/.bun/bin:$PATH` in every ssh command.
+Write the brief to a local file first; `bin/dispatch` copies it to the host. By hand, for a remote host: `ssh <host> mkdir -p <state>/runs/<topic>`, `scp -q` it there as `brief.md`, and `export PATH=$HOME/.local/bin:$HOME/.bun/bin:$PATH` in every ssh command.
+
+Then launch with `"$WAYNE_SKILLS_DIR/pi-config/extensions/m365/bin/dispatch" --brief <file> --name <name> --mux tern|herdr|hc|tmux --cwd <worktree> --result <deliverable> --row <id> --then "<plan>" [--host <ssh host>] [--ui]`, always with `--dry-run` first. It validates the brief against `_shared/task-prompt.md` (sections, `Skill:`, model rule, Mid-session feedback line, <= 4000 bytes, UI flow with `--ui`), stages it as `brief.md` beside the deliverable, launches with `WAYNE_AGENT_WATCH`/`WAYNE_AGENT_RESULT`, waits for the agent (startup check), and runs `inbox agent add` with the plan plus the post-done `wayne-compress` retro round. A refused brief is fixed, never bypassed. The table below is what it runs; type it by hand only when the command cannot (adopting a running session).
 
 Every new task gets its own new worktree, and the session starts there. Never launch it in a shared repository root (the repository's main checkout): that root holds other branches and Wayne's uncommitted work, and omp's `isolated` subagents build their worktrees from the session directory and apply back into it, so a shared root makes `wayne-work` fall back to serial units. Create it on the task's host with `omp worktree add -C <repo> -b <task-branch> ~/checkouts/<topic> <base-ref>` (the base is the PR's target branch, fetched first). Where `~/checkouts` is an ovnfs mount (`mount | grep checkouts` shows `fuse.ovnfs`), `omp worktree add` cannot write there: run `ovnfs new --name <topic> --rev <base-ref>` from the repository, then `git switch -c <task-branch>` inside the printed path. Also use `ovnfs new` (without `--rev`) when the task must start from uncommitted state. A follow-up on an existing PR reuses that PR's worktree. Pass the worktree path as `<dir>` below.
 
@@ -64,17 +66,20 @@ Every omp launch carries `WAYNE_AGENT_WATCH=<name>` and `WAYNE_AGENT_RESULT=<del
 | --- | --- | --- |
 | tern | `tern new session <name> --cwd <dir> --keep-open -- bash -lc 'ENV omp --goal "$(cat <brief>)"; exec bash'` | the block id it prints |
 | herdr | `herdr pane split --current --direction right --cwd <dir> --no-focus`, then `herdr pane run <pane> "ENV omp --goal \"\$(cat <brief>)\""` | `.result.pane.pane_id`; `herdr agent get` resolves it once omp is detected |
+| hc | `hc run --bg --json --no-parent --keep --name <name> --cwd <dir> -- bash -lc 'ENV omp --goal "$(cat <brief>)"; exec bash'` | `.address` from the `hc run --json` output |
 | tmux | `tmux new-session -d -s <name> -c <dir> "bash -lc 'ENV omp --goal \"\$(cat <brief>)\"; exec bash'"` | `tmux list-panes -t <name> -F '#{pane_id}'` (`%N` id so pane moves follow) |
 
 Never run `tern run BLOCK omp --resume …`: tern parses `--resume` as its own flag. Never run bare `herdr`: it attaches the TUI. If `herdr session list` says `stopped`, use tern or tmux instead of starting a server silently.
 
-After about 25 seconds, confirm the agent is up: tern uses `tern process <pane>` (front process `bash -lc omp --goal …`, omp its child); herdr uses `herdr agent get <pane>`; tmux uses `pgrep -P <pane_pid> -a` and expects `omp --goal`.
+After about 25 seconds, confirm the agent is up: tern uses `tern process <pane>` (front process `bash -lc omp --goal …`, omp its child); herdr uses `herdr agent get <pane>`; hc uses `hc get <pane>` (state `live`, agent `omp`); tmux uses `pgrep -P <pane_pid> -a` and expects `omp --goal`.
 
 ## Register
 
+`bin/dispatch` already ran this; use it by hand to adopt a session or re-arm a plan.
+
 ```bash
 "$WAYNE_SKILLS_DIR/pi-config/extensions/m365/bin/inbox" agent add <name> \
-  --mux tern|herdr|tmux --pane <id> [--host <ssh host>] --result <deliverable> \
+  --mux tern|herdr|hc|tmux --pane <id> [--host <ssh host>] --result <deliverable> \
   --goal "<one line + who to report to and where>" \
   --row <live row id> --then "<expected result; how to verify it; whom to reply to, where, with what; what to close>"
 ```

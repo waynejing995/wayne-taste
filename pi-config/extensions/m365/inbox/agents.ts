@@ -30,7 +30,7 @@ export interface Deps {
 	onChange?: () => void;
 	warn?: (msg: string) => void;
 	/** The newest RESULT of a watch. A failure throws, so the event line is retried like a failed `inbox add`. */
-	result?: (entry: Entry) => Promise<{ version: string; status: string; open: string; mtime: number }>;
+	result?: (entry: Entry) => Promise<{ version: string; status: string; open: string; mtime: number; retro: boolean }>;
 }
 
 /** An agent_watch entry. Fields of older builds (`generation`, `stamped`, `instance`, `push`) are read past. */
@@ -46,7 +46,7 @@ interface Event {
 	mux?: string;
 	pane?: string;
 	ask?: { id?: string; kind: string; question: string; options?: string[] };
-	result?: { path?: string; status: string; open?: string; version?: string };
+	result?: { path?: string; status: string; open?: string; version?: string; retro?: boolean };
 }
 interface Cursor { offset: number; inode?: number }
 interface Stream {
@@ -383,11 +383,14 @@ export class AgentTailer {
 		if (!first) return;
 		const at = Date.parse(ev.ts) || this.now();
 		const turnEnd = ev.type === "result" || ev.type === "idle";
-		// Read before the record's lock is taken: it can wait on ssh. The event's own version only names the RESULT;
-		// whether it is new is the ledger key's answer (`seen`).
-		const found = !turnEnd ? undefined
-			: ev.result?.version ? { version: ev.result.version, status: ev.result.status, open: ev.result.open ?? "", mtime: 0 }
-			: await (this.deps.result ?? resultOf)(first);
+		// Read before the record's lock is taken: it can wait on ssh. Only use a probed retro flag for the same version.
+		let found;
+		if (turnEnd && ev.result?.version) {
+			const eventResult = ev.result;
+			const probed = typeof eventResult.retro === "boolean" ? undefined : await (this.deps.result ?? resultOf)(first);
+			found = { version: eventResult.version, status: eventResult.status, open: eventResult.open ?? "", mtime: 0,
+				retro: typeof eventResult.retro === "boolean" ? eventResult.retro : probed?.version === eventResult.version && probed.retro };
+		} else if (turnEnd) found = await (this.deps.result ?? resultOf)(first);
 		await updateObserved(async (state) => {
 			// `inbox agent add` bound the records anew while the RESULT was read: the line is read again.
 			if (this.match(state.watches, ev, host) !== first) throw new Error(`${first.name}: its session changed while seq ${ev.seq} was read`);
@@ -413,7 +416,7 @@ export class AgentTailer {
 				let made = false;
 				if (found.status && found.version && !legacyReported(entry.name, found.mtime)) {
 					const open = found.open ? ` Open: ${found.open}.` : "";
-					const out = await this.add(entry, `agents:${entry.name}:result:${found.version}`, "result", found.status, `RESULT status: ${found.status}.${open} Last output: ${text}`, ev.result?.path ?? "");
+					const out = await this.add(entry, `agents:${entry.name}:result:${found.version}`, "result", found.status, `RESULT status: ${found.status}${found.retro ? " (retro)" : ""}.${open} Last output: ${text}`, ev.result?.path ?? "");
 					made = out.startsWith("do ") || out.startsWith("notify ");
 				}
 				// Every turn end that made no result row is one no-result row, but for two cases: the probe wrote the
