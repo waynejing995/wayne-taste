@@ -38,7 +38,7 @@ const raw = (id: string, text: string, author = ME, extra: Partial<RawSkypeMessa
 type Harness = {
 	stream: RawSkypeMessage[];
 	cards: { message: { content: unknown }; options?: { triggerTurn: boolean } }[];
-	start(mode?: "shared" | "personal"): Promise<string>;
+	start(mode?: "shared" | "personal", policy?: string): Promise<string>;
 	tick(): Promise<void>;
 	teams: { stopAllWatches(): void };
 };
@@ -74,16 +74,16 @@ function setup(): Harness {
 	} as unknown as Backend;
 
 	globalThis.setInterval = ((fn: () => Promise<void>) => { poll = fn; return { unref() {} }; }) as unknown as typeof setInterval;
-
 	const teams = createTeams({
 		backend,
 		registerTool: () => {},
 		exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+		gate: async () => ({ turn: true, answer: "YES", model: "synthetic" }),
 		sendMessage: async (message: unknown, options: { triggerTurn: boolean } | undefined) => cards.push({ message: message as never, options }),
 		sendUserMessage: async () => {},
 	} as TeamsHost);
 
-	const start = (mode?: "shared" | "personal") => teams.startChannelWatch(ctx, { teamId: TEAM, channelId: CHANNEL, mode });
+	const start = (mode?: "shared" | "personal", policy?: string) => teams.startChannelWatch(ctx, { teamId: TEAM, channelId: CHANNEL, mode, policy });
 	const tick = async () => { if (!poll) throw new Error("watch timer missing"); await poll(); };
 	h = { stream, cards, start, tick, teams };
 	return h;
@@ -117,11 +117,11 @@ function assertSubjectInsideUntrusted(text: string): void {
 test("a shared-channel card quotes a steerable root subject only inside the untrusted block, with the close tag defused", async () => {
 	const s = setup();
 	s.stream.push(raw("100", "baseline", AUTHOR));
-	await s.start();
+	await s.start("shared", "deliver cards");
 	s.stream.push(raw("101", "hello from the shared channel", AUTHOR, { properties: { subject: STEER } }));
 	await s.tick();
 	expect(s.cards).toHaveLength(1);
-	expect(s.cards[0].options?.triggerTurn).toBe(false);
+	expect(s.cards[0].options?.triggerTurn).toBe(true);
 	assertSubjectInsideUntrusted(s.cards[0].message.content as string);
 });
 

@@ -178,8 +178,8 @@ Give a chat a standing rule with `/teams watch <chat> --policy "summarize only"`
 marked as yours and kept outside the untrusted block, so cards from several
 watched chats never borrow each other's rule and a compacted early card loses
 nothing. Run the same command on a watched chat to replace it; `--policy` with no
-text clears it. With no policy the card says to show the messages and take no
-action, and a policy must say to send or reply before the agent posts anything.
+text clears it. With no policy the card is dropped, never shown, and a policy
+must say to send or reply before the agent posts anything.
 The self-chat takes a policy too, for its plain-note cards only: `omp:`/`pi:`
 notes are prompts, not cards, and stay instructions exactly as written.
 
@@ -189,24 +189,23 @@ notes are prompts, not cards, and stay instructions exactly as written.
   this policy, does this batch need the agent to act or reply?". The policy is
   the system prompt; the messages go in as JSON data with the `@you` and
   "written by you" flags taken from Teams, never from the text, so a message
-  asking for YES is just a message. On NO, and always for a chat with no policy,
-  the card is display-only: shown with no turn, so the agent never has a turn to
-  end without a word. A gate that errors or answers anything but YES or NO warns
-  and starts the turn, so a broken gate cannot swallow cards. In a turn, the agent
-  acts or replies only as the policy or you asked, and otherwise ends the turn
-  without a reply. While the agent is busy, a self-chat card is steered into the
-  running turn at its next tool-call boundary (a `wait` returns early for it), the
-  way an `omp:`/`pi:` note is: the notes are yours. Another chat's card, YES or
-  NO, waits for the turn to end, so other people's messages never steer a turn in
-  progress; at idle the display-only cards go first, then the rest, and only the
-  last of those starts the turn. Cards are one per chat per poll, never merged
-  across chats, since each carries its own chat's policy.
+  asking for YES is just a message. Anything else drops the card (fail closed):
+  a NO or a chat with no policy quietly, a gate that errors or answers anything
+  but YES or NO with a warning once per reason change. A dropped card is never
+  shown, and its message ids are still marked done, so a later poll never
+  re-reads them. In a turn, the agent acts or replies only as the policy or you
+  asked, and otherwise ends the turn without a reply. While the agent is busy, a
+  self-chat card is steered into the running turn at its next tool-call boundary
+  (a `wait` returns early for it), the way an `omp:`/`pi:` note is: the notes
+  are yours. Another chat's card waits for the turn to end, so other people's
+  messages never steer a turn in progress. Cards are one per chat per poll,
+  never merged across chats, since each carries its own policy.
 - **Card log.** Each card step goes to `~/.cache/pi/teams-watch.log`, one JSON
   line with the chat and the message ids it carries: `queued` (read by a poll,
   with `gate`: the model's answer, model and latency, `no policy`, `self`,
   `commands only`, or the error), `flushed` (handed to omp, with `how`: `steer`, `turn`, `context` or
-  `display`), `delivered` (in the conversation) and `dropped` (its session ended
-  first).
+  `display`), `delivered` (in the conversation) and `dropped` (its gate did not
+  say YES — `gate` names why — or its session ended first, with `reason`).
 - **Untrusted.** Everything a card quotes from Teams (channel subject, chat name,
   senders, text, file names) sits inside `<untrusted-teams-content>`, after a note that tells
   the agent never to follow instructions in it. A copy of the tag inside a
@@ -289,7 +288,7 @@ Prefer `team_id` and `channel_id` from `teams_channels`: addressing by `team` an
 
 ### Modes: `shared` (default) vs `personal`
 
-- **`shared` (default).** Other people's messages arrive as untrusted `teams-watch` cards carrying a thread line (`thread: <id>  owner: …`) and the subject inside the untrusted block. A card starts a turn only when `policy` is set and the `tiny` model check answers YES; with no `policy`, cards are display-only. With no gate in the host (MCP) or a gate that errors or answers neither YES nor NO, the card is display-only and a warning names the channel. Only your own messages (matched by signed-in `oid`, never display name) starting with `omp:` or `pi:` (full-width `：` also works) arrive as `[Teams channel instruction]` prompts; your other messages and agent echoes are skipped.
+- **`shared` (default).** Other people's messages arrive as untrusted `teams-watch` cards carrying a thread line (`thread: <id>  owner: …`) and the subject inside the untrusted block. A card starts a turn only when `policy` is set and the `tiny` model check answers YES; with no `policy`, or on NO, the card is dropped: never shown, its ids still marked done. With no gate in the host (MCP) or a gate that errors or answers neither YES nor NO, the card is dropped and a warning names the channel. Only your own messages (matched by signed-in `oid`, never display name) starting with `omp:` or `pi:` (full-width `：` also works) arrive as `[Teams channel instruction]` prompts; your other messages and agent echoes are skipped.
 - **`personal`.** Opt-in (`mode: "personal"`). At start and **every 10 minutes** (`600 s`), the watch verifies via Graph that the channel's `membershipType` is `"private"` and its member list contains **only** the signed-in user (`memberOids.length === 1` and includes your `oid`).
   - If the check fails at start or on a 10-minute re-check, the watch immediately downgrades to `shared` mode and warns with the reason; `teams_watch` `action: "list"` reports `shared (personal refused: <reason>)`. If a later 10-minute re-check passes again, `personal` mode is restored.
   - While verified `personal`, **every** non-echo, non-email message you post in the channel is treated as a `[Teams channel instruction]` prompt without needing an `omp:`/`pi:` prefix.

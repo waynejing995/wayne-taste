@@ -2,12 +2,12 @@
  * Does a watch card need the agent? One call to a small model (core/small-model.ts) decides, from the chat's policy.
  *
  * A card that starts a turn the agent then ends without a word trips omp's unexpected-stop nudge and leaks
- * placeholder text into the chat. A card the policy says to ignore should only be shown. The policy is free
- * text the user wrote, so a model reads it; the cheapest one is enough for a YES or a NO.
+ * placeholder text into the chat. A card the policy says to ignore is dropped, never shown.
+ * The policy is free text the user wrote, so a model reads it; the cheapest one is enough for a YES or a NO.
  *
  * The messages are other people's words: they go to the model as JSON data, after the policy, which sits in
  * the system prompt. The answer must be exactly YES or NO; anything else, and any failure, throws, and the
- * caller starts the turn anyway, so a broken gate shows up instead of silently swallowing cards.
+ * caller drops the card with a warning (fail closed), so a broken gate shows up without ever showing the card.
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { loadConfig } from "./core.ts";

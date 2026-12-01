@@ -35,6 +35,8 @@ const jiti = createJiti(import.meta.url, {
 const auth = await jiti.import(join(ROOT, "core", "auth.ts"));
 const { shareId } = await jiti.import(join(ROOT, "core", "shares.ts"));
 const teams = await jiti.import(join(ROOT, "teams", "index.ts"), { default: true });
+const { registerFauxProvider, fauxAssistantMessage } = await jiti.import("@earendil-works/pi-ai");
+const faux = registerFauxProvider();
 
 let failed = 0;
 const check = (label, got, want) => {
@@ -121,6 +123,8 @@ const ctx = {
 	isIdle: () => true,
 	sessionManager: { getSessionId: () => "attachments-session" },
 	ui: { theme: { fg: (_c, s) => s }, setStatus: () => {}, notify: (text, level) => notices.push({ text, level }) },
+	models: { resolve: (spec) => (spec === "@tiny" ? faux.getModel() : undefined) },
+	modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "faux-key" }) },
 };
 const realSetInterval = globalThis.setInterval;
 let pollFn;
@@ -137,6 +141,7 @@ const images = (content) => (Array.isArray(content) ? content : []).filter((p) =
 
 console.log("== a watched chat: a PNG sent as a file arrives as a picture ==");
 {
+	faux.setResponses([fauxAssistantMessage("YES")]);
 	await tools.teams_watch.execute("w", { action: "start", chat_id: GROUP, policy: "Reply when a picture arrives." }, null, null, ctx);
 	chat.unshift(message("1", "2026-11-12T08:00:00Z", [file("a1", "shot.png"), file("a2", "notes.pdf")]));
 	await poll();

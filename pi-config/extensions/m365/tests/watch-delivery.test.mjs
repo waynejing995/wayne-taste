@@ -4,9 +4,10 @@
  *
  * A self-chat note is the user's own. While the agent works, it must reach that turn at the next tool-call
  * boundary as a steer, the way an `omp:`/`pi:` prompt does, not wait until the turn ends. A card from another
- * chat quotes other people, so it waits for idle. It starts a turn only when its chat's policy gate answers YES,
- * or the gate fails; on NO, or with no policy (no model call at all), it is display-only. Every card reaches the
- * agent once, and each step is logged with its message ids.
+ * chat quotes other people, so it starts a turn only when its chat's policy gate answers YES; on NO, with no
+ * policy (no model call at all), or when the gate is missing, throws, or answers off-format, the card is
+ * dropped: never sent to the agent, its ids completed in the cursor, the drop logged. Every delivered card
+ * reaches the agent once, and each step is logged with its message ids.
  *
  * What omp does with a steered card on Esc is outside this fake; the throwaway-session smoke proves that.
  */
@@ -37,6 +38,7 @@ const jiti = createJiti(import.meta.url, {
 	interopDefault: true,
 });
 const teams = await jiti.import(join(ROOT, "teams", "index.ts"), { default: true });
+const { loadCursor } = await jiti.import(join(ROOT, "teams", "cursor-store.ts"));
 // The same pi-ai module the extension imports: its completeSimple dispatches to this faux provider.
 const { registerFauxProvider, fauxAssistantMessage } = await jiti.import("@earendil-works/pi-ai");
 const faux = registerFauxProvider();
@@ -122,6 +124,11 @@ const poll = async () => {
 	await tick();
 };
 const watch = (params) => tools.teams_watch.execute("w", params, null, null, ctx).then((r) => r.content[0].text);
+/** A group message id is settled once the cursor's done list or watermark is past it. */
+const settled = (id) => {
+	const c = loadCursor(GROUP);
+	return !!c && (c.done.includes(id) || c.watermark >= id);
+};
 await watch({ action: "start", chat_id: "48:notes" });
 await watch({ action: "start", chat_id: GROUP });
 await poll();
@@ -140,10 +147,12 @@ check("it steers the running turn and would start one if the turn just ended", s
 check("it carries the note", notesIn(sent[0] ?? { m: { content: "" } }), ["note-1"]);
 check("its details name the message id", sent[0]?.m.details.ids, ["101"]);
 
-console.log("\n== another chat's card waits for idle: it quotes other people ==");
+console.log("\n== another chat's card without a policy is dropped, never sent, and its id settled ==");
 group.push({ sender: "Lin", at: "2026-11-06T11:02:00Z", mine: false, text: "group-1" });
 await poll();
-check("not sent while busy", sent.length, 1);
+check("not sent: dropped", sent.length, 1);
+check("no gate call for a chat with no policy", gateCalls.length, 0);
+check("its id is settled in the cursor", settled("2026-11-06T11:02:00Z"), true);
 
 console.log("\n== two notes in one poll: one card, steered ==");
 notes.push({ id: "102", at: "2026-11-06T11:03:00Z", text: "note-2" }, { id: "103", at: "2026-11-06T11:03:05Z", text: "note-3" });
@@ -151,15 +160,13 @@ await poll();
 check("a second card", sent.length, 2);
 check("steered", sent[1]?.o?.deliverAs, "steer");
 
-console.log("\n== the turn ends: the held card from a chat with no policy goes in display-only, without a model call ==");
+console.log("\n== the turn ends: the dropped group card never follows ==");
 idle = true;
 await handlers.agent_end({}, ctx);
 await tick();
-check("the group card follows with no turn", [sent.length, sent.at(-1)?.m.details.chatId, sent.at(-1)?.o], [3, GROUP, { triggerTurn: false }]);
-check("it says it is display-only", /\*\*Delivery\*\*: display-only/.test(sent.at(-1)?.m.content ?? ""), true);
-check("no gate call for a chat with no policy", gateCalls.length, 0);
+check("no group card at idle", sent.length, 2);
 await poll();
-check("a later poll sends nothing", sent.length, 3);
+check("a later poll sends nothing", sent.length, 2);
 check("each note reached the agent exactly once", noteCounts(), { "note-1": 1, "note-2": 1, "note-3": 1 });
 
 const POLICY = "Reply to messages that @-mention me; ignore the rest.";
@@ -178,26 +185,30 @@ check("the policy is the system prompt", said("system").includes(POLICY), true);
 const asked = said("user");
 check("the message goes in as JSON data, with the @you flag from Teams", [asked.includes('"text": "group-yes: can you check the build?"'), asked.includes('"mentions_user": true')], [true, true]);
 check("the policy is not in the user turn", asked.includes(POLICY), false);
-check("sent with a turn", [sent.length, groupCard(), sent.at(-1)?.o], [4, true, { triggerTurn: true }]);
+check("sent with a turn", [sent.length, groupCard(), sent.at(-1)?.o], [3, true, { triggerTurn: true }]);
 
-console.log("\n== the gate says NO: display-only ==");
+console.log("\n== the gate says NO: the card is dropped, never sent, never re-gated ==");
 gateAnswers(fauxAssistantMessage("NO"));
 group.push({ sender: "Mei", at: "2026-11-06T11:05:00Z", mine: false, text: "group-no: lively in here" });
 await poll();
-check("sent with no turn", [sent.length, groupCard(), sent.at(-1)?.o], [5, true, { triggerTurn: false }]);
+const gatesAfterNo = gateCalls.length;
+check("no card sent", sent.length, 3);
+check("its id is settled in the cursor", settled("2026-11-06T11:05:00Z"), true);
+await poll();
+check("a second poll does not re-gate or send", [gateCalls.length, sent.length], [gatesAfterNo, 3]);
 
-console.log("\n== NO while the agent is busy: held, then sent at idle without a turn, never steered ==");
+console.log("\n== NO while the agent is busy: dropped at once, nothing held for idle ==");
 idle = false;
 gateAnswers(fauxAssistantMessage("NO"));
 group.push({ sender: "Mei", at: "2026-11-06T11:06:00Z", mine: false, text: "group-no-busy" });
 await poll();
-check("not sent while busy", sent.length, 5);
+check("dropped, not held", sent.length, 3);
 idle = true;
 await handlers.agent_end({}, ctx);
 await tick();
-check("sent at idle with no turn", [sent.length, groupCard(), sent.at(-1)?.o], [6, true, { triggerTurn: false }]);
+check("nothing follows at idle", sent.length, 3);
 
-console.log("\n== at idle, display-only cards go first and the card that needs the agent starts the turn ==");
+console.log("\n== at idle, a dropped group card goes nowhere; the note's turn is the only card ==");
 idle = false;
 gateAnswers(fauxAssistantMessage("NO"));
 group.push({ sender: "Mei", at: "2026-11-06T11:07:00Z", mine: false, text: "group-no-held" });
@@ -205,8 +216,7 @@ await poll();
 idle = true;
 notes.push({ id: "104", at: "2026-11-06T11:07:30Z", text: "note-4" });
 await poll();
-check("two cards: the group's display-only, then the note's turn", sent.slice(6).map((s) => [s.m.details.chatId, s.o]), [
-	[GROUP, { triggerTurn: false }],
+check("only the note's turn", sent.slice(3).map((s) => [s.m.details.chatId, s.o]), [
 	["48:notes", { triggerTurn: true }],
 ]);
 
@@ -221,17 +231,17 @@ console.log("\n== the agent's own card in the self-chat is not news: no echo loo
 	check("no card, no turn for the agent's own card", [sent.length - before, prompts.length], [0, 0]);
 }
 
-console.log("\n== the gate fails or answers off-format: warn, and start the turn ==");
+console.log("\n== the gate fails or answers off-format: warn, and drop the card ==");
 gateAnswers(fauxAssistantMessage("", { stopReason: "error", errorMessage: "gateway 503" }));
 group.push({ sender: "Lin", at: "2026-11-06T11:08:00Z", mine: false, text: "group-error" });
 await poll();
-check("an error starts a turn", [sent.length, groupCard(), sent.at(-1)?.o], [9, true, { triggerTurn: true }]);
-	check("and warns", notices.some((n) => n.level === "warning" && n.text.includes("policy check failed") && !n.text.includes("gateway 503")), true);
+check("an error drops the card, nothing sent", [sent.length, settled("2026-11-06T11:08:00Z")], [4, true]);
+check("and warns", notices.some((n) => n.level === "warning" && n.text.includes("policy check failed")), true);
 gateAnswers(fauxAssistantMessage("Sure, YES."));
 group.push({ sender: "Lin", at: "2026-11-06T11:09:00Z", mine: false, text: "group-offformat" });
 await poll();
-check("an answer that is not exactly YES or NO starts a turn", [sent.length, groupCard(), sent.at(-1)?.o], [10, true, { triggerTurn: true }]);
-	check("and warns", notices.some((n) => n.level === "warning" && n.text.includes("policy check failed") && !n.text.includes("Sure, YES")), true);
+check("an answer that is not exactly YES or NO drops the card", [sent.length, settled("2026-11-06T11:09:00Z")], [4, true]);
+check("and warns for the new reason", notices.filter((n) => n.level === "warning" && n.text.includes("policy check failed")).length, 2);
 
 console.log("\n== a hung gate on one chat never holds back my omp: command from another ==");
 let releaseGate;
@@ -245,13 +255,13 @@ check("the gate on the group chat is still waiting", [gateCalls.length - gatesBe
 check("my command reached the agent already", prompts.map((p) => p.m), ["[Teams self-chat instruction]\nrerun build 412"]);
 releaseGate();
 await tick();
-check("the group card follows once its gate answers", [sent.length - sentBefore, groupCard(), sent.at(-1)?.o], [1, true, { triggerTurn: false }]);
+check("the group card is dropped once its gate answers NO", [sent.length - sentBefore, settled("2026-11-06T11:09:40Z")], [0, true]);
 
 console.log("\n== every card step is logged with its message ids ==");
 // The host echoes each card as a message once it is in the conversation.
 for (const s of sent) await handlers.message_end({ message: { role: "custom", customType: "teams-watch", content: s.m.content, details: s.m.details } }, ctx);
 idle = false;
-gateAnswers(fauxAssistantMessage("NO"));
+gateAnswers(fauxAssistantMessage("YES"));
 group.push({ sender: "Lin", at: "2026-11-06T11:10:00Z", mine: false, text: "group-dropped" });
 await poll();
 await handlers.session_switch({}, ctx); // /new while that card is held: it goes with the old session
@@ -262,10 +272,11 @@ const log = readFileSync(join(home, ".cache", "pi", "teams-watch.log"), "utf8")
 const steps = (id) => log.filter((e) => e.ids.includes(id)).map((e) => e.event);
 const entry = (event, id) => log.find((e) => e.event === event && e.ids.includes(id));
 check("a steered note: queued, flushed, delivered", steps("101"), ["queued", "flushed", "delivered"]);
-check("a held group message: queued, flushed, delivered", steps("2026-11-06T11:02:00Z"), ["queued", "flushed", "delivered"]);
+check("a no-policy group message: dropped, never queued", steps("2026-11-06T11:02:00Z"), ["dropped"]);
 check("a card dropped with its session: queued, dropped", steps("2026-11-06T11:10:00Z"), ["queued", "dropped"]);
-check("a flush says how it went in", ["101", "2026-11-06T11:02:00Z", "2026-11-06T11:04:00Z"].map((id) => entry("flushed", id)?.how), ["steer", "display", "turn"]);
-check("a queued card says what the gate did", [entry("queued", "2026-11-06T11:02:00Z")?.gate, entry("queued", "2026-11-06T11:04:00Z")?.gate?.split(" ")[0]], ["no policy", "YES"]);
+check("a flush says how it went in", ["101", "2026-11-06T11:04:00Z"].map((id) => entry("flushed", id)?.how), ["steer", "turn"]);
+check("a queued card says what the gate did", entry("queued", "2026-11-06T11:04:00Z")?.gate?.split(" ")[0], "YES");
+check("a dropped card says why", [entry("dropped", "2026-11-06T11:02:00Z")?.gate, entry("dropped", "2026-11-06T11:05:00Z")?.gate?.split(" ")[0], entry("dropped", "2026-11-06T11:10:00Z")?.reason], ["no policy", "NO", "watch stopped"]);
 
 console.log("\n== a note with a picture: the card carries the picture itself, and where it was saved ==");
 {

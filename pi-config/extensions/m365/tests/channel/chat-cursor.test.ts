@@ -48,6 +48,7 @@ function setup() {
 	globalThis.setInterval = ((fn: () => Promise<void>) => { poll = fn; return { unref() {} }; }) as unknown as typeof setInterval;
 	teams = createTeams({
 		backend, registerTool: () => {}, exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+		gate: async () => ({ turn: true, answer: "YES", model: "synthetic" }),
 		sendMessage: async (card) => { sending.resolve(); if (hold) await hold; if (fail) { fail = false; throw new Error("synthetic push failure"); } cards.push(card); },
 		sendUserMessage: async (text) => { if (failPrompt) { failPrompt = false; throw new Error("synthetic prompt failure"); } prompts.push(text); },
 	} as TeamsHost);
@@ -58,7 +59,7 @@ function setup() {
 test("U21: self and group watches baseline once and resume after restart", async () => {
 	const s = setup();
 	await teams!.startWatch(s.ctx as never, SELF, undefined, undefined, false);
-	await teams!.startWatch(s.ctx as never, CHAT, undefined, undefined, false);
+	await teams!.startWatch(s.ctx as never, CHAT, undefined, "deliver cards", false);
 	expect(loadCursor(SELF)?.watermark).toBe("100");
 	expect(loadCursor(CHAT)?.watermark).toBe(T0);
 	await s.tick();
@@ -67,17 +68,17 @@ test("U21: self and group watches baseline once and resume after restart", async
 	s.notes.push(note("101", "new note"));
 	s.messages.push(message(T1, "new message"));
 	await teams!.startWatch(s.ctx as never, SELF, undefined, undefined, false);
-	await teams!.startWatch(s.ctx as never, CHAT, undefined, undefined, false);
+	await teams!.startWatch(s.ctx as never, CHAT, undefined, "deliver cards", false);
 	await s.tick();
 	await s.tick();
-	expect(s.cards.map((c) => [c.details.chatId, c.details.ids])).toEqual([[CHAT, [T1]], [SELF, ["101"]]]);
+	expect(s.cards.map((c) => [c.details.chatId, c.details.ids])).toEqual([[SELF, ["101"]], [CHAT, [T1]]]);
 	expect(loadCursor(SELF)?.watermark).toBe("101");
 	expect(loadCursor(CHAT)?.watermark).toBe(T1);
 });
 
 test("U40: three busy polls queue one card and idle hands it over once", async () => {
 	const s = setup();
-	await teams!.startWatch(s.ctx as never, CHAT, undefined, undefined, false);
+	await teams!.startWatch(s.ctx as never, CHAT, undefined, "deliver cards", false);
 	s.idle(false);
 	s.messages.push(message(T1, "waiting"));
 	await s.tick();
@@ -92,7 +93,7 @@ test("U40: three busy polls queue one card and idle hands it over once", async (
 
 test("U40: queued cards hold the watermark across echoes, restart and rejected handoff", async () => {
 	const s = setup();
-	await teams!.startWatch(s.ctx as never, CHAT, undefined, undefined, false);
+	await teams!.startWatch(s.ctx as never, CHAT, undefined, "deliver cards", false);
 	s.idle(false);
 	s.messages.push(message(T1, "waiting"), message(T2, "echo", true));
 	await s.tick();
@@ -103,7 +104,7 @@ test("U40: queued cards hold the watermark across echoes, restart and rejected h
 	expect(loadCursor(CHAT)).toMatchObject({ watermark: T0, done: [T2, T3] });
 	expect(s.cards).toHaveLength(0);
 	teams!.stopAllWatches();
-	await teams!.startWatch(s.ctx as never, CHAT, undefined, undefined, false);
+	await teams!.startWatch(s.ctx as never, CHAT, undefined, "deliver cards", false);
 	await s.tick();
 	s.idle(true);
 	s.failNext();
