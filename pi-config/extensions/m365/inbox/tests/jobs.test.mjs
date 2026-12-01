@@ -125,7 +125,10 @@ await check("judge SKIP is recorded as log, not pushed", async () => {
 		return { verdict: "SKIP", summary: "nothing to report" };
 	};
 	ok((await jobs.runDue({ session: true, judge }, at("2026-11-10 12:00")))[0].startsWith("skip triage"));
-	strictEqual(rows()[0].action, "log");
+	deepStrictEqual(rows(), [], "a log row is not kept live");
+	const archived = readTsv(join(home, "archive.tsv"));
+	strictEqual(archived[0].action, "log");
+	strictEqual(archived[0].state, "done");
 	strictEqual(jobs.readJobs()[0].last.status, "skip");
 	ok((await run("schedule", "widget")).includes("last skip"));
 });
