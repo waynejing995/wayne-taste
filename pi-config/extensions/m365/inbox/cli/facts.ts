@@ -180,23 +180,26 @@ function mergeArchive(existing: Fact[], incoming: Fact[]): Fact[] {
 	return next;
 }
 
-function lineCount(facts: Fact[]): number {
-	const text = render(facts);
-	return text ? text.split("\n").length : 0;
+/** Newlines in a facts file, including extra blanks; a trailing newline does not add a line. */
+function countFileLines(text: string): number {
+	if (!text) return 0;
+	return text.endsWith("\n") ? text.slice(0, -1).split("\n").length : text.split("\n").length;
 }
 
 /** Move expired entries and live superseded lines into facts-archive.md. `--dry-run` writes nothing. */
 export function pruneFacts(opts: { dryRun?: boolean; today?: string } = {}): string {
 	const today = checkDate(opts.today ?? stamp().slice(0, 10), "today");
-	return mutate((facts) => {
-		const beforeEntries = facts.length;
-		const beforeLines = lineCount(facts);
+	return withLock(inboxFile("ledger.tsv.lock"), ledgerLockWaitMs(), () => {
+		const original = fs.existsSync(file()) ? fs.readFileSync(file(), "utf8") : "";
+		const facts = original ? parse(original) : [];
 		const expired = facts.filter((fact) => fact.expires && fact.expires < today);
 		const live = facts.filter((fact) => !expired.includes(fact));
 		const remaining = live.map((fact) => ({ ...fact, superseded: [] }));
 		const supersededMoved = live.reduce((n, fact) => n + fact.superseded.length, 0);
-		const summary = `facts: ${beforeEntries} entries / ${beforeLines} lines -> ${remaining.length} entries / ${lineCount(remaining)} lines; archived ${expired.length} expired, ${supersededMoved} superseded lines`;
-		if (opts.dryRun || (!expired.length && !supersededMoved)) return summary;
+		const noop = !expired.length && !supersededMoved;
+		const afterText = noop ? original : render(remaining);
+		const summary = `facts: ${facts.length} entries / ${countFileLines(original)} lines -> ${remaining.length} entries / ${countFileLines(afterText)} lines; archived ${expired.length} expired, ${supersededMoved} superseded lines`;
+		if (opts.dryRun || noop) return summary;
 		const intoArchive = [
 			...expired.map((fact) => ({ ...fact, superseded: [...fact.superseded] })),
 			...live.filter((fact) => fact.superseded.length).map((fact) => ({ kind: fact.kind, key: fact.key, text: "", source: fact.source, since: fact.since, updated: fact.updated, superseded: [...fact.superseded], expires: fact.expires })),

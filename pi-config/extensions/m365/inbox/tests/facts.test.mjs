@@ -16,6 +16,10 @@ const { readTsv, stamp, withLock } = await jiti.import("../cli/ledger.ts");
 const { addThen } = await jiti.import("../cli/thens.ts");
 
 let failed = 0;
+function fileLines(text) {
+	if (!text) return 0;
+	return text.endsWith("\n") ? text.slice(0, -1).split("\n").length : text.split("\n").length;
+}
 async function check(label, fn) {
 	process.env.WAYNE_INBOX_DIR = mkdtempSync(join(tmpdir(), "inbox-facts-"));
 	try {
@@ -274,16 +278,19 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 	const dir = process.env.WAYNE_INBOX_DIR;
 	const factsPath = join(dir, "facts.md");
 	const archivePath = join(dir, "facts-archive.md");
-	writeFileSync(factsPath, FIXTURE);
+	writeFileSync(factsPath, `${FIXTURE}\n\n`);
 
 	const before = readFileSync(factsPath, "utf8");
 	const dry = await inbox(["facts", "prune", "--dry-run", "--today", "2026-12-01"]);
-	ok(/facts: 3 entries \/ \d+ lines -> 2 entries \/ \d+ lines; archived 1 expired, 2 superseded lines/.test(dry), dry);
 	strictEqual(readFileSync(factsPath, "utf8"), before);
 	ok(!existsSync(archivePath));
 
 	const out = await inbox(["facts", "prune", "--today", "2026-12-01"]);
-	ok(/facts: 3 entries \/ \d+ lines -> 2 entries \/ \d+ lines; archived 1 expired, 2 superseded lines/.test(out), out);
+	const after = readFileSync(factsPath, "utf8");
+	const expected = `facts: 3 entries / ${fileLines(before)} lines -> 2 entries / ${fileLines(after)} lines; archived 1 expired, 2 superseded lines`;
+	strictEqual(dry, expected);
+	strictEqual(out, expected);
+	ok(fileLines(before) > fileLines(after), "padded input is counted before prune, not the normalized render");
 
 	const live = readFacts();
 	strictEqual(live.map((fact) => `${fact.kind}:${fact.key}`).join(","), "decision:window,info:plain");
@@ -293,7 +300,7 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 	strictEqual(live[1].text, "The build host is ci.example");
 	strictEqual(live[1].superseded.length, 0);
 	ok(!live.some((fact) => (fact.text + (fact.expires ?? "")).includes("expires:")));
-	ok(!readFileSync(factsPath, "utf8").includes("superseded:"));
+	ok(!after.includes("superseded:"));
 
 	const archive = readFileSync(archivePath, "utf8");
 	ok(archive.includes("## [info:expired]"));
@@ -304,16 +311,19 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 	ok(archive.includes("superseded: Deploy after 18:00"));
 	ok(!archive.includes("Deploy after 20:00"));
 
-	const factsOnce = readFileSync(factsPath, "utf8");
+	const factsOnce = after;
 	const archiveOnce = archive;
 	const again = await inbox(["facts", "prune", "--today", "2026-12-01"]);
-	ok(/facts: 2 entries \/ \d+ lines -> 2 entries \/ \d+ lines; archived 0 expired, 0 superseded lines/.test(again), again);
+	const onceLines = fileLines(factsOnce);
+	strictEqual(again, `facts: 2 entries / ${onceLines} lines -> 2 entries / ${onceLines} lines; archived 0 expired, 0 superseded lines`);
 	strictEqual(readFileSync(factsPath, "utf8"), factsOnce);
 	strictEqual(readFileSync(archivePath, "utf8"), archiveOnce);
 
 	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "window", "--", "Deploy after 21:00"]), "updated decision:window");
+	const beforeMerge = readFileSync(factsPath, "utf8");
 	const merged = await inbox(["facts", "prune", "--today", "2026-12-01"]);
-	ok(/archived 0 expired, 1 superseded lines/.test(merged), merged);
+	const afterMerge = readFileSync(factsPath, "utf8");
+	strictEqual(merged, `facts: 2 entries / ${fileLines(beforeMerge)} lines -> 2 entries / ${fileLines(afterMerge)} lines; archived 0 expired, 1 superseded lines`);
 	const archiveMerged = readFileSync(archivePath, "utf8");
 	const windowBlock = archiveMerged.split("## [").find((block) => block.startsWith("decision:window]"));
 	ok(windowBlock, archiveMerged);
@@ -324,10 +334,11 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 	ok(windowBlock.indexOf("Deploy after 19:00") < windowBlock.indexOf("Deploy after 18:00"));
 	strictEqual(readFacts().find((fact) => fact.key === "window").expires, "2026-12-31");
 
-	const factsFinal = readFileSync(factsPath, "utf8");
-	const archiveFinal = readFileSync(archivePath, "utf8");
+	const factsFinal = afterMerge;
+	const archiveFinal = archiveMerged;
 	const dryAgain = await inbox(["facts", "prune", "--dry-run", "--today", "2026-12-01"]);
-	ok(/archived 0 expired, 0 superseded lines/.test(dryAgain), dryAgain);
+	const finalLines = fileLines(factsFinal);
+	strictEqual(dryAgain, `facts: 2 entries / ${finalLines} lines -> 2 entries / ${finalLines} lines; archived 0 expired, 0 superseded lines`);
 	strictEqual(readFileSync(factsPath, "utf8"), factsFinal);
 	strictEqual(readFileSync(archivePath, "utf8"), archiveFinal);
 });
