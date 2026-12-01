@@ -13,7 +13,7 @@ import * as path from "node:path";
 import { marked } from "marked";
 import { Type } from "typebox";
 import * as auth from "../core/auth.ts";
-import { cardNote } from "../core/card-note.ts";
+import { cardNote, personalChannelNote } from "../core/card-note.ts";
 import type { ImagePart, RegisterTool, ToolContent, ToolContext } from "../core/tool.ts";
 import { GraphClient } from "../core/graph.ts";
 import type { Person } from "../core/people.ts";
@@ -1147,6 +1147,9 @@ export function createTeams(pi: TeamsHost) {
 		}
 		let text = `${c.mark}\n${c.body}`;
 		if (c.personal && (mixed || channelTurnMixed)) text += `\nAnswer in this thread with teams_send reply_to=${c.threadId}`;
+		// The user's own note for personal instructions only: a shared channel's prompt never carries it.
+		const note = c.personal ? personalChannelNote() : "";
+		if (note) text += `\n\n${note}`;
 		try {
 			await pi.sendUserMessage(text, options, { chatId: c.key, policy: c.policy });
 		} catch (e) {

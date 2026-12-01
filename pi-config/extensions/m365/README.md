@@ -165,7 +165,7 @@ watch and session, live or closed) makes no new row: a session idle on its own s
 message with nothing new to read (`cursors/agent-said.json` keeps what the last one said).
 
 An optional `card-note.md` in the inbox directory is said on every inbox and Teams watch card (the user's own
-standing instructions for the agent that receives them).
+standing instructions for the agent that receives them). An optional `personal-channel-note.md` is appended to each instruction prompt from a verified personal channel (never to shared channels or watch cards).
 
 ### Task board (`teams_board` / `inbox board`)
 

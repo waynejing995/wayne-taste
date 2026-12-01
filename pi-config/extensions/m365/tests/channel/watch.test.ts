@@ -401,6 +401,45 @@ test("personal start text names every message as instruction; shared keeps the o
 	expect(s).not.toContain("Every message you write here");
 });
 
+// personal-channel-note.md is read per prompt and only on a personal channel's instruction; the file is the user's own.
+const PERSONAL_NOTE = join(process.env.WAYNE_INBOX_DIR!, "personal-channel-note.md");
+test("personal channel note: a personal instruction carries personal-channel-note.md, a shared prompt never does", async () => {
+	rmSync(PERSONAL_NOTE, { force: true });
+	try {
+		// (a) present: a personal instruction's prompt ends with the note
+		writeFileSync(PERSONAL_NOTE, "Chief-of-staff rule: reply first.\n");
+		const s = setup({ turnEvents: true });
+		s.stream.push(raw("100", "baseline", ME));
+		await s.start("personal");
+		s.stream.push(raw("101", "please summarize the thread", ME));
+		await s.tick();
+		expect(s.prompts).toHaveLength(1);
+		expect(s.prompts[0].text.endsWith("please summarize the thread\n\nChief-of-staff rule: reply first.")).toBe(true);
+
+		// (b) absent: the same instruction, no note, no trailing text
+		rmSync(PERSONAL_NOTE, { force: true });
+		const absent = setup({ turnEvents: true });
+		absent.stream.push(raw("100", "baseline", ME));
+		await absent.start("personal");
+		absent.stream.push(raw("101", "please summarize the thread", ME));
+		await absent.tick();
+		expect(absent.prompts).toHaveLength(1);
+		expect(absent.prompts[0].text.endsWith("please summarize the thread")).toBe(true);
+
+		// (c) shared channel: the note exists, the omp: prompt does not carry it
+		writeFileSync(PERSONAL_NOTE, "Chief-of-staff rule: reply first.\n");
+		const shared = setup({ turnEvents: true });
+		shared.stream.push(raw("100", "baseline", AUTHOR));
+		await shared.start();
+		shared.stream.push(raw("101", "omp: do it", ME));
+		await shared.tick();
+		expect(shared.prompts).toHaveLength(1);
+		expect(shared.prompts[0].text).not.toContain("Chief-of-staff rule");
+	} finally {
+		rmSync(PERSONAL_NOTE, { force: true });
+	}
+});
+
 test("U27: a refused personal mode starts shared, warns once, and the start result and list both name the refusal", async () => {
 	const s1 = setup({ members: async () => ({ membershipType: "standard", memberOids: [OID] }) });
 	const t1 = await s1.start("personal");
