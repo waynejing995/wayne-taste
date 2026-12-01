@@ -60,6 +60,8 @@ export interface Probe {
 	session: string;
 	smtime: number;
 	waiting: boolean;
+	/** Running async jobs not yet delivered into this session. */
+	pending_jobs?: number;
 	text: string;
 	rmtime: number;
 	/** Path of the newest RESULT*.md in the run directory. Empty when none exists. */
@@ -568,7 +570,8 @@ function observe(a: AgentEntry, prev: Observed | undefined, p: Probe, stallS: nu
 	// A turn end: the session was running or asking, or (a session with no reporter, whose turn began and ended
 	// between two probes) it was idle and has produced output since. It is read and given a verdict, so it is never
 	// silent; the caller drops this event when the pass made a result row.
-	if (phase === "idle" && (prev.phase === "working" || prev.phase === "asking" || (prev.phase === "idle" && prev.by === "probe" && active > (prev.active ?? 0))))
+	// An idle turn with pending jobs only yielded to await their delivery, not a finished task.
+	if (phase === "idle" && !(p.pending_jobs && p.pending_jobs > 0) && (prev.phase === "working" || prev.phase === "asking" || (prev.phase === "idle" && prev.by === "probe" && active > (prev.active ?? 0))))
 		events.push({ key: `idle:${active}`, event: "idle", state: "no-result", note: `turn ended with no new RESULT. Last output: ${lastOutput(p)}` });
 	return { next, events };
 }

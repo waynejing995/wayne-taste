@@ -237,12 +237,26 @@ export function supersedeSession(place: string, keep: string, skip: string[]): s
 function insert(row: Omit<Row, "id">): { id: string; seen: boolean; tag: string } {
 	return withLedger((rows, save) => {
 		// A finished row stays remembered in the archive, or the next scan would record it again.
-		const all = [...rows, ...readTsv(inboxFile("archive.tsv"))];
+		const archive = readTsv(inboxFile("archive.tsv"));
+		const all = [...rows, ...archive];
 		const old = all.find((r) => r.key === row.key);
 		if (old) return { id: old.id, seen: true, tag: old.tag };
 		const id = String(all.reduce((max, r) => Math.max(max, Number(r.id)), 0) + 1);
-		save([...rows, { id, ...row }]);
+		if (row.action === "log") writeTsv(inboxFile("archive.tsv"), [...archive, { id, ...row, state: "done" }]);
+		else save([...rows, { id, ...row }]);
 		return { id, seen: false, tag: row.tag };
+	});
+}
+
+/** Preview or archive legacy live log rows under the ledger lock. */
+export function compact(apply: boolean): string {
+	return withLedger((rows, save) => {
+		const logs = rows.filter((row) => row.action === "log");
+		const counts = new Map<string, number>();
+		for (const row of logs) counts.set(row.tag, (counts.get(row.tag) ?? 0) + 1);
+		const lines = [`ledger: ${rows.length} live rows -> ${rows.length - logs.length}`, ...Array.from(counts, ([tag, count]) => `${tag}: ${count}`)];
+		if (apply && logs.length) finishRows(rows, logs.map((row) => row.id), undefined, save);
+		return lines.join("\n");
 	});
 }
 

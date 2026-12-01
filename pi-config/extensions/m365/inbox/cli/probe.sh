@@ -155,9 +155,33 @@ tmux)
   text=$(printf '%s' "$cap" | md5sum | cut -c1-16) ;;
 esac
 [ "$alive" = error ] && { printf 'probe command failed: %s\n' "$mux_error" >&2; exit 1; }
-smtime=0 waiting=false ask64=
+smtime=0 waiting=false ask64= pending_jobs=0
 if [ -n "$session" ]; then
   smtime=$(stat -c %Y "$session" 2>/dev/null || echo 0)
+  # Async jobs the session still waits on, from the newest 2 MB only (big jsonl files): a spawn pushed out
+  # of that window by newer activity is treated as delivered, and a long-running job over a quiet session
+  # stays inside it, because the window is bytes of activity, not time. The window's first line may be cut
+  # mid-record; a suffix of a real line never forms a new match, so it is skipped whole.
+  cut=no
+  [ "$(stat -c %s "$session" 2>/dev/null || echo 0)" -gt 2000000 ] && cut=yes
+  pending_jobs=$(tail -c 2000000 "$session" | awk -v cut="$cut" '
+    cut == "yes" && NR == 1 { next }
+    /"message":\{"role":"toolResult"/ && match($0, /"async":\{[^}]*\}/) {
+      async = substr($0, RSTART, RLENGTH)
+      if (async ~ /"state":"running"/ && match(async, /"jobId":"[^"]+"/)) {
+        value = substr(async, RSTART, RLENGTH); sub(/^"jobId":"/, "", value); sub(/"$/, "", value)
+        running[value] = 1
+      }
+    }
+    /"type":"custom_message"/ && /"customType":"async-result"/ && match($0, /"jobs":\[[^]]*\]/) {
+      rest = substr($0, RSTART, RLENGTH)
+      while (match(rest, /"jobId":"[^"]+"/)) {
+        value = substr(rest, RSTART, RLENGTH); sub(/^"jobId":"/, "", value); sub(/"$/, "", value)
+        delivered[value] = 1; rest = substr(rest, RSTART + RLENGTH)
+      }
+    }
+    END { count = 0; for (id in running) if (!(id in delivered)) count++; print count }
+  ') || { printf 'cannot read async jobs from %s\n' "$session" >&2; exit 1; }
   # omp waits for input when its last message is an assistant turn that ended (not a tool call).
   last=$(tail -c 200000 "$session" | grep '"message":{"role":"' | tail -1)
   case $last in
@@ -222,5 +246,5 @@ if [ "$want" = 1 ]; then
   extra="$extra,\"kind\":\"$kind\",\"tail\":\"$tail64\""
 fi
 b64() { printf %s "$1" | base64 -w0; }
-printf '{"alive":%s,"agent":"%s","state":"%s","session":"%s","smtime":%s,"waiting":%s,"text":"%s","rmtime":%s,"rfile":"%s","rhash":"%s","rstatus":"%s","rretro":%s,"ropen":"%s","ropen_text":"%s","rverified":"%s","rquestions":%s,"last":"%s","ask":"%s","now":%s%s}\n' \
-  "$alive" "$(b64 "$agent")" "$(b64 "$state")" "$(b64 "$session")" "$smtime" "$waiting" "$text" "$rmtime" "$(b64 "$rfile")" "$rhash" "$(b64 "$rstatus")" "$rretro" "$ropen" "$(b64 "$ropen_text")" "$(b64 "$rverified")" "$rquestions" "$last64" "$ask64" "$(date +%s)" "$extra"
+printf '{"alive":%s,"agent":"%s","state":"%s","session":"%s","smtime":%s,"waiting":%s,"pending_jobs":%s,"text":"%s","rmtime":%s,"rfile":"%s","rhash":"%s","rstatus":"%s","rretro":%s,"ropen":"%s","ropen_text":"%s","rverified":"%s","rquestions":%s,"last":"%s","ask":"%s","now":%s%s}\n' \
+  "$alive" "$(b64 "$agent")" "$(b64 "$state")" "$(b64 "$session")" "$smtime" "$waiting" "$pending_jobs" "$text" "$rmtime" "$(b64 "$rfile")" "$rhash" "$(b64 "$rstatus")" "$rretro" "$ropen" "$(b64 "$ropen_text")" "$(b64 "$rverified")" "$rquestions" "$last64" "$ask64" "$(date +%s)" "$extra"

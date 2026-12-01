@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import { addAgent, closeAgent, listAgents, MUXES, readAgents, recordAgentRow } from "./agents.ts";
 import { actionLine, checkName, dueJobs, execAction, findJob, finishFire, KINDS, makeDue, needsSession, nextFire, parseAction, readJobs, runDue, validateWhen, widgetLines, writeJobs, type Job } from "./jobs.ts";
 import { addEvent, doneRows, guardVerdict, InboxError, inboxFile, listRows, places, recordDirect, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
+import { compact } from "./ledger.ts";
 import { dropFact, FACT_KINDS, listFacts, upsertFact } from "./facts.ts";
 import { probeAgents, resultOf } from "./probe.ts";
 import { migrateRules, migrateRulesText } from "./migrate-rules.ts";
@@ -116,6 +117,11 @@ const COMMANDS: Record<string, Command> = {
 		help: "Print findings about fired thens left open for more than a day. `--apply` records each once; the default changes nothing and never closes a row.",
 		opts: { apply: { flag: true, help: "record the findings" } },
 		run: (p) => sweep(p.flags.apply),
+	},
+	compact: {
+		help: "Print live log row counts by tag. `--apply` archives them; the default changes nothing.",
+		opts: { apply: { flag: true, help: "archive live log rows" } },
+		run: (p) => compact(p.flags.apply),
 	},
 	ask: direct("ask-wayne", "notify", "coordinator"),
 	fact: {

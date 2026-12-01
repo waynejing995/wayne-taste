@@ -863,6 +863,29 @@ await check("a default probe has no tail and hashes the pane as before", () =>
 		strictEqual(r.text, md5(Buffer.from(pane)));
 	}),
 );
+const runningJob = (id) => ({ type: "message", message: { role: "toolResult", details: { async: { jobId: id, type: "task", state: "running" } } } });
+const deliveredJobs = (...ids) => ({ type: "custom_message", customType: "async-result", details: { jobs: ids.map((jobId) => ({ jobId })) } });
+const asyncFill = Array.from({ length: 22 }, () => ({ type: "message", message: { role: "toolResult", toolName: "bash", content: [{ type: "text", text: "x".repeat(100_000) }] } }));
+
+await check("probe counts running async jobs until delivery", () =>
+	withFixture(async (f) => {
+		const session = f.writeSession(jsonl(runningJob("first"), runningJob("second"), deliveredJobs("first")));
+		strictEqual((await f.probeTern(session, "pane\n")).pending_jobs, 1);
+		fs.appendFileSync(session, `\n${jsonl(deliveredJobs("second"))}`);
+		strictEqual((await f.probeTern(session, "pane\n")).pending_jobs, 0);
+	}),
+);
+
+await check("the async-job window is bounded to the newest 2 MB of the session", () =>
+	withFixture(async (f) => {
+		const session = f.writeSession(jsonl(runningJob("ghost"), ...asyncFill, deliveredJobs("ghost"), runningJob("fresh")));
+		ok(fs.statSync(session).size > 2_000_000, `session is ${fs.statSync(session).size} bytes`);
+		strictEqual((await f.probeTern(session, "pane\n")).pending_jobs, 1, "the buried spawn is treated as delivered; fresh still runs");
+		const buried = f.writeSession(jsonl(runningJob("ghost"), ...asyncFill));
+		ok(fs.statSync(buried).size > 2_000_000, `session is ${fs.statSync(buried).size} bytes`);
+		strictEqual((await f.probeTern(buried, "pane\n")).pending_jobs, 0, "a spawn pushed out of the window is not counted");
+	}),
+);
 
 for (const [label, message, state] of [
 	["ask", { type: "message", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "toolu_1", name: "ask", arguments: { questions: [{ id: "q", question: "yes or no?", options: [{ label: "yes" }] }] } }] } }, "blocked"],
@@ -1357,6 +1380,21 @@ const askCall = (id, question) => ({ type: "message", message: { role: "assistan
 const asking = (id, question) => (now, want) => ({ ...ompLive(now, want), state: "blocked", ask: gz(jsonl(askCall(id, question))) });
 const idleNow = (now, want) => ({ ...ompLive(now, want), waiting: true });
 const ledgerLines = (f, file = "ledger.tsv") => (fs.existsSync(path.join(f.dir, file)) ? fs.readFileSync(path.join(f.dir, file), "utf8").split("\n").slice(1).filter(Boolean) : []);
+
+await check("idle while async jobs run is quiet until the later turn ends", () =>
+	withFixture(async (f) => {
+		f.watch("alpha", ompLive);
+		await f.run({ noDigest: true });
+		f.now += 120;
+		f.behaviour.alpha = (now, want) => ({ ...ompLive(now, want), waiting: true, pending_jobs: 1 });
+		await f.run({ noDigest: true });
+		strictEqual(f.reportedKeys("agents:alpha:").filter((k) => k.includes(":idle:")).length, 0);
+		f.now += 120;
+		f.behaviour.alpha = (now, want) => ({ ...ompLive(now, want), waiting: true, pending_jobs: 0 });
+		await f.run({ noDigest: true });
+		strictEqual(f.reportedKeys("agents:alpha:").filter((k) => k.includes(":idle:")).length, 1);
+	}),
+);
 /** Feed reporter events for `alpha` through the real tailer, recording through the real CLI. */
 async function tail(f, ...events) {
 	fs.appendFileSync(path.join(f.dir, "agent-events.jsonl"), events.map(([type, at, extra = {}], i) => `${JSON.stringify({ v: 1, ts: new Date(at * 1000).toISOString(), name: "alpha", pid: 17, session: "sess", seq: at * 10 + i, type, ...extra })}\n`).join(""));
