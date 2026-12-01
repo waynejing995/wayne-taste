@@ -498,6 +498,133 @@ await checkAsync("dry run with an invalid brief raises InboxError naming the tem
 	ok(out.message.includes(TEMPLATE) && out.message.includes("model rule"), out.message);
 });
 
+await checkAsync("tern window registers the live pane before moving it and killing its empty launch session", async () => {
+	const events = [];
+	const deps = fakeDeps({
+		exec: async (argv) => {
+			events.push(argv);
+			return argv.includes("new") ? '{"block":7}' : "";
+		},
+		probe: async () => { events.push("up"); return { agent_pid: 42, alive: true }; },
+	});
+	const register = deps.register;
+	deps.register = async (entry) => { events.push("register"); return register(entry); };
+	await dispatch({ ...baseOpts, window: "k" }, deps);
+	deepStrictEqual(events.slice(-4), ["up", "register", ["tern", "move", "7", "window", "k", "--json"], ["tern", "kill", "session", "w-1"]]);
+	strictEqual(deps.calls.register[0].pane, "7");
+});
+
+await checkAsync("window refuses non-tern mux and dry-run prints commands without exec", async () => {
+	const deps = fakeDeps();
+	const err = await dispatch({ ...baseOpts, mux: "tmux", window: "k" }, deps).then(() => null, (e) => e);
+	ok(err instanceof InboxError && err.message.includes("--window") && err.message.includes("tern"), err?.message);
+	const out = await inbox(["dispatch", "--brief", BRIEF, "--name", "w-1", "--mux", "tern", "--cwd", baseOpts.cwd, "--result", RESULT, "--row", "5", "--then", "reply", "--window", "k", "--dry-run"]);
+	ok(out.includes("'tern' 'move' '<pane>' 'window' 'k' '--json'"), out);
+	ok(out.includes("'tern' 'kill' 'session' 'w-1'"), out);
+	ok(out.indexOf("register:") < out.indexOf("window:"), out);
+	await dispatch({ ...baseOpts, window: "k", dryRun: true }, deps);
+	strictEqual(deps.calls.exec.length, 0);
+});
+
+await checkAsync("remote window commands use ssh, and move or kill failures give manual recovery", async () => {
+	const remote = fakeDeps({
+		exec: async (argv) => argv.at(-1).includes("'tern' 'new'") ? '{"block":8}' : "",
+		probe: async () => ({ agent_pid: 42, alive: true }),
+	});
+	await dispatch({ ...baseOpts, host: "example-host", window: "k" }, remote);
+	deepStrictEqual(remote.calls.exec.slice(-2).map((argv) => argv.at(-1)), [
+		"export PATH=$HOME/.local/bin:$HOME/.bun/bin:$PATH; 'tern' 'move' '8' 'window' 'k' '--json'",
+		"export PATH=$HOME/.local/bin:$HOME/.bun/bin:$PATH; 'tern' 'kill' 'session' 'w-1'",
+	]);
+	for (const argv of remote.calls.exec) strictEqual(argv[0], "ssh");
+	for (const failing of ["move", "kill"]) {
+		const deps = fakeDeps({
+			exec: async (argv) => {
+				const cmd = argv.at(-1);
+				if (cmd.includes(`'tern' '${failing}'`)) throw new Error(`${failing} failed`);
+				return cmd.includes("'tern' 'new'") ? '{"block":8}' : "";
+			},
+			probe: async () => ({ agent_pid: 42, alive: true }),
+		});
+		const err = await dispatch({ ...baseOpts, host: "example-host", window: "k" }, deps).then(() => null, (e) => e);
+		ok(err instanceof InboxError && err.message.includes(`${failing} failed`) && err.message.includes("pane 8"), err?.message);
+		ok(err.message.includes("registered as w-1 on pane 8") && err.message.includes("run by hand:"), err.message);
+		ok(err.message.includes("'tern'"), err.message);
+		ok(!err.message.includes("kill the pane") && !err.message.includes("inbox agent add"), err.message);
+		if (failing === "move") ok(err.message.includes("'move'") && err.message.includes("'kill'"), err.message);
+		else ok(err.message.includes("'kill'") && !err.message.includes("'move'"), err.message);
+		for (const argv of deps.calls.exec) strictEqual(argv[0], "ssh");
+		strictEqual(deps.calls.register.length, 1);
+		strictEqual(deps.calls.register[0].pane, "8");
+	}
+});
+
+await checkAsync("row auto creates a live dispatch row and registers its id", async () => {
+	const deps = fakeDeps({
+		exec: async (argv) => {
+			if (argv.includes("new")) {
+				ok(readFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), "utf8").includes("\tdispatch\tdispatch\tdo\topen\t"), "row not created before launch");
+				return '{"block":7}';
+			}
+			return "";
+		},
+		probe: async () => ({ agent_pid: 42, alive: true }),
+	});
+	const out = await dispatch({ ...baseOpts, row: "auto" }, deps);
+	const { readTsv } = await import("../cli/ledger.ts");
+	const created = readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).find((r) => r.id === deps.calls.register[0].row);
+	ok(created, "registered row missing");
+	strictEqual(created.tag, "dispatch");
+	strictEqual(created.action, "do");
+	strictEqual(created.state, "open");
+	strictEqual(created.source, "dispatch");
+	strictEqual(created.subject, "Every delegated session starts from a brief that meets the template.");
+	strictEqual(created.note, BRIEF);
+	ok(created.key.startsWith("dispatch:w-1:"), created.key);
+	ok(out.includes(`row ${created.id}`), out);
+	await dispatch({ ...baseOpts, row: "auto", goal: "Another goal" }, deps);
+	ok(deps.calls.register[0].row !== deps.calls.register[1].row, "dispatch reused a row");
+	strictEqual(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).find((r) => r.id === deps.calls.register[1].row).subject, "Another goal");
+});
+
+await checkAsync("row auto dry-run creates nothing and prints its intention", async () => {
+	const ledger = join(process.env.WAYNE_INBOX_DIR, "ledger.tsv");
+	const before = readFileSync(ledger, "utf8");
+	const deps = fakeDeps();
+	const out = await dispatch({ ...baseOpts, row: "auto", dryRun: true }, deps);
+	ok(out.includes("would create row:"), out);
+	strictEqual(readFileSync(ledger, "utf8"), before);
+	strictEqual(deps.calls.exec.length, 0);
+	strictEqual(deps.calls.register.length, 0);
+});
+await checkAsync("row auto does not create a row for an already-watched name", async () => {
+	const { writeList, AGENT_LIST } = await import("../cli/lists.ts");
+	writeList(AGENT_LIST, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
+	const ledger = join(process.env.WAYNE_INBOX_DIR, "ledger.tsv");
+	const before = readFileSync(ledger, "utf8");
+	try {
+		const deps = fakeDeps();
+		const err = await dispatch({ ...baseOpts, row: "auto" }, deps).then(() => null, (e) => e);
+		ok(err instanceof InboxError && err.message.includes("already watched"), err?.message);
+		strictEqual(readFileSync(ledger, "utf8"), before);
+		strictEqual(deps.calls.exec.length, 0);
+	} finally {
+		writeList(AGENT_LIST, []);
+	}
+});
+
+await checkAsync("row auto includes the created id in manual registration after startup failure", async () => {
+	const deps = fakeDeps({
+		exec: async (argv) => argv.includes("new") ? '{"block":9}' : "",
+		probe: async () => ({ agent_pid: 0, alive: true }),
+	});
+	const err = await dispatch({ ...baseOpts, row: "auto" }, deps).then(() => null, (e) => e);
+	const { readTsv } = await import("../cli/ledger.ts");
+	const created = readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).at(-1);
+	ok(err instanceof InboxError && err.message.includes(`--row ${created.id}`), err?.message);
+});
+
+
 await checkAsync("preflight refuses a row that is not live, before any exec", async () => {
 	const deps = fakeDeps();
 	await dispatch({ ...baseOpts, row: "6" }, deps).then(

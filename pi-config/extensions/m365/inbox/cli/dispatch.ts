@@ -4,11 +4,12 @@
  * command quotes every element with `shq`.
  */
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { addAgent, type AgentEntry, MUXES, readAgents } from "./agents.ts";
-import { InboxError, inboxFile, readTsv, STATES } from "./ledger.ts";
+import { InboxError, inboxFile, readTsv, recordDirect, STATES } from "./ledger.ts";
 import { runProbe } from "./probe.ts";
 
 export const MAX_BYTES = 4000;
@@ -63,6 +64,7 @@ export interface DispatchOpts {
 	row: string;
 	then: string;
 	host?: string;
+	window?: string;
 	goal?: string;
 	ui?: boolean;
 	dryRun?: boolean;
@@ -308,9 +310,10 @@ function flagProblems(o: DispatchOpts, template: string): string[] {
 	const problems: string[] = [];
 	if (!NAME_RE.test(o.name ?? "")) problems.push(`--name must match ${NAME_RE.source}`);
 	if (!MUXES.includes(o.mux)) problems.push(`--mux must be one of ${MUXES.join(", ")}`);
+	if (o.window !== undefined && o.mux !== "tern") problems.push("--window requires --mux tern");
 	for (const [flag, value] of [["--brief", o.brief], ["--cwd", o.cwd], ["--result", o.result], ["--template", template]] as const)
 		if (!path.isAbsolute(value ?? "")) problems.push(`${flag} must be an absolute path`);
-	if (!(o.row ?? "").trim()) problems.push("--row is required: the live ledger row the session works for");
+	if (!(o.row ?? "").trim()) problems.push("--row is required: a live ledger row or auto");
 	if (!(o.then ?? "").trim()) problems.push("--then is required: the plan for the session's RESULT");
 	if (o.host !== undefined && o.host !== "local" && !HOST_RE.test(o.host)) problems.push(`bad ssh host: ${o.host}`);
 	const startup = o.startupTimeout ?? DEFAULT_STARTUP_S;
@@ -321,8 +324,10 @@ function flagProblems(o: DispatchOpts, template: string): string[] {
 /** Refuse before any side effect: a name already watched, or a row that is not live. */
 function preflight(name: string, row: string): void {
 	if (readAgents().some((a) => a.name === name)) throw new InboxError(`${name} is already watched: close it first (inbox agent close ${name})`);
-	const live = readTsv(inboxFile("ledger.tsv")).some((r) => r.id === row && STATES.includes(r.state));
-	if (!live) throw new InboxError(`row ${row} is not a live ledger row (inbox ls)`);
+	if (row !== "auto") {
+		const live = readTsv(inboxFile("ledger.tsv")).some((r) => r.id === row && STATES.includes(r.state));
+		if (!live) throw new InboxError(`row ${row} is not a live ledger row (inbox ls)`);
+	}
 }
 
 /** One shell command: the directory must exist; the run directory is made and the brief written into it. */
@@ -379,7 +384,7 @@ export async function dispatch(o: DispatchOpts, deps: DispatchDeps = liveDeps): 
 
 	const host = o.host && o.host !== "local" ? o.host : "local";
 	const name = o.name;
-	const row = o.row.trim();
+	let row = o.row.trim();
 	const then = `${o.then.trim()} ${RETRO}`;
 	const goalText = o.goal || layout(briefText, rules.sections).body("Goal:") || "";
 	const goal = goalText.replace(/\s+/g, " ").trim();
@@ -387,6 +392,7 @@ export async function dispatch(o: DispatchOpts, deps: DispatchDeps = liveDeps): 
 	const staged = path.join(dir, "brief.md");
 	const staging = ["bash", "-c", stageScript(o.cwd, dir, staged, briefText)];
 	const plan = launchPlan(o.mux, { name, cwd: o.cwd, result: o.result, brief: staged });
+	const windowPlan = o.window === undefined ? [] : [["tern", "move", PANE_SLOT, "window", o.window, "--json"], ["tern", "kill", "session", name]];
 	const startupS = o.startupTimeout ?? DEFAULT_STARTUP_S;
 	const registerLine = (pane: string) => manualRegister({ name, mux: o.mux, pane, host, result: o.result, goal, row, then });
 	preflight(name, row);
@@ -394,13 +400,18 @@ export async function dispatch(o: DispatchOpts, deps: DispatchDeps = liveDeps): 
 	if (o.dryRun)
 		return [
 			`stage: ${onHost(host, staging).map(shq).join(" ")}`,
+			...(row === "auto" ? [`would create row: dispatch do ${name} — ${goal} (${o.brief})`] : []),
 			...plan.map((step) => `launch: ${onHost(host, step).map(shq).join(" ")}`),
-			`register: ${registerLine(PANE_SLOT)}`,
+			`register: ${row === "auto" ? registerLine(PANE_SLOT).replace("--row auto", "--row <new-row-id>") : registerLine(PANE_SLOT)}`,
+			...windowPlan.map((step) => `window: ${onHost(host, step).map(shq).join(" ")}`),
 		].join("\n");
 
 	await deps.exec(onHost(host, staging));
+	const autoRow = row === "auto";
+	if (autoRow) row = recordDirect("dispatch", "do", `${name}:${Date.now()}-${randomUUID()}`, goal, "dispatch", o.brief).split(" ")[1]!;
 	let pane = "";
 	const recovery = (p: string) => [`kill the pane if it is stuck: ${killCommand(o.mux, name, p, host)}`, `register it once an agent runs there: ${registerLine(p)}`];
+	let report: string;
 	try {
 		for (const [i, step] of plan.entries()) {
 			const out = await deps.exec(onHost(host, step.map((a) => (a === PANE_SLOT ? pane : a))));
@@ -412,16 +423,25 @@ export async function dispatch(o: DispatchOpts, deps: DispatchDeps = liveDeps): 
 			throw new InboxError(
 				[`${name} shows no agent on ${o.mux} pane ${pane} (${host}) after ${startupS}s; nothing registered.`, ...(up.last !== undefined ? [`last probe error: ${msg(up.last)}`] : [])].join("\n"),
 			);
-		let report: string;
 		try {
 			report = await deps.register({ name, mux: o.mux, pane, host, result: o.result, goal, row, then });
 		} catch (e) {
 			throw new InboxError(`registering ${name} failed: ${msg(e)}`);
 		}
-		return `launched ${name} on ${o.mux} pane ${pane} (${host})\n${report}`;
 	} catch (e) {
 		// After a launch step ran, dispatch never kills the pane: it prints the commands that do.
 		if (!pane) throw new InboxError(`${msg(e)}\n${name} may have started on ${o.mux} without a pane id: find its session there and kill it. Nothing registered.`);
 		throw new InboxError([msg(e), `${name} runs on ${o.mux} pane ${pane} (${host}).`, ...recovery(pane)].join("\n"));
 	}
+	// Window operations run after registration so a failed move never loses the watch.
+	for (const [i, step] of windowPlan.entries()) {
+		const command = onHost(host, step.map((a) => a === PANE_SLOT ? pane : a));
+		try {
+			await deps.exec(command);
+		} catch (e) {
+			const pending = windowPlan.slice(i).map((s) => onHost(host, s.map((a) => a === PANE_SLOT ? pane : a)).map(shq).join(" "));
+			throw new InboxError(`window ${i === 0 ? "move" : "kill"} failed: ${msg(e)}\nagent is registered as ${name} on pane ${pane} (${host})\nrun by hand: ${pending.join(" then ")}`);
+		}
+	}
+	return `launched ${name} on ${o.mux} pane ${pane} (${host})${autoRow ? ` for row ${row}` : ""}\n${report}`;
 }
