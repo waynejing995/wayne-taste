@@ -49,8 +49,8 @@ function options(opts: Record<string, string | undefined>): string[] {
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
 
 /** `inbox fact` argv: the CLI requires `--kind` and has no `--link`; `--` keeps text that starts with `-` from reading as an option. */
-export function factArgv(p: { text: string; key: string; kind: string; source?: string; note?: string }): string[] {
-	return ["fact", ...options({ key: p.key, kind: p.kind, source: p.source, note: p.note }), "--", p.text];
+export function factArgv(p: { text: string; key: string; kind: string; source?: string; note?: string; expires?: string }): string[] {
+	return ["fact", ...options({ key: p.key, kind: p.kind, source: p.source, note: p.note, expires: p.expires }), "--", p.text];
 }
 
 const recorded = {
@@ -95,6 +95,7 @@ export const inboxTools: ToolDef[] = [
 			kind: Type.Union(FACT_KINDS.map((k) => Type.Literal(k)), { description: "What sort of fact it is" }),
 			source: recorded.source,
 			note: Type.Optional(Type.String({ description: "chat, who, and time" })),
+			expires: Type.Optional(Type.String({ description: "YYYY-MM-DD; omit to keep an existing expiry" })),
 		}),
 		async execute(_id, p, signal) {
 			return text(await inbox(factArgv(p), signal));

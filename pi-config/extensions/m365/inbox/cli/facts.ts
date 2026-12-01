@@ -1,7 +1,8 @@
 /**
  * Standing facts: one markdown file, one entry per key. The ledger keeps work rows; facts are read directly.
  *
- * Writes share the ledger lock and land through a temp file renamed over facts.md.
+ * Writes share the ledger lock and land through a temp file renamed over facts.md. `inbox facts prune` moves
+ * expired entries and superseded lines to facts-archive.md the same way.
  */
 import * as fs from "node:fs";
 import { clean, finishRows, inboxFile, ledgerLockWaitMs, listRows, readTsv, stamp, withLedger, withLock, type Row } from "./ledger.ts";
@@ -17,10 +18,24 @@ export interface Fact {
 	since: string;
 	updated: string;
 	superseded: string[];
+	expires?: string;
 }
 
 function file(): string {
 	return inboxFile("facts.md");
+}
+
+function archiveFile(): string {
+	return inboxFile("facts-archive.md");
+}
+
+/** A calendar date `YYYY-MM-DD` that exists in the local calendar. */
+function checkDate(value: string, label: string): string {
+	if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new InboxError(`${label} must be YYYY-MM-DD`);
+	const [year, month, day] = value.split("-").map(Number);
+	const at = new Date(year, month - 1, day);
+	if (at.getFullYear() !== year || at.getMonth() !== month - 1 || at.getDate() !== day) throw new InboxError(`${label} must be a real date`);
+	return value;
 }
 
 function parse(text: string): Fact[] {
@@ -34,14 +49,16 @@ function parse(text: string): Fact[] {
 		const since = lines.find((line) => line.startsWith("since: "));
 		if (!source || !since) throw new InboxError(`facts.md entry ${heading.trim()} lacks source or since`);
 		const updated = lines.find((line) => line.startsWith("updated: "));
+		const expiresLine = lines.find((line) => line.startsWith("expires: "));
 		facts.push({
 			kind: match[1],
 			key: match[2],
-			text: lines.filter((line) => !line.startsWith("source: ") && !line.startsWith("since: ") && !line.startsWith("updated: ") && !line.startsWith("superseded: ")).join("\n").trim(),
+			text: lines.filter((line) => !line.startsWith("source: ") && !line.startsWith("since: ") && !line.startsWith("updated: ") && !line.startsWith("superseded: ") && !line.startsWith("expires: ")).join("\n").trim(),
 			source: source.slice(8),
 			since: since.slice(7),
 			updated: updated?.slice(9) || since.slice(7),
 			superseded: lines.filter((line) => line.startsWith("superseded: ")).map((line) => line.slice(12)),
+			...(expiresLine ? { expires: checkDate(expiresLine.slice(9), "expires") } : {}),
 		});
 	}
 	return facts;
@@ -57,6 +74,7 @@ function render(facts: Fact[]): string {
 		`source: ${fact.source}`,
 		`since: ${fact.since}`,
 		`updated: ${fact.updated}`,
+		...(fact.expires ? [`expires: ${fact.expires}`] : []),
 		...fact.superseded.map((text) => `superseded: ${text}`),
 		"",
 	].join("\n")).join("\n");
@@ -66,12 +84,20 @@ export function readFacts(): Fact[] {
 	return fs.existsSync(file()) ? parse(fs.readFileSync(file(), "utf8")) : [];
 }
 
-function saveFacts(facts: Fact[]): void {
-	const target = file();
+function readArchive(): Fact[] {
+	const path = archiveFile();
+	return fs.existsSync(path) ? parse(fs.readFileSync(path, "utf8")) : [];
+}
+
+function writeFactsFile(target: string, facts: Fact[]): void {
 	const tmp = `${target}.tmp`;
 	fs.mkdirSync(inboxFile(), { recursive: true });
 	fs.writeFileSync(tmp, render(facts));
 	fs.renameSync(tmp, target);
+}
+
+function saveFacts(facts: Fact[]): void {
+	writeFactsFile(file(), facts);
 }
 
 function mutate<T>(fn: (facts: Fact[]) => T): T {
@@ -79,7 +105,7 @@ function mutate<T>(fn: (facts: Fact[]) => T): T {
 }
 
 const KEY_RE = /^[a-z0-9][a-z0-9._-]*$/;
-const META_RE = /^(?:## |(?:source|since|superseded|updated): )/;
+const META_RE = /^(?:## |(?:source|since|superseded|updated|expires): )/;
 
 function checkLine(label: string, value: string): void {
 	if (!value || value.includes("\n") || value.includes("\t") || META_RE.test(value)) throw new InboxError(`--${label} must be one plain line`);
@@ -93,18 +119,19 @@ function checkFact(kind: string, key: string, text: string, source: string): voi
 	// No credential check in code: the prompt and tool help say to record where a secret lives, never its value (r11).
 }
 
-/** Insert or replace one fact. The replaced text stays as `superseded:`. Other facts are left as stored. */
-export function upsertFact(kind: string, key: string, text: string, source: string, at = stamp()): string {
+/** Insert or replace one fact. The replaced text stays as `superseded:`. Other facts are left as stored. An upsert without `expires` keeps the old one. */
+export function upsertFact(kind: string, key: string, text: string, source: string, at = stamp(), expires?: string): string {
 	const cleanKind = clean(kind);
 	const cleanKey = clean(key);
 	const cleanText = clean(text);
 	const cleanSource = clean(source);
 	checkFact(cleanKind, cleanKey, cleanText, cleanSource);
+	const keptExpires = expires !== undefined ? checkDate(clean(expires), "expires") : undefined;
 	return mutate((facts) => {
 		const old = facts.find((fact) => fact.kind === cleanKind && fact.key === cleanKey);
 		const history = [...(old?.superseded ?? [])];
 		if (old && old.text !== cleanText) history.unshift(old.text);
-		const next: Fact = { kind: cleanKind, key: cleanKey, text: cleanText, source: cleanSource, since: old?.since ?? at.slice(0, 10), updated: at, superseded: history };
+		const next: Fact = { kind: cleanKind, key: cleanKey, text: cleanText, source: cleanSource, since: old?.since ?? at.slice(0, 10), updated: at, superseded: history, ...(keptExpires ?? old?.expires ? { expires: keptExpires ?? old?.expires } : {}) };
 		saveFacts(old ? facts.map((fact) => fact === old ? next : fact) : [...facts, next]);
 		if (old && old.text === cleanText) return `unchanged ${cleanKind}:${cleanKey}`;
 		return old ? `updated ${cleanKind}:${cleanKey}` : `added ${cleanKind}:${cleanKey}`;
@@ -124,6 +151,59 @@ export function dropFact(key: string): string {
 		if (!hits.length) throw new InboxError(`no such fact: ${cleanKey}`);
 		saveFacts(facts.filter((fact) => !hits.includes(fact)));
 		return `dropped ${hits.map((fact) => `${fact.kind}:${fact.key}`).join(" ")}`;
+	});
+}
+
+function mergeArchive(existing: Fact[], incoming: Fact[]): Fact[] {
+	const next = existing.map((fact) => ({ ...fact, superseded: [...fact.superseded] }));
+	for (const fact of incoming) {
+		const old = next.find((entry) => entry.kind === fact.kind && entry.key === fact.key);
+		if (!old) {
+			next.push({ ...fact, superseded: [...fact.superseded] });
+			continue;
+		}
+		const historyOnly = !fact.text;
+		if (historyOnly) {
+			// Newest-first as stored; keep repeated lines (A then B then A).
+			old.superseded = [...fact.superseded, ...old.superseded];
+			continue;
+		}
+		// Whole expired entry: incoming superseded, then the previous archived body, then older history.
+		const previous = old.text && old.text !== fact.text ? [old.text] : [];
+		old.text = fact.text;
+		old.source = fact.source;
+		old.since = fact.since;
+		old.updated = fact.updated;
+		old.expires = fact.expires;
+		old.superseded = [...fact.superseded, ...previous, ...old.superseded];
+	}
+	return next;
+}
+
+function lineCount(facts: Fact[]): number {
+	const text = render(facts);
+	return text ? text.split("\n").length : 0;
+}
+
+/** Move expired entries and live superseded lines into facts-archive.md. `--dry-run` writes nothing. */
+export function pruneFacts(opts: { dryRun?: boolean; today?: string } = {}): string {
+	const today = checkDate(opts.today ?? stamp().slice(0, 10), "today");
+	return mutate((facts) => {
+		const beforeEntries = facts.length;
+		const beforeLines = lineCount(facts);
+		const expired = facts.filter((fact) => fact.expires && fact.expires < today);
+		const live = facts.filter((fact) => !expired.includes(fact));
+		const remaining = live.map((fact) => ({ ...fact, superseded: [] }));
+		const supersededMoved = live.reduce((n, fact) => n + fact.superseded.length, 0);
+		const summary = `facts: ${beforeEntries} entries / ${beforeLines} lines -> ${remaining.length} entries / ${lineCount(remaining)} lines; archived ${expired.length} expired, ${supersededMoved} superseded lines`;
+		if (opts.dryRun || (!expired.length && !supersededMoved)) return summary;
+		const intoArchive = [
+			...expired.map((fact) => ({ ...fact, superseded: [...fact.superseded] })),
+			...live.filter((fact) => fact.superseded.length).map((fact) => ({ kind: fact.kind, key: fact.key, text: "", source: fact.source, since: fact.since, updated: fact.updated, superseded: [...fact.superseded], expires: fact.expires })),
+		];
+		writeFactsFile(archiveFile(), mergeArchive(readArchive(), intoArchive));
+		writeFactsFile(file(), remaining);
+		return summary;
 	});
 }
 

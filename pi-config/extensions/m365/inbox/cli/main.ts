@@ -8,7 +8,7 @@ import { addAgent, closeAgent, listAgents, MUXES, readAgents, recordAgentRow } f
 import { actionLine, checkName, dueJobs, execAction, findJob, finishFire, KINDS, makeDue, needsSession, nextFire, parseAction, readJobs, runDue, validateWhen, widgetLines, writeJobs, type Job } from "./jobs.ts";
 import { addEvent, doneRows, guardVerdict, InboxError, inboxFile, listRows, places, recordDirect, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
 import { compact } from "./ledger.ts";
-import { dropFact, FACT_KINDS, listFacts, upsertFact } from "./facts.ts";
+import { dropFact, FACT_KINDS, listFacts, pruneFacts, upsertFact } from "./facts.ts";
 import { probeAgents, resultOf } from "./probe.ts";
 import { migrateRules, migrateRulesText } from "./migrate-rules.ts";
 import { setup } from "./setup.ts";
@@ -125,20 +125,29 @@ const COMMANDS: Record<string, Command> = {
 	},
 	ask: direct("ask-wayne", "notify", "coordinator"),
 	fact: {
-		help: "Record one standing fact in facts.md. The same kind and key replaces the text and keeps the old text as superseded. Never record secret values (passwords, tokens, keys); record where they live instead.",
+		help: "Record one standing fact in facts.md. The same kind and key replaces the text and keeps the old text as superseded. `--expires YYYY-MM-DD` is optional; omitting it keeps an existing expiry. Never record secret values (passwords, tokens, keys); record where they live instead.",
 		args: ["text"],
 		opts: {
 			kind: { required: true, choices: FACT_KINDS, help: "endpoint, cred, decision, owed, or info" },
 			key: { required: true, help: KEY_HELP },
 			source: { default: "digest" },
 			note: { default: "", help: "chat, who, and time" },
+			expires: { help: "YYYY-MM-DD; omit to keep an existing expiry" },
 		},
-		run: (p) => upsertFact(p.opts.kind!, p.opts.key!, p.args[0], [p.opts.source, p.opts.note].filter(Boolean).join(" ")),
+		run: (p) => upsertFact(p.opts.kind!, p.opts.key!, p.args[0], [p.opts.source, p.opts.note].filter(Boolean).join(" "), stamp(), p.opts.expires),
 	},
 	facts: {
 		help: "Print facts.md, or the entries matching --grep.",
 		opts: { grep: { default: "" } },
 		run: (p) => listFacts(p.opts.grep),
+	},
+	"facts prune": {
+		help: "Move expired facts.md entries and superseded lines into facts-archive.md. `--dry-run` prints the same summary and writes nothing.",
+		opts: {
+			"dry-run": { flag: true, help: "print the summary; write nothing" },
+			today: { help: "YYYY-MM-DD compared against expires; default: local date" },
+		},
+		run: (p) => pruneFacts({ dryRun: !!p.flags["dry-run"], today: p.opts.today }),
 	},
 	"fact-drop": {
 		help: "Remove one fact by key, or by kind:key.",

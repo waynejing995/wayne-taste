@@ -1,12 +1,12 @@
 /**
- * Standing facts: upsert, superseded text, the shared lock, and migration idempotency.
+ * Standing facts: upsert, superseded text, TTL prune/archive, the shared lock, and migration idempotency.
  *
  * Synthetic facts only. No live inbox data.
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ok, strictEqual, rejects } from "node:assert/strict";
+import { ok, strictEqual, rejects, deepStrictEqual } from "node:assert/strict";
 import { createJiti } from "../../tests/host.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
@@ -236,6 +236,225 @@ await check("migration refuses a row whose fired then is still open", async () =
 	try { migrateFacts(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"))); ok(false, "migration archived a row with an open then"); }
 	catch (error) { ok(error instanceof Error && /open then-actions/.test(error.message), error instanceof Error ? error.message : error); }
 	strictEqual(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).map((row) => row.id).join(","), "7");
+});
+
+const FIXTURE = [
+	"## [info:expired]",
+	"",
+	"old token lives in vault-a",
+	"",
+	"source: digest",
+	"since: 2026-01-01",
+	"updated: 2026-01-01 10:00",
+	"expires: 2026-06-01",
+	"",
+	"## [decision:window]",
+	"",
+	"Deploy after 20:00",
+	"",
+	"source: digest",
+	"since: 2026-01-01",
+	"updated: 2026-11-01 10:00",
+	"expires: 2026-12-31",
+	"superseded: Deploy after 19:00",
+	"superseded: Deploy after 18:00",
+	"",
+	"## [info:plain]",
+	"",
+	"The build host is ci.example",
+	"",
+	"source: digest",
+	"since: 2026-01-01",
+	"updated: 2026-01-01 10:00",
+	"",
+	"",
+].join("\n");
+
+await check("prune moves expired facts and superseded lines to facts-archive.md", async () => {
+	const dir = process.env.WAYNE_INBOX_DIR;
+	const factsPath = join(dir, "facts.md");
+	const archivePath = join(dir, "facts-archive.md");
+	writeFileSync(factsPath, FIXTURE);
+
+	const before = readFileSync(factsPath, "utf8");
+	const dry = await inbox(["facts", "prune", "--dry-run", "--today", "2026-12-01"]);
+	ok(/facts: 3 entries \/ \d+ lines -> 2 entries \/ \d+ lines; archived 1 expired, 2 superseded lines/.test(dry), dry);
+	strictEqual(readFileSync(factsPath, "utf8"), before);
+	ok(!existsSync(archivePath));
+
+	const out = await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	ok(/facts: 3 entries \/ \d+ lines -> 2 entries \/ \d+ lines; archived 1 expired, 2 superseded lines/.test(out), out);
+
+	const live = readFacts();
+	strictEqual(live.map((fact) => `${fact.kind}:${fact.key}`).join(","), "decision:window,info:plain");
+	strictEqual(live[0].text, "Deploy after 20:00");
+	strictEqual(live[0].expires, "2026-12-31");
+	strictEqual(live[0].superseded.length, 0);
+	strictEqual(live[1].text, "The build host is ci.example");
+	strictEqual(live[1].superseded.length, 0);
+	ok(!live.some((fact) => (fact.text + (fact.expires ?? "")).includes("expires:")));
+	ok(!readFileSync(factsPath, "utf8").includes("superseded:"));
+
+	const archive = readFileSync(archivePath, "utf8");
+	ok(archive.includes("## [info:expired]"));
+	ok(archive.includes("old token lives in vault-a"));
+	ok(archive.includes("expires: 2026-06-01"));
+	ok(archive.includes("## [decision:window]"));
+	ok(archive.includes("superseded: Deploy after 19:00"));
+	ok(archive.includes("superseded: Deploy after 18:00"));
+	ok(!archive.includes("Deploy after 20:00"));
+
+	const factsOnce = readFileSync(factsPath, "utf8");
+	const archiveOnce = archive;
+	const again = await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	ok(/facts: 2 entries \/ \d+ lines -> 2 entries \/ \d+ lines; archived 0 expired, 0 superseded lines/.test(again), again);
+	strictEqual(readFileSync(factsPath, "utf8"), factsOnce);
+	strictEqual(readFileSync(archivePath, "utf8"), archiveOnce);
+
+	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "window", "--", "Deploy after 21:00"]), "updated decision:window");
+	const merged = await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	ok(/archived 0 expired, 1 superseded lines/.test(merged), merged);
+	const archiveMerged = readFileSync(archivePath, "utf8");
+	const windowBlock = archiveMerged.split("## [").find((block) => block.startsWith("decision:window]"));
+	ok(windowBlock, archiveMerged);
+	ok(windowBlock.includes("superseded: Deploy after 20:00"));
+	ok(windowBlock.includes("superseded: Deploy after 19:00"));
+	ok(windowBlock.includes("superseded: Deploy after 18:00"));
+	ok(windowBlock.indexOf("Deploy after 20:00") < windowBlock.indexOf("Deploy after 19:00"));
+	ok(windowBlock.indexOf("Deploy after 19:00") < windowBlock.indexOf("Deploy after 18:00"));
+	strictEqual(readFacts().find((fact) => fact.key === "window").expires, "2026-12-31");
+
+	const factsFinal = readFileSync(factsPath, "utf8");
+	const archiveFinal = readFileSync(archivePath, "utf8");
+	const dryAgain = await inbox(["facts", "prune", "--dry-run", "--today", "2026-12-01"]);
+	ok(/archived 0 expired, 0 superseded lines/.test(dryAgain), dryAgain);
+	strictEqual(readFileSync(factsPath, "utf8"), factsFinal);
+	strictEqual(readFileSync(archivePath, "utf8"), archiveFinal);
+});
+
+await check("a bad --expires value is refused", async () => {
+	const bad = /(?:expires|today) must be (?:YYYY-MM-DD|a real date)/;
+	await rejects(() => inbox(["fact", "--kind", "info", "--key", "bad", "--expires", "2026-13-40", "--", "nope"]), bad);
+	await rejects(() => inbox(["fact", "--kind", "info", "--key", "bad", "--expires", "never", "--", "nope"]), bad);
+	strictEqual(readFacts().length, 0);
+});
+
+await check("upsert without expires keeps an existing expires", async () => {
+	strictEqual(await inbox(["fact", "--kind", "info", "--key", "ttl", "--expires", "2026-12-31", "--", "v1"]), "added info:ttl");
+	strictEqual(await inbox(["fact", "--kind", "info", "--key", "ttl", "--", "v2"]), "updated info:ttl");
+	const [fact] = readFacts();
+	strictEqual(fact.text, "v2");
+	strictEqual(fact.expires, "2026-12-31");
+	strictEqual(fact.superseded.join("|"), "v1");
+	ok(!fact.text.includes("expires:"));
+});
+
+await check("prune keeps a repeated superseded line when history cycles", async () => {
+	const factsPath = join(process.env.WAYNE_INBOX_DIR, "facts.md");
+	const archivePath = join(process.env.WAYNE_INBOX_DIR, "facts-archive.md");
+	writeFileSync(factsPath, [
+		"## [info:cycle]",
+		"",
+		"A",
+		"",
+		"source: digest",
+		"since: 2026-01-01",
+		"updated: 2026-01-01 10:00",
+		"",
+		"",
+	].join("\n"));
+	await inbox(["fact", "--kind", "info", "--key", "cycle", "--", "B"]);
+	await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	await inbox(["fact", "--kind", "info", "--key", "cycle", "--", "A"]);
+	await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	const archive = readFileSync(archivePath, "utf8");
+	const block = archive.split("## [").find((part) => part.startsWith("info:cycle]"));
+	ok(block, archive);
+	const lines = block.split("\n").filter((line) => line.startsWith("superseded: ")).map((line) => line.slice(12));
+	deepStrictEqual(lines, ["B", "A"]);
+	const live = readFacts().find((fact) => fact.key === "cycle");
+	strictEqual(live.text, "A");
+	strictEqual(live.superseded.length, 0);
+});
+
+await check("prune of an expired fact replaces a history-only archive heading whole", async () => {
+	const factsPath = join(process.env.WAYNE_INBOX_DIR, "facts.md");
+	const archivePath = join(process.env.WAYNE_INBOX_DIR, "facts-archive.md");
+	writeFileSync(factsPath, [
+		"## [info:ttl]",
+		"",
+		"live v2",
+		"",
+		"source: first",
+		"since: 2026-01-01",
+		"updated: 2026-02-01 10:00",
+		"expires: 2026-12-31",
+		"superseded: live v1",
+		"",
+		"",
+	].join("\n"));
+	await inbox(["facts", "prune", "--today", "2026-06-01"]);
+	writeFileSync(factsPath, [
+		"## [info:ttl]",
+		"",
+		"final v3",
+		"",
+		"source: last",
+		"since: 2026-01-01",
+		"updated: 2026-11-01 10:00",
+		"expires: 2026-06-01",
+		"",
+		"",
+	].join("\n"));
+	await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	const archive = readFileSync(archivePath, "utf8");
+	const block = archive.split("## [").find((part) => part.startsWith("info:ttl]"));
+	ok(block, archive);
+	ok(/^info:ttl]\n\nfinal v3\n/.test(block), block);
+	ok(block.includes("source: last"));
+	ok(block.includes("updated: 2026-11-01 10:00"));
+	ok(block.includes("expires: 2026-06-01"));
+	deepStrictEqual(block.split("\n").filter((line) => line.startsWith("superseded: ")).map((line) => line.slice(12)), ["live v1"]);
+	ok(!block.includes("live v2"));
+	strictEqual(readFacts().length, 0);
+});
+
+await check("prune of a re-expired fact keeps the previous archived text", async () => {
+	const factsPath = join(process.env.WAYNE_INBOX_DIR, "facts.md");
+	const archivePath = join(process.env.WAYNE_INBOX_DIR, "facts-archive.md");
+	writeFileSync(factsPath, [
+		"## [info:again]",
+		"",
+		"first body",
+		"",
+		"source: one",
+		"since: 2026-01-01",
+		"updated: 2026-01-01 10:00",
+		"expires: 2026-06-01",
+		"",
+		"",
+	].join("\n"));
+	await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	writeFileSync(factsPath, [
+		"## [info:again]",
+		"",
+		"second body",
+		"",
+		"source: two",
+		"since: 2026-01-01",
+		"updated: 2026-11-01 10:00",
+		"expires: 2026-06-01",
+		"",
+		"",
+	].join("\n"));
+	await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	const archive = readFileSync(archivePath, "utf8");
+	const block = archive.split("## [").find((part) => part.startsWith("info:again]"));
+	ok(block, archive);
+	ok(/^info:again]\n\nsecond body\n/.test(block), block);
+	deepStrictEqual(block.split("\n").filter((line) => line.startsWith("superseded: ")).map((line) => line.slice(12)), ["first body"]);
+	ok(block.includes("source: two"));
+	strictEqual(readFacts().length, 0);
 });
 
 if (failed) process.exit(1);
