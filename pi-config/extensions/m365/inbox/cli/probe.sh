@@ -164,8 +164,9 @@ if [ -n "$session" ]; then
   # mid-record; a suffix of a real line never forms a new match, so it is skipped whole.
   # A job settles by any of three records, and omp writes only the one that happened: delivered into the
   # session (custom_message async-result, details.jobs[].jobId), collected by the wait tool (details.op wait,
-  # jobs[] entries with a non-running status), or cancelled (details.proc op cancel). Quoted text inside
-  # content strings escapes its quotes, so these shapes only match real structure.
+  # jobs[] entries with a non-running status), or cancelled (details.proc op cancel). Process records in
+  # order: bg_N ids are reused after resume, and jobs die with the process at session_exit. Quoted text
+  # inside content strings escapes its quotes, so these shapes only match real structure.
   cut=no
   [ "$(stat -c %s "$session" 2>/dev/null || echo 0)" -gt 2000000 ] && cut=yes
   pending_jobs=$(tail -c 2000000 "$session" | awk -v cut="$cut" '
@@ -193,14 +194,14 @@ if [ -n "$session" ]; then
         entry = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
         if (entry !~ /"status":"running"/) {
           sub(/^"id":"/, "", entry); sub(/","type":.*/, "", entry)
-          settled[entry] = 1
+          delete running[entry]
         }
       }
       if (match($0, /"cancelled":\[[^]]*\]/)) {
         rest = substr($0, RSTART, RLENGTH)
         while (match(rest, /"id":"[^"]+"/)) {
           value = substr(rest, RSTART, RLENGTH); sub(/^"id":"/, "", value); sub(/"$/, "", value)
-          settled[value] = 1; rest = substr(rest, RSTART + RLENGTH)
+          delete running[value]; rest = substr(rest, RSTART + RLENGTH)
         }
       }
     }
@@ -208,10 +209,11 @@ if [ -n "$session" ]; then
       rest = substr($0, RSTART)
       while (match(rest, /"jobId":"[^"]+"/)) {
         value = substr(rest, RSTART, RLENGTH); sub(/^"jobId":"/, "", value); sub(/"$/, "", value)
-        settled[value] = 1; rest = substr(rest, RSTART + RLENGTH)
+        delete running[value]; rest = substr(rest, RSTART + RLENGTH)
       }
     }
-    END { count = 0; for (id in running) if (!(id in settled)) count++; print count }
+    /"type":"custom"/ && /"customType":"session_exit"/ { for (id in running) delete running[id] }
+    END { count = 0; for (id in running) count++; print count }
   ') || { printf 'cannot read async jobs from %s\n' "$session" >&2; exit 1; }
   # omp waits for input when its last message is an assistant turn that ended (not a tool call).
   last=$(tail -c 200000 "$session" | grep '"message":{"role":"' | tail -1)

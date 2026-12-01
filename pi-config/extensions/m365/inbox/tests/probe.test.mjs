@@ -880,6 +880,20 @@ await check("probe counts running async jobs until delivery", () =>
 	}),
 );
 
+await check("a resumed session counts a reused job id after its previous delivery", () =>
+	withFixture(async (f) => {
+		const session = f.writeSession(jsonl(runningJob("bg_1"), deliveredJobs("bg_1"), { type: "custom", customType: "session_exit", data: { reason: "dispose" } }, runningJob("bg_1")));
+		strictEqual((await f.probeTern(session, "pane\n")).pending_jobs, 1);
+	}),
+);
+
+await check("session exit clears jobs without a settle record", () =>
+	withFixture(async (f) => {
+		const session = f.writeSession(jsonl(runningJob("bg_2"), { type: "custom", customType: "session_exit", data: { reason: "sigterm" } }));
+		strictEqual((await f.probeTern(session, "pane\n")).pending_jobs, 0);
+	}),
+);
+
 await check("the async-job window is bounded to the newest 2 MB of the session", () =>
 	withFixture(async (f) => {
 		const session = f.writeSession(jsonl(runningJob("ghost"), ...asyncFill, deliveredJobs("ghost"), runningJob("fresh")));
