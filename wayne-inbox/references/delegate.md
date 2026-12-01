@@ -15,6 +15,8 @@ For a Teams-origin card, read the source chat with `teams_read`, about 15 messag
 
 ## Write the brief
 
+**Align first (`wayne-first-principles`):** Before drafting a brief for any new requirement, short/vague pain point, product-behavior change, or policy/architecture fork, read `skill://wayne-first-principles`, inspect the real code/context to expose hidden legacy assumptions, and send Wayne the 4-line Chinese Align card to confirm the true invariant **before** writing `brief.md` or calling `bin/dispatch`. Skip this gate for pure read-only checks, merges, rebases, reloads, instructions where Wayne already stated the exact invariant and fix, or explicit no-questions requests (`别问我直接` / `你自己设计` / `wayne-auto-design-task` triggers). Carry the confirmed invariant verbatim into the brief's `Invariant:` section.
+
 Follow `$WAYNE_SKILLS_DIR/_shared/task-prompt.md`. Copy the relevant glossary lines from `~/.wayne/CONTEXT.md` into the brief. A remote session cannot read that file.
 When `<state>/context.md` exists on the destination host, include its path in `Context:` and instruct the worker to read it first before touching the repo or remotes.
 When a target repository maintains an in-repo glossary (e.g. `docs/current_status/glossary.md` kept current by a commit hook), point the brief at that file on `origin/main` for product terminology, while `~/.wayne/CONTEXT.md` supplies Wayne's dev-env/host/cross-repo specifics.

@@ -67,7 +67,7 @@ flowchart LR
 
 | Category | Skills |
 | --- | --- |
-| Entry & routing | `wayne-go`, `wayne-goal-prompt`, `wayne-inbox`, `wayne-checkpoint` |
+| Entry & routing | `wayne-go`, `wayne-first-principles`, `wayne-goal-prompt`, `wayne-inbox`, `wayne-checkpoint` |
 | Design & planning | `wayne-auto-design-task`, `wayne-mind-explode`, `wayne-frontend-design`, `wayne-test-design`, `wayne-plan` |
 | Build & fix | `wayne-work`, `wayne-triage`, `wayne-fix-review`, `wayne-simplify`, `wayne-verify`, `wayne-ship` |
 | Review & quality | `wayne-code-review`, `wayne-arch-sweep`, `wayne-compress`, `wayne-distill`, `wayne-context-audit` |

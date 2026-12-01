@@ -11,6 +11,7 @@ The executor starts blank. Every fact in the prompt is fetched with a tool while
 | `Pain:` | yes | First section. Observable symptom today: what the user tried, what they saw, why it hurts, a short verbatim quote (who/where/when), and any screenshot path. No solution words. |
 | `Goal:` | yes | One outcome sentence that resolves the Pain, not a task list. |
 | `Skill:` | yes | Exact owning Wayne skill(s) right below `Goal:` (e.g. `Follow wayne-auto-design-task`, `Follow wayne-plan (lite) + wayne-work`, `Follow wayne-fix-review`, `Follow wayne-triage`). Instruct the executor to read `skill://<name>` first. Never omit for coding, fix, design, or review work; only trivial read-only checks may write `none (read-only)`. |
+| `Invariant:` | when aligned via `wayne-first-principles` | The agreed first-principles invariant and the legacy assumption being rejected (from the 1-round Wayne Align card). Downstream design and implementation MUST uphold this invariant and never regress into patching inside the old assumption. |
 | `Context:` | yes | Framing, definitions, the skill the executor follows, the task context file, the relevant glossary lines from `~/.wayne/CONTEXT.md`, and every `Do not` boundary that is not owned by one task. A remote executor cannot read that file, so the brief carries the lines. |
 | `Current correction:` | only when steering an in-flight attempt | The delta from the actual prior attempt: what changed and what was wrong. |
 | `Inputs:` | when the job has concrete starting state | Branch and head SHA, PR, artifact ID and version, ticket keys, paths. Verify each one before you write it. |
@@ -80,6 +81,9 @@ Pain:
 Goal: <one outcome sentence resolving the Pain>
 
 Skill: Follow <exact wayne skill(s)> — read `skill://<name>` first before acting.
+
+Invariant:                     <- when aligned via wayne-first-principles
+- <agreed first-principles invariant + legacy assumption being rejected>
 
 Context:
 - <framing fact: what this is, which structure to keep>
