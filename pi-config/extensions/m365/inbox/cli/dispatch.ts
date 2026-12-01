@@ -4,7 +4,6 @@
  * command quotes every element with `shq`.
  */
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -408,7 +407,7 @@ export async function dispatch(o: DispatchOpts, deps: DispatchDeps = liveDeps): 
 
 	await deps.exec(onHost(host, staging));
 	const autoRow = row === "auto";
-	if (autoRow) row = recordDirect("dispatch", "do", `${name}:${Date.now()}-${randomUUID()}`, goal, "dispatch", o.brief).split(" ")[1]!;
+	if (autoRow) row = recordDirect("dispatch", "do", `${name}:${Date.now()}`, goal, "dispatch", o.brief).split(" ")[1]!;
 	let pane = "";
 	const recovery = (p: string) => [`kill the pane if it is stuck: ${killCommand(o.mux, name, p, host)}`, `register it once an agent runs there: ${registerLine(p)}`];
 	let report: string;
