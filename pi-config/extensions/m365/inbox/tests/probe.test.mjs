@@ -866,6 +866,10 @@ await check("a default probe has no tail and hashes the pane as before", () =>
 const runningJob = (id) => ({ type: "message", message: { role: "toolResult", details: { async: { jobId: id, type: "task", state: "running" } } } });
 const deliveredJobs = (...ids) => ({ type: "custom_message", customType: "async-result", details: { jobs: ids.map((jobId) => ({ jobId })) } });
 const asyncFill = Array.from({ length: 22 }, () => ({ type: "message", message: { role: "toolResult", toolName: "bash", content: [{ type: "text", text: "x".repeat(100_000) }] } }));
+/** A `wait` snapshot as omp writes it: details.op wait, one jobs entry with id, type and status. */
+const waitSnapshot = (id, status) => ({ type: "message", message: { role: "toolResult", toolName: "wait", details: { op: "wait", jobs: [{ id, type: "bash", status }] } } });
+/** A cancel (a write to proc://<id>/kill) as omp writes it: proc op cancel, the job in jobs and in cancelled. */
+const cancelWrite = (id) => ({ type: "message", message: { role: "toolResult", toolName: "write", details: { proc: { op: "cancel", jobs: [{ id, type: "task", status: "cancelled" }], cancelled: [{ id, status: "cancelled" }] } } } });
 
 await check("probe counts running async jobs until delivery", () =>
 	withFixture(async (f) => {
@@ -884,6 +888,38 @@ await check("the async-job window is bounded to the newest 2 MB of the session",
 		const buried = f.writeSession(jsonl(runningJob("ghost"), ...asyncFill));
 		ok(fs.statSync(buried).size > 2_000_000, `session is ${fs.statSync(buried).size} bytes`);
 		strictEqual((await f.probeTern(buried, "pane\n")).pending_jobs, 0, "a spawn pushed out of the window is not counted");
+	}),
+);
+
+await check("a job collected by the wait tool or cancelled is not pending; a wait that still shows it running changes nothing", () =>
+	withFixture(async (f) => {
+		const session = f.writeSession(jsonl(runningJob("collected"), waitSnapshot("collected", "completed")));
+		strictEqual((await f.probeTern(session, "pane\n")).pending_jobs, 0, "collected via wait");
+		const cancelled = f.writeSession(jsonl(runningJob("stopped"), cancelWrite("stopped")));
+		strictEqual((await f.probeTern(cancelled, "pane\n")).pending_jobs, 0, "cancelled");
+		const still = f.writeSession(jsonl(runningJob("busy"), waitSnapshot("busy", "running")));
+		strictEqual((await f.probeTern(still, "pane\n")).pending_jobs, 1, "a wait snapshot that still shows the job running does not settle it");
+	}),
+);
+
+await check("a task toolResult counts every spawned agent in progress[], not only the first in async", () =>
+	withFixture(async (f) => {
+		const spawnBatch = {
+			type: "message",
+			message: {
+				role: "toolResult",
+				toolName: "task",
+				details: {
+					progress: [
+						{ index: 0, id: "first", agent: "task", status: "pending", recentTools: [], recentOutput: [] },
+						{ index: 1, id: "second", agent: "task", status: "pending", recentTools: [], recentOutput: [] },
+					],
+					async: { state: "running", jobId: "first", type: "task" },
+				},
+			},
+		};
+		const session = f.writeSession(jsonl(spawnBatch, deliveredJobs("first")));
+		strictEqual((await f.probeTern(session, "pane\n")).pending_jobs, 1);
 	}),
 );
 

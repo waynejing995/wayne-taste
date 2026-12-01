@@ -159,28 +159,59 @@ smtime=0 waiting=false ask64= pending_jobs=0
 if [ -n "$session" ]; then
   smtime=$(stat -c %Y "$session" 2>/dev/null || echo 0)
   # Async jobs the session still waits on, from the newest 2 MB only (big jsonl files): a spawn pushed out
-  # of that window by newer activity is treated as delivered, and a long-running job over a quiet session
+  # of that window by newer activity is treated as settled, and a long-running job over a quiet session
   # stays inside it, because the window is bytes of activity, not time. The window's first line may be cut
   # mid-record; a suffix of a real line never forms a new match, so it is skipped whole.
+  # A job settles by any of three records, and omp writes only the one that happened: delivered into the
+  # session (custom_message async-result, details.jobs[].jobId), collected by the wait tool (details.op wait,
+  # jobs[] entries with a non-running status), or cancelled (details.proc op cancel). Quoted text inside
+  # content strings escapes its quotes, so these shapes only match real structure.
   cut=no
   [ "$(stat -c %s "$session" 2>/dev/null || echo 0)" -gt 2000000 ] && cut=yes
   pending_jobs=$(tail -c 2000000 "$session" | awk -v cut="$cut" '
     cut == "yes" && NR == 1 { next }
     /"message":\{"role":"toolResult"/ && match($0, /"async":\{[^}]*\}/) {
       async = substr($0, RSTART, RLENGTH)
-      if (async ~ /"state":"running"/ && match(async, /"jobId":"[^"]+"/)) {
-        value = substr(async, RSTART, RLENGTH); sub(/^"jobId":"/, "", value); sub(/"$/, "", value)
-        running[value] = 1
+      if (async ~ /"state":"running"/) {
+        if (match(async, /"jobId":"[^"]+"/)) {
+          value = substr(async, RSTART, RLENGTH); sub(/^"jobId":"/, "", value); sub(/"$/, "", value)
+          running[value] = 1
+        }
+        # Multi-agent `task` calls put only the first job in `details.async`; every spawned job is in `details.progress[]`.
+        if (match($0, /"progress":\[/)) {
+          rest = substr($0, RSTART)
+          while (match(rest, /\{"index":[0-9]+,"id":"[^"]+"/)) {
+            value = substr(rest, RSTART, RLENGTH); sub(/^.*"id":"/, "", value); sub(/"$/, "", value)
+            running[value] = 1; rest = substr(rest, RSTART + RLENGTH)
+          }
+        }
       }
     }
-    /"type":"custom_message"/ && /"customType":"async-result"/ && match($0, /"jobs":\[[^]]*\]/) {
-      rest = substr($0, RSTART, RLENGTH)
+    /"message":\{"role":"toolResult"/ && (match($0, /"op":"wait"/) || match($0, /"op":"cancel"/)) {
+      rest = $0
+      while (match(rest, /"id":"[^"]+","type":"[^"]*","status":"[^"]+"/)) {
+        entry = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
+        if (entry !~ /"status":"running"/) {
+          sub(/^"id":"/, "", entry); sub(/","type":.*/, "", entry)
+          settled[entry] = 1
+        }
+      }
+      if (match($0, /"cancelled":\[[^]]*\]/)) {
+        rest = substr($0, RSTART, RLENGTH)
+        while (match(rest, /"id":"[^"]+"/)) {
+          value = substr(rest, RSTART, RLENGTH); sub(/^"id":"/, "", value); sub(/"$/, "", value)
+          settled[value] = 1; rest = substr(rest, RSTART + RLENGTH)
+        }
+      }
+    }
+    /"type":"custom_message"/ && /"customType":"async-result"/ && match($0, /"jobs":\[/) {
+      rest = substr($0, RSTART)
       while (match(rest, /"jobId":"[^"]+"/)) {
         value = substr(rest, RSTART, RLENGTH); sub(/^"jobId":"/, "", value); sub(/"$/, "", value)
-        delivered[value] = 1; rest = substr(rest, RSTART + RLENGTH)
+        settled[value] = 1; rest = substr(rest, RSTART + RLENGTH)
       }
     }
-    END { count = 0; for (id in running) if (!(id in delivered)) count++; print count }
+    END { count = 0; for (id in running) if (!(id in settled)) count++; print count }
   ') || { printf 'cannot read async jobs from %s\n' "$session" >&2; exit 1; }
   # omp waits for input when its last message is an assistant turn that ended (not a tool call).
   last=$(tail -c 200000 "$session" | grep '"message":{"role":"' | tail -1)
