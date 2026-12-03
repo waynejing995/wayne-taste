@@ -27,6 +27,7 @@ export const groups = [
 	{ label: "inbox tools", script: join(root, "inbox", "tests", "tools.test.mjs"), local: false },
 	{ label: "rules block", script: join(root, "tests", "rules-block.test.mjs"), local: false },
 	{ label: "teams watch list", script: join(root, "tests", "watch-list.test.mjs"), local: false },
+	{ label: "teams watch bind epipe", script: join(root, "tests", "watch-bind-epipe.test.mjs"), local: false, isolated: true },
 	{ label: "teams watch delivery", script: join(root, "tests", "watch-delivery.test.mjs"), local: false },
 	{ label: "teams cards", script: join(root, "tests", "card.test.mjs"), local: false },
 	{ label: "teams app mentions", script: join(root, "tests", "app-mentions.test.mjs"), local: false },

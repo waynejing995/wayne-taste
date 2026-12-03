@@ -88,7 +88,10 @@ function ask(name: string): Promise<WatchOwner | null> {
 /** Bind `name`, answering every connection with `record`. Null when another process holds it. */
 function bind(name: string, record: string): Promise<WatchLease | null> {
 	const { promise, resolve, reject } = Promise.withResolvers<WatchLease | null>();
-	const server = net.createServer((c) => c.end(record));
+	const server = net.createServer((c) => {
+		c.on("error", () => c.destroy());
+		c.end(record);
+	});
 	server.once("error", (e: NodeJS.ErrnoException) => (e.code === "EADDRINUSE" ? resolve(null) : reject(e)));
 	server.listen(name, () => {
 		// A watch must not keep a finished process alive.
