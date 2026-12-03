@@ -243,7 +243,7 @@ await poll();
 check("an answer that is not exactly YES or NO drops the card", [sent.length, settled("2026-11-06T11:09:00Z")], [4, true]);
 check("and warns for the new reason", notices.filter((n) => n.level === "warning" && n.text.includes("policy check failed")).length, 2);
 
-console.log("\n== a hung gate on one chat never holds back my omp: command from another ==");
+console.log("\n== an omp: command waits for the poll's gates so hand-offs run after watchInFlight clears ==");
 let releaseGate;
 faux.setResponses([(context) => (gateCalls.push(context), new Promise((r) => (releaseGate = () => r(fauxAssistantMessage("NO")))))]);
 const gatesBefore = gateCalls.length;
@@ -252,10 +252,11 @@ notes.push({ id: "105", at: "2026-11-06T11:09:30Z", text: "omp: rerun build 412"
 group.push({ sender: "Mei", at: "2026-11-06T11:09:40Z", mine: false, text: "group-slow-gate" });
 await poll();
 check("the gate on the group chat is still waiting", [gateCalls.length - gatesBefore, typeof releaseGate, sent.length - sentBefore], [1, "function", 0]);
-check("my command reached the agent already", prompts.map((p) => p.m), ["[Teams self-chat instruction]\nrerun build 412"]);
+check("my command waits until the poll gates settle", prompts.map((p) => p.m), []);
 releaseGate();
 await tick();
 check("the group card is dropped once its gate answers NO", [sent.length - sentBefore, settled("2026-11-06T11:09:40Z")], [0, true]);
+check("my command reaches the agent once the poll finishes", prompts.map((p) => ({ m: p.m, o: p.o })), [{ m: "[Teams self-chat instruction]\nrerun build 412", o: undefined }]);
 
 console.log("\n== every card step is logged with its message ids ==");
 // The host echoes each card as a message once it is in the conversation.
