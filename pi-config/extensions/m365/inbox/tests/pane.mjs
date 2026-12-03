@@ -16,7 +16,7 @@ export function fakePanes(home) {
 	const gone = `grep -qxF -- "$id" '${closed}'`;
 	writeFileSync(
 		join(bin, "tern"),
-		`#!/bin/sh\nid=$2\n${gone} && { echo "tern $1: no block is called \\\`$id\\\`" >&2; exit 1; }\ncase "$1" in\nprocess) echo '{"foreground": {"pid": ${process.pid}}}' ;;\ncapture) echo pane ;;\nesac\n`,
+		`#!/bin/sh\ncmd=$1; shift\n[ "$1" = --window ] && shift 2\nid=$1\n${gone} && { echo "tern $cmd: no block is called \\\`$id\\\`" >&2; exit 1; }\ncase "$cmd" in\nprocess) echo '{"foreground": {"pid": ${process.pid}}}' ;;\ncapture) echo pane ;;\nesac\n`,
 		{ mode: 0o755 },
 	);
 	writeFileSync(
