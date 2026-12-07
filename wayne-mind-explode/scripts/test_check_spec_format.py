@@ -362,3 +362,27 @@ def test_template_carries_a_passing_coupling_section() -> None:
     assert "## Coupling impact" in template
     assert template.index("## Rollback") < template.index("## Coupling impact") < template.index("\n# Appendices")
     assert checker.check_coupling_impact(template) == []
+    assert "## UI Semantics & State Contract" in template
+    assert (
+        template.index("## Flows")
+        < template.index("## UI Semantics & State Contract")
+        < template.index("## Failure and concurrency")
+        < template.index("\n# Appendices")
+    )
+    body = template.split("\n# Appendices", 1)[1]
+    assert "## UI Semantics & State Contract" not in body
+
+
+def test_ui_semantics_section_below_divider_is_flagged() -> None:
+    spec = spec_text(None) + "\n## UI Semantics & State Contract\n\nSome content.\n"
+    findings, _, _ = checker.check_split(spec)
+    assert "## UI Semantics & State Contract sits below the divider" in findings
+
+
+def test_ui_semantics_section_above_divider_passes() -> None:
+    spec = spec_text(None).replace(
+        "## Failure and concurrency",
+        "## UI Semantics & State Contract\n\nSome content.\n\n## Failure and concurrency",
+    )
+    findings, _, _ = checker.check_split(spec)
+    assert findings == []

@@ -34,6 +34,7 @@ Read the one that matches the step you are on. Do not preload the set.
 | `anti-slop.md` | §E | bias corrections: type, color, shape, layout, app states, imagery, motion, responsive |
 | `design-systems.md` | §B, §E | brief → real design system, default stack, perf targets |
 | `redesign-audit.md` | §A | redesign detection, audit, preservation, modernisation levers |
+| `interaction-semantics.md` | §B, §E | Application / Operations: primitive selection, screen-state matrix, switcher prototype, enforcement ladder |
 | `claude-design-sys-prompt.txt` | §E | output naming, asset copying, React+Babel pinning |
 | `agent-browser/` | §C, §F | screenshots, video, authenticated sessions, profiling |
 
@@ -103,7 +104,7 @@ State one line before any code:
 
 Set `DESIGN_VARIANCE`, `MOTION_INTENSITY`, `VISUAL_DENSITY` explicitly from the inference table in `references/surface-and-dials.md`. Never leave them implicit or silently at a baseline.
 
-For `Application` / `Operations`, also decide the foundation now: a real design system with mature data patterns usually beats hand-rolled tokens. Check `references/design-systems.md` before committing to a stack.
+For `Application` / `Operations`, also decide the foundation now: a real design system with mature data patterns usually beats hand-rolled tokens. Check `references/design-systems.md` before committing to a stack. Read `references/interaction-semantics.md` and name the primitive and the eight-row state matrix for the primary view.
 
 If the read genuinely diverges, ask exactly **one** question. If you can infer confidently, do not ask.
 
@@ -160,9 +161,11 @@ Do not start the production build until the user has picked.
 
 ### E. Build
 
-For multi-screen or multi-route work, first synthesize the approved direction into a project `DESIGN.md`: atmosphere, color roles, type rules, component stylings, layout principles, responsive rules, motion philosophy, and the banned patterns for this project. That file becomes the SSoT for the build and for every later session. Single-page work skips it.
+For multi-screen or multi-route work, first synthesize the approved direction into a project `DESIGN.md`: atmosphere, color roles, type rules, component stylings, layout principles, responsive rules, motion philosophy, the banned patterns for this project, and — for `Application` / `Operations` — the screen-state matrix from `references/interaction-semantics.md`. That file becomes the SSoT for the build and for every later session. Single-page work skips `DESIGN.md` but still carries the matrix in a comment on the view.
 
-Then implement against the detected system and the dials. Layer 2 defaults below; detail in `craft-foundations.md`, `anti-slop.md`, and `design-systems.md`.
+For a multi-step or feel-sensitive `Application` / `Operations` change, build the 2–3 clickable throwaway HTML variants behind one switcher that `interaction-semantics.md` requires, get the user to pick one, then delete the switcher. Do not start the production build from a static mock of such a change.
+
+Then implement against the detected system and the dials. Layer 2 defaults below; detail in `craft-foundations.md`, `anti-slop.md`, `design-systems.md`, and, for `Application` / `Operations`, `interaction-semantics.md`.
 
 ### F. Visual verify
 
@@ -174,7 +177,7 @@ Multi-round pixel refinement belongs to `compound-engineering:design:design-iter
 
 Everything here yields to an existing system and to the user. Detail lives in the references; only the branch that changes _which_ rules apply lives here.
 
-**Composition branches on surface.** `Marketing`: the first viewport is a poster — whitespace, scale, and one anchor before any chrome. `Application` / `Operations`: workflow hierarchy first, the primary task reachable in one move, density taken from the dial, and loading / empty / error / permission-denied shipped as part of the deliverable rather than a follow-up. `Component`: the host system owns all of it.
+**Composition branches on surface.** `Marketing`: the first viewport is a poster — whitespace, scale, and one anchor before any chrome. `Application` / `Operations`: workflow hierarchy first, the primary task reachable in one move, density taken from the dial, and the eight-row state matrix in `references/interaction-semantics.md` shipped in the same change as the happy path. `Component`: the host system owns all of it.
 
 **Cardless by default**, on every surface. A card is justified only when the card _is_ the interaction, or when elevation communicates real hierarchy.
 
@@ -209,6 +212,7 @@ From `references/claude-design-sys-prompt.txt`:
 - A text-only "plan" presented instead of a rendered mock at the §C checkpoint
 - Designing with no reference at all without saying so (`anchor-search.md`)
 - A colored rectangle or CSS silhouette standing in for a real logo or product photo
+- An `Application` / `Operations` view that ships only the happy path, or that invents a wrapper instead of using the repository's `AlertDialog` / `Dialog` / `Sheet` (or equivalent)
 
 **Default against (overridable)** — generic SaaS card grid as the first impression; purple-on-white; dark-mode bias; overused greenfield fonts; hero cluttered with stats, pill clusters, and logo walls; sections repeating one mood in different words; purposeless carousels; competing accents; decorative gradients standing in for content; copy that sounds like design commentary.
 
@@ -218,6 +222,7 @@ Judgment, not a checklist to grep. Apply the ones that fit the surface.
 
 - Is the brand or product unmistakable in the first screen? (`Marketing`)
 - Is the primary task obvious and one move away? (`Application` / `Operations`)
+- Are empty, filtered-empty, error/retry, and conflict distinct, and does a reversible action skip the confirmation dialog? (`Application` / `Operations`)
 - One strong visual anchor, or several competing ones?
 - Does scanning headlines alone convey the page?
 - Does each section have exactly one job?
