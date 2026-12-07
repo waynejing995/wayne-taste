@@ -13,6 +13,7 @@ import { createJiti, PI } from "./host.mjs";
 
 const WAYNE_BOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const M365 = resolve(WAYNE_BOT, "..", "m365");
+const REPO = resolve(WAYNE_BOT, "..", "..", "..");
 
 let failed = 0;
 async function check(label, fn) {
@@ -150,7 +151,7 @@ await check("U22: ledger verbs succeed without m365/node_modules, while agent pr
 	}
 });
 
-await check("U19: bin/ files parity, m365/bin absent, template github-prs runs watch-prs.sh, and CLI verbs match", () => {
+await check("U19: bin/ files parity, m365/bin absent, template github-prs runs watch-prs.sh, and CLI verbs match pre-split d6e3dd7", () => {
 	strictEqual(existsSync(join(M365, "bin")), false, "m365/bin must not exist");
 	for (const f of ["inbox", "dispatch", "strip-types.mjs", "watch-prs.sh", "auto-review.sh", "pr-ready.sh"]) {
 		ok(existsSync(join(WAYNE_BOT, "bin", f)), `missing wayne-bot/bin/${f}`);
@@ -161,24 +162,42 @@ await check("U19: bin/ files parity, m365/bin absent, template github-prs runs w
 
 	const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-u19-"));
 	try {
-		const env = { ...process.env, WAYNE_INBOX_DIR: tmp, HOME: tmp };
-		const bin = join(WAYNE_BOT, "bin", "inbox");
-		writeFileSync(join(tmp, "rules.yaml"), "test:\n  p:\n    - action: notify\n      tag: test\nschedule: []\n");
-		const add = spawnSync(bin, ["add", "--source", "test", "--place", "p", "--key", "u19", "--subject", "Subj", "--note", "Note"], { encoding: "utf8", env });
-		strictEqual(add.status, 0, add.stderr);
-		const ls = spawnSync(bin, ["ls"], { encoding: "utf8", env });
-		strictEqual(ls.status, 0, ls.stderr);
-		ok(ls.stdout.includes("Subj"), ls.stdout);
-		const done = spawnSync(bin, ["done", "1", "--note", "ok"], { encoding: "utf8", env });
-		strictEqual(done.status, 0, done.stderr);
-		const sadd = spawnSync(bin, ["schedule", "add", "s1", "--every", "1", "--kind", "shell", "--action", '["true"]'], { encoding: "utf8", env });
-		strictEqual(sadd.status, 0, sadd.stderr);
-		const sls = spawnSync(bin, ["schedule", "ls"], { encoding: "utf8", env });
-		strictEqual(sls.status, 0, sls.stderr);
-		ok(sls.stdout.includes("s1"), sls.stdout);
-		const srun = spawnSync(bin, ["schedule", "run", "--job", "s1"], { encoding: "utf8", env });
-		strictEqual(srun.status, 0, srun.stderr);
-		ok(srun.stdout.startsWith("ok s1 "), srun.stdout);
+		const preTree = join(tmp, "pre");
+		mkdirSync(preTree, { recursive: true });
+		const archive = spawnSync("bash", ["-c", `git -C ${JSON.stringify(REPO)} archive d6e3dd7 -- pi-config/extensions/m365 | tar -x -C ${JSON.stringify(preTree)}`], { encoding: "utf8" });
+		strictEqual(archive.status, 0, archive.stderr);
+		const preM365 = join(preTree, "pi-config", "extensions", "m365");
+		symlinkSync(join(M365, "node_modules"), join(preM365, "node_modules"));
+
+		const script = [
+			["add", "--source", "test", "--place", "p", "--key", "u19", "--subject", "Subj", "--note", "Note"],
+			["ls"],
+			["done", "1", "--note", "ok"],
+			["schedule", "add", "s1", "--every", "1", "--kind", "shell", "--action", '["echo", "hi"]'],
+			["schedule", "ls"],
+			["schedule", "run", "--job", "s1"],
+			["ls"],
+		];
+		const norm = (s) => s.replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/g, "<STAMP>").replace(/\d{4}-\d{2}-\d{2}T\d{4}/g, "<FIRE>");
+		const runScript = (name, bin) => {
+			const dir = join(tmp, `inbox-${name}`);
+			const homeDir = join(tmp, `home-${name}`);
+			mkdirSync(dir, { recursive: true });
+			mkdirSync(homeDir, { recursive: true });
+			writeFileSync(join(dir, "rules.yaml"), "test:\n  p:\n    - action: notify\n      tag: test\nschedule: []\n");
+			const env = { ...process.env, WAYNE_INBOX_DIR: dir, HOME: homeDir };
+			return script.map((args) => {
+				const r = spawnSync(bin, args, { encoding: "utf8", env });
+				return { args, status: r.status, stdout: norm(r.stdout), stderr: norm(r.stderr) };
+			});
+		};
+
+		const preOut = runScript("pre", join(preM365, "bin", "inbox"));
+		const postOut = runScript("post", join(WAYNE_BOT, "bin", "inbox"));
+		deepStrictEqual(postOut, preOut);
+		strictEqual(postOut[0].status, 0);
+		ok(postOut[1].stdout.includes("Subj"), postOut[1].stdout);
+		ok(postOut[5].stdout.startsWith("ok s1 "), postOut[5].stdout);
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
