@@ -141,6 +141,40 @@ sequenceDiagram
 
 1. <Step the diagram cannot carry — a precondition, an invariant, a why.>
 
+## UI Semantics & State Contract
+
+<Required when this spec changes user-facing UI; delete this section for a backend-only spec. Record the choices for this feature; do not restate `wayne-frontend-design/references/interaction-semantics.md`.>
+
+### Scenario to primitive
+
+| Scenario | Primitive | Why |
+| --- | --- | --- |
+| <user action> | <existing repo control: `AlertDialog` / `Dialog` / `Sheet` / immediate action + undo> | <reversibility or modality reason> |
+
+### Screen state matrix
+
+| State | What the user sees | Recovery |
+| --- | --- | --- |
+| initial loading | <placeholder of the final layout> | <n/a or cancel> |
+| background refresh | <current data and selection stay> | n/a |
+| empty | <first-action copy> | <the first-action control> |
+| filtered-empty | <filter named> | <clear-filter control> |
+| permission-denied | <missing permission named> | <no operable primary action> |
+| mutation success | <new state or Undo> | <Undo or reopen> |
+| error/retry | <what failed, input kept> | <retry in place> |
+| conflict/409 | <newer state shown> | <reload or reapply; draft kept> |
+
+### Real-data overflow and density
+
+- Truncation: <identifier / title / path rule, and how the full value is read>
+- Wrapping: <which columns wrap>
+- Column budget: <which columns stay at 1280 px; which move into the detail view>
+
+### Hard invariants vs soft guidance
+
+- Hard (stay gated): <authz, data integrity, 409 concurrency, …>
+- Soft (non-blocking): <density, copy register, …>
+
 ## Failure and concurrency
 
 <Prose. Each mode: what a caller observes, and how the system recovers. Never silent degradation.>

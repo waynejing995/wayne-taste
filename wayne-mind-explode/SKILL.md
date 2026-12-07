@@ -161,7 +161,7 @@ If the answer settles what a domain term means, or that two words name one conce
 
 **Compare approaches.** After the user confirms shared understanding, compare three genuinely distinct viable approaches against the decision log and [the architecture bar](references/architecture-bar.md), lead with a recommendation, and record the choice. Name the bar checks that separate the approaches. If approved constraints leave only two viable approaches, name the eliminated third direction and explain why it is not viable; do not pad the comparison.
 
-**Approve the design.** Present architecture, components, state/data ownership, flows, failure behavior, boundaries, and verification in reviewable sections. Wait for explicit approval of each material section and log every revision. Answer every check of the architecture bar for the recommended design before you present it. Present each "no" with its proposed change, and log the user's choice as a decision. Carry each check that the design depends on into the spec as the bar's last section defines. Follow existing patterns, and exclude unrelated refactors.
+**Approve the design.** Present architecture, components, state/data ownership, flows, failure behavior, boundaries, and verification in reviewable sections. If the design changes user-facing UI, present the `## UI Semantics & State Contract` slot (primitives, screen-state matrix, overflow, hard vs soft) with those sections; a backend-only design omits it. Wait for explicit approval of each material section and log every revision. Answer every check of the architecture bar for the recommended design before you present it. Present each "no" with its proposed change, and log the user's choice as a decision. Carry each check that the design depends on into the spec as the bar's last section defines. Follow existing patterns, and exclude unrelated refactors.
 
 **Walk the interfaces when the depth choice is per interface.** Group them by owning component. For each new or changed boundary, show its signatures in the repository's language under the spec contract's interface rules — a changed one as before and after — plus one illustrative call, and wait for explicit approval of that boundary before showing the next. Log each approval or revision as a decision. I transcribes the approved signatures into the spec; it does not redesign them.
 
@@ -199,7 +199,8 @@ Write only the candidate at `<state>/runs/<topic>/spec.md`, never the living pag
 
 1. **Write the narrative first, then derive the appendix.** Integrate load-bearing decisions into the architecture or alternatives they shaped; do not build an R/D catalog and add explanatory prose afterwards.
 2. **Absorb the matrix's E2E layer into `## Verification`.** Carry the existing contract forward rather than authoring a second one; follow the spec contract's verification-state ownership rules.
-3. **Revise and check.** Apply the contract's `## Prose` guidance, then execute its complete `## Before review` checklist.
+3. **Fill or delete `## UI Semantics & State Contract`.** If this spec changes user-facing UI, fill the slot from the spec contract (primitives, screen-state matrix, overflow, hard vs soft). If it does not, delete the heading. Do not restate `wayne-frontend-design/references/interaction-semantics.md`.
+4. **Revise and check.** Apply the contract's `## Prose` guidance, then execute its complete `## Before review` checklist.
 
 ### M. Run the mechanical checks
 

@@ -44,6 +44,7 @@ NARRATIVE = (
     "## Architecture",
     "## Interfaces",
     "## Flows",
+    "## UI Semantics & State Contract",
     "## Failure and concurrency",
 )
 

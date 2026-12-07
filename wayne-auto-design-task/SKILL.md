@@ -94,6 +94,8 @@ Fusion can combine parts that were sound only inside their own proposal. Answer 
 
 Then write the design itself to `$STATE/runs/<topic>/design.md`. Read mind-explode's [spec contract](../wayne-mind-explode/references/spec-contract.md) in full and start from its [spec template](../wayne-mind-explode/templates/spec.md), which spells the exact line formats the checker parses. Required: frontmatter; a self-contained narrative with `## Architecture` (layered, at least two `###` levels with prose), `## Interfaces`, and `## Alternatives considered` (sourced from the fusion table), plus whichever of Abstract, Background, Problem statement, Goals, Non-goals, Flows, Failure and concurrency, Observability and Rollback apply; then, below `# Appendices`, `## Requirements` (each `R<n>` with Current, Target and Acceptance), `## Verification` (every `R<n>` mapped to a proof), `## Decisions` (the taken rows of `decision-log.jsonl`), `## Technology and frameworks`, and `## Legacy` when E finds deletions or migrations. Run `uv run <skill-dir>/../wayne-mind-explode/scripts/check_spec_format.py $STATE/runs/<topic>/design.md` and `node <skill-dir>/../wayne-mind-explode/scripts/check_mermaid.mjs $STATE/runs/<topic>/design.md`, and fix what they report. `design.md` stays in the run directory: it is never written to `docs/specs/`.
 
+If the design changes user-facing UI, fill `## UI Semantics & State Contract` from the spec contract (primitives, screen-state matrix, overflow, hard vs soft) and do not restate `wayne-frontend-design/references/interaction-semantics.md`. If it does not, delete the heading.
+
 When a later node changes the design (an R resolution, Wayne's answer in Q, a finding in E), update `design.md` and rerun both checkers.
 
 ### E. Conflict and legacy review
@@ -102,7 +104,7 @@ Follow mind-explode section G: re-read the existing plans, specs, and repository
 
 ### R. Gemini interaction and copy review
 
-Use this node only for a change to user-facing UI, interaction, or copy; skip it for a change of a few words. Write your own version of the interaction and copy first, and apply Wayne's UI rule: no second label or description on a component.
+Use this node only for a change to user-facing UI, interaction, or copy; skip it for a change of a few words. Confirm `design.md` already carries the filled `## UI Semantics & State Contract` slot. Write your own version of the interaction and copy first, and apply Wayne's UI rule: no second label or description on a component.
 
 Load [Gemini brief skeletons](references/gemini-briefs.md) before dispatching the Gemini review subagent. Verify each suggestion against how the feature is actually used, adopt it or reject it with a reason (rejecting unkept product promises and invented domain wording), record the resolutions in `fusion.md`, and carry the adopted ones into `design.md`.
 
