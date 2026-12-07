@@ -592,7 +592,10 @@ export function settle(store: InboxStore, name: string, fire: string, at: Date, 
 			if (until) job.backoff_until = stamp(until);
 			else delete job.backoff_until;
 			line = `incident ${job.name} (×${streak})`;
-		} else if (job.incident_row || Number(job.streak ?? 0) > 0) {
+		} else if ((out.status === "ok" || out.status === "skip") && (job.incident_row || Number(job.streak ?? 0) > 0)) {
+			// Only a confirmed completed run recovers: `ok`, or `skip` from the judge after the job ran. `dispatched` (a
+			// prompt card was sent, nothing ran yet) and every other non-fail outcome record below and leave streak,
+			// backoff_until and incident_row as they are.
 			const prevStreak = Number(job.streak ?? 0);
 			if (job.incident_row) {
 				const rowId = job.incident_row;

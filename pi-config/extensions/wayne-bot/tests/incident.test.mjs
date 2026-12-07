@@ -1,5 +1,5 @@
 /**
- * Incident rows, exponential backoff, recovery auto-close, and settle claim re-check (U12, U13, U14).
+ * Incident rows, exponential backoff, recovery auto-close, and settle claim re-check (U12, U13, U14, U44).
  *
  *   node tests/incident.test.mjs
  */
@@ -271,6 +271,84 @@ await check("U14 property: backoffUntil - fire <= 60 min for any period P>=1 and
 	} finally {
 		rmSync(d, { recursive: true, force: true });
 	}
+});
+
+// U44: only a confirmed completed run (ok, or judge SKIP after the job ran) closes an incident; DISPATCHED does not
+const seedIncident = (store, name) => {
+	jobs.writeJobs(store, [
+		{ name, enabled: true, every: 1, owner: "wayne", next_fire: "2026-11-10 12:00", action: { kind: "shell", argv: ["true"] } },
+	]);
+	for (let i = 1; i <= 2; i++) {
+		const j = jobs.readJobs(store)[0];
+		jobs.settle(store, name, jobs.fireId(j), at(j.next_fire), { action: "notify", status: "fail", detail: `e${i}`, text: "", error: `e${i}` });
+	}
+};
+// `schedule finish` reads the real clock, so make the job due one minute before now before each finish.
+const pastDue = (store, name) => {
+	const j = jobs.readJobs(store).find((r) => r.name === name);
+	j.next_fire = stamp(new Date(jobs.parseStamp(stamp(new Date())).getTime() - 60_000));
+	jobs.writeJobs(store, jobs.readJobs(store).map((r) => (r.name === name ? j : r)));
+};
+
+await check("U44: DISPATCHED leaves an open incident untouched; a following ok run closes it", async (dir, store) => {
+	seedIncident(store, "u44a");
+	const seeded = jobs.readJobs(store)[0];
+	strictEqual(seeded.streak, 2);
+	strictEqual(seeded.backoff_until, undefined);
+	const incident = live(dir).find((r) => r.key === "incident:u44a");
+	ok(incident, "seeded an open incident row");
+	strictEqual(seeded.incident_row, incident.id);
+	ok(incident.note.startsWith("failing ×2 since 2026-11-10 12:00:"), incident.note);
+
+	// DISPATCHED: a prompt card was sent, nothing ran — the incident stays exactly as it was
+	pastDue(store, "u44a");
+	const dispatchLine = await inbox(["schedule", "finish", "u44a", "--verdict", "DISPATCHED", "--output", "prompt card sent"], store);
+	ok(dispatchLine.startsWith("dispatched u44a "), dispatchLine);
+	const afterDispatch = jobs.readJobs(store)[0];
+	strictEqual(afterDispatch.streak, 2, "streak unchanged by DISPATCHED");
+	strictEqual(afterDispatch.backoff_until, undefined, "backoff_until unchanged by DISPATCHED");
+	strictEqual(afterDispatch.incident_row, incident.id, "incident_row unchanged by DISPATCHED");
+	const rowsAfterDispatch = live(dir);
+	const stillOpen = rowsAfterDispatch.find((r) => r.id === incident.id);
+	ok(stillOpen, "incident row still open after DISPATCHED");
+	strictEqual(stillOpen.note, incident.note, "incident note unchanged by DISPATCHED");
+	strictEqual(archived(dir).filter((r) => r.key === "incident:u44a").length, 0, "nothing archived by DISPATCHED");
+	ok(!rowsAfterDispatch.some((r) => r.subject === "u44a recovered"), "no recovered row after DISPATCHED");
+
+	// ok on a completed run closes the row and writes one recovered row
+	pastDue(store, "u44a");
+	const okLine = await inbox(["schedule", "finish", "u44a", "--output", "ok"], store);
+	ok(okLine.startsWith("ok u44a "), okLine);
+	const afterOk = jobs.readJobs(store)[0];
+	strictEqual(afterOk.streak, undefined);
+	strictEqual(afterOk.backoff_until, undefined);
+	strictEqual(afterOk.incident_row, undefined);
+	strictEqual(live(dir).filter((r) => r.subject === "u44a recovered").length, 1, "exactly one recovered row");
+	const closed = archived(dir).filter((r) => r.key === "incident:u44a");
+	strictEqual(closed.length, 1);
+	strictEqual(closed[0].state, "done");
+	strictEqual(closed[0].note, "recovered after 2 failures");
+});
+
+await check("U44: a judge SKIP on a completed run also recovers", async (dir, store) => {
+	seedIncident(store, "u44b");
+	const seeded = jobs.readJobs(store)[0];
+	strictEqual(seeded.streak, 2);
+	const incident = live(dir).find((r) => r.key === "incident:u44b");
+	strictEqual(seeded.incident_row, incident.id);
+
+	pastDue(store, "u44b");
+	const skipLine = await inbox(["schedule", "finish", "u44b", "--verdict", "SKIP", "--output", "nothing to do"], store);
+	ok(skipLine.startsWith("skip u44b "), skipLine);
+	const afterSkip = jobs.readJobs(store)[0];
+	strictEqual(afterSkip.streak, undefined);
+	strictEqual(afterSkip.backoff_until, undefined);
+	strictEqual(afterSkip.incident_row, undefined);
+	strictEqual(live(dir).filter((r) => r.subject === "u44b recovered").length, 1, "one recovered row");
+	const closed = archived(dir).filter((r) => r.key === "incident:u44b");
+	strictEqual(closed.length, 1, "incident closed by the judge SKIP");
+	strictEqual(closed[0].state, "done");
+	strictEqual(closed[0].note, "recovered after 2 failures");
 });
 
 console.log(failed === 0 ? "all green" : `${failed} failed`);
