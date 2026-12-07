@@ -502,26 +502,38 @@ function parseGlobalBot(argv: string[]): { bot?: string; rest: string[] } {
 	return { rest: argv };
 }
 
-/** Run one command line; the stdout text, or an InboxError. */
-export async function inbox(argv: string[], store?: InboxStore): Promise<string> {
-	const { bot, rest: stripped } = parseGlobalBot(argv);
-	if (bot !== undefined && store !== undefined) throw new InboxError("--bot cannot be combined with an explicit store");
+/**
+ * Run one command line against a store; the stdout text, or an InboxError. In-process callers (the plugin, the MCP
+ * server, tests) pass the store they mean; nothing here reads `--bot` or the environment. `main` owns that.
+ */
+export async function inbox(argv: string[], store: InboxStore): Promise<string> {
+	if (argv[0] === "--bot" || argv[0]?.startsWith("--bot=")) throw new InboxError("--bot is a command-line flag; pass the store to inbox() instead");
+	const resolved = resolveCommand(argv);
+	if (resolved.kind === "text") return resolved.text;
+	return resolved.cmd.run(parse(resolved.name, resolved.cmd, resolved.rest), store);
+}
+
+/** The command the line names, or the text to print when it names none (overview, usage, unknown command). */
+function resolveCommand(stripped: string[]): { kind: "text"; text: string } | { kind: "command"; name: string; cmd: Command; rest: string[] } {
 	const two = stripped.slice(0, 2).join(" ");
 	const name = COMMANDS[two] ? two : stripped[0];
 	const cmd = name ? COMMANDS[name] : undefined;
 	if (!cmd) {
-		if (!name || name === "--help" || name === "-h") return overview();
+		if (!name || name === "--help" || name === "-h") return { kind: "text", text: overview() };
 		throw new InboxError(`No such command '${stripped.slice(0, 2).join(" ")}'.\n\n${overview()}`);
 	}
 	const rest = stripped.slice(name.split(" ").length);
 	const specs = cmd.opts ?? {};
-	if (rest.some((word, i) => word === "--help" && !rest.slice(0, i).includes("--") && !(i > 0 && specs[rest[i - 1].slice(2)] && !specs[rest[i - 1].slice(2)].flag))) return usage(name, cmd);
-	return cmd.run(parse(name, cmd, rest), store ?? cliStore({ bot }));
+	if (rest.some((word, i) => word === "--help" && !rest.slice(0, i).includes("--") && !(i > 0 && specs[rest[i - 1].slice(2)] && !specs[rest[i - 1].slice(2)].flag))) return { kind: "text", text: usage(name, cmd) };
+	return { kind: "command", name, cmd, rest };
 }
 
+/** The CLI entry: `--bot` picks the store (cliStore), then the command runs against it. */
 export async function main(argv: string[]): Promise<number> {
 	try {
-		const out = await inbox(argv);
+		const { bot, rest } = parseGlobalBot(argv);
+		const resolved = resolveCommand(rest);
+		const out = resolved.kind === "text" ? resolved.text : await resolved.cmd.run(parse(resolved.name, resolved.cmd, resolved.rest), cliStore({ bot }));
 		if (out) process.stdout.write(out.endsWith("\n") ? out : `${out}\n`);
 		return 0;
 	} catch (e) {

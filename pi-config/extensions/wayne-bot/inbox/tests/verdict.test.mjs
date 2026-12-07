@@ -67,7 +67,7 @@ for (const [label, event, key, tag] of [
 	await check(`done on ${label} without --verdict is refused and the row stays`, async () => {
 		const id = agentRow(event, key);
 		strictEqual(live()[0].tag, tag);
-		await rejects(inbox(["done", id, "--note", "handled"]), (e) => e.message.startsWith(`#${id} stopped`) && REFUSAL.test(e.message));
+		await rejects(inbox(["done", id, "--note", "handled"], store), (e) => e.message.startsWith(`#${id} stopped`) && REFUSAL.test(e.message));
 		deepStrictEqual([live().map((r) => [r.id, r.state, r.note]), archived()], [[[id, "open", "last said: which branch?"]], []]);
 	});
 }
@@ -87,54 +87,54 @@ await check("a user's own tag on an idle key needs a verdict; a result row and a
 
 await check("--force without --verdict is still refused and closes no then", async () => {
 	const id = agentRow("idle", "agents:n:g1:idle:1");
-	await rejects(inbox(["done", id, "--force", "--note", "drop it"]), REFUSAL);
+	await rejects(inbox(["done", id, "--force", "--note", "drop it"], store), REFUSAL);
 	strictEqual(live().length, 1);
 });
 
 await check("--verdict without a note is refused; a value outside the three is the choices error", async () => {
 	const id = agentRow("idle", "agents:n:g1:idle:1");
-	await rejects(inbox(["done", id, "--verdict", "advanced"]), /--verdict needs --note/);
-	await rejects(inbox(["done", id, "--verdict", "advanced", "--note", "  "]), /--verdict needs --note/);
-	await rejects(inbox(["done", id, "--verdict", "later", "--note", "x"]), /Invalid value for '--verdict': 'later' is not one of 'advanced', 'waiting-user', 'nothing-pending'\./);
+	await rejects(inbox(["done", id, "--verdict", "advanced"], store), /--verdict needs --note/);
+	await rejects(inbox(["done", id, "--verdict", "advanced", "--note", "  "], store), /--verdict needs --note/);
+	await rejects(inbox(["done", id, "--verdict", "later", "--note", "x"], store), /Invalid value for '--verdict': 'later' is not one of 'advanced', 'waiting-user', 'nothing-pending'\./);
 	strictEqual(live().length, 1);
 });
 
 for (const verdict of ["advanced", "nothing-pending"]) {
 	await check(`${verdict} archives the row with the verdict in the note`, async () => {
 		const id = agentRow("idle", "agents:n:g1:idle:1");
-		strictEqual(await inbox(["done", id, "--verdict", verdict, "--note", "told it to\tuse main"]), `done ${id}`);
+		strictEqual(await inbox(["done", id, "--verdict", verdict, "--note", "told it to\tuse main"], store), `done ${id}`);
 		deepStrictEqual([live(), archived().map((r) => [r.id, r.state, r.note])], [[], [[id, "done", `[${verdict}] told it to use main`]]]);
 	});
 }
 
 await check("waiting-user keeps the row live as ask-wayne; a later plain done archives it", async () => {
 	const id = agentRow("ask", "agents:n:g1:s1:7");
-	const out = await inbox(["done", id, "--verdict", "waiting-user", "--note", "merge to main or to release?"]);
+	const out = await inbox(["done", id, "--verdict", "waiting-user", "--note", "merge to main or to release?"], store);
 	match(out, new RegExp(`^waiting-user ${id}\\b`));
 	const [row] = live();
 	deepStrictEqual(
 		[row.id, row.tag, row.action, row.owner, row.state, row.note, archived()],
 		[id, "ask-wayne", "notify", "wayne", "open", "[waiting-user] merge to main or to release? | was: last said: which branch?", []],
 	);
-	strictEqual(await inbox(["done", id, "--note", "Wayne: main"]), `done ${id}`);
+	strictEqual(await inbox(["done", id, "--note", "Wayne: main"], store), `done ${id}`);
 	deepStrictEqual([live(), archived().map((r) => [r.id, r.tag, r.note])], [[], [[id, "ask-wayne", "Wayne: main"]]]);
 });
 
 await check("the session's next row does not supersede Wayne's question", async () => {
 	const id = agentRow("idle", "agents:n:g1:idle:1");
-	await inbox(["done", id, "--verdict", "waiting-user", "--note", "ship it?"]);
+	await inbox(["done", id, "--verdict", "waiting-user", "--note", "ship it?"], store);
 	const next = agentRow("idle", "agents:n:g1:idle:2");
 	deepStrictEqual(live().map((r) => [r.id, r.tag]), [[id, "ask-wayne"], [next, "agent-no-result"]]);
 });
 
 await check("a non-agent row closes without a verdict, also beside one that needs it", async () => {
-	const plain = (await inbox(["ask", "Ship it?", "--key", "t1"])).split(" ")[1];
-	strictEqual(await inbox(["done", plain, "--note", "yes"]), `done ${plain}`);
-	const other = (await inbox(["ask", "Again?", "--key", "t2"])).split(" ")[1];
+	const plain = (await inbox(["ask", "Ship it?", "--key", "t1"], store)).split(" ")[1];
+	strictEqual(await inbox(["done", plain, "--note", "yes"], store), `done ${plain}`);
+	const other = (await inbox(["ask", "Again?", "--key", "t2"], store)).split(" ")[1];
 	const idle = agentRow("idle", "agents:n:g1:idle:1");
-	await rejects(inbox(["done", other, idle, "--note", "x"]), (e) => e.message.startsWith(`#${idle} stopped`));
+	await rejects(inbox(["done", other, idle, "--note", "x"], store), (e) => e.message.startsWith(`#${idle} stopped`));
 	strictEqual(live().length, 2, "a refusal changes nothing");
-	const out = await inbox(["done", other, idle, "--verdict", "waiting-user", "--note", "which?"]);
+	const out = await inbox(["done", other, idle, "--verdict", "waiting-user", "--note", "which?"], store);
 	strictEqual(out, `done ${other}\nwaiting-user ${idle} (now ask-wayne, still live)`);
 	deepStrictEqual([live().map((r) => r.id), archived().find((r) => r.id === other).note], [[idle], "which?"]);
 });
@@ -147,7 +147,7 @@ await check("two turn ends with the same last output make one no-result row, als
 	match(first, /^do \d+ agent-no-result$/);
 	match(idleRow("agents:n:s1:idle:200", "waiting on  I5", "wave 4"), /^skip repeat/);
 	strictEqual(live().length, 1);
-	await inbox(["done", first.split(" ")[1], "--verdict", "nothing-pending", "--note", "waits on its subagents"]);
+	await inbox(["done", first.split(" ")[1], "--verdict", "nothing-pending", "--note", "waits on its subagents"], store);
 	match(idleRow("agents:n:s1:idle:300", "waiting on I5", "wave 4"), /^skip repeat/);
 	deepStrictEqual([live().length, archived().length], [0, 1]);
 });

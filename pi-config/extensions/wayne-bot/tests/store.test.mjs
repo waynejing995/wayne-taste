@@ -2,8 +2,8 @@
  * U32/U33/U34: InboxStore isolation, cliStore precedence, running key, child env, source invariants,
  * shared host-wide agent-events.jsonl with separate tailer cursors/ledgers, and bin/ script resolution.
  */
-import { deepStrictEqual, match, ok, strictEqual, throws } from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { deepStrictEqual, match, ok, rejects, strictEqual, throws } from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -275,6 +275,36 @@ try {
 			tailerA.stop();
 			tailerB.stop();
 		}
+	});
+
+	await check("I4 boundary: in-process inbox() takes its store and never falls back to the environment; cliStore is called only by main()", async () => {
+		const envDir = join(tmp, "boundary-env");
+		const storeDir = join(tmp, "boundary-store");
+		mkdirSync(envDir, { recursive: true });
+		mkdirSync(storeDir, { recursive: true });
+		process.env.WAYNE_INBOX_DIR = envDir;
+		const store = openStore(storeDir);
+
+		// Without a store, inbox() must not read WAYNE_INBOX_DIR: it refuses rather than writing into the env dir.
+		await rejects(() => inbox(["ask", "no store", "--key", "k0"]), (e) => e instanceof TypeError || e instanceof InboxError);
+		ok(!existsSync(join(envDir, "ledger.tsv")), "no row written under WAYNE_INBOX_DIR");
+
+		// --bot is a command-line flag: it cannot pick a store in-process either.
+		await rejects(() => inbox(["--bot", "alpha", "ls"], store), (e) => e instanceof InboxError && /--bot is a command-line flag/.test(e.message));
+		await rejects(() => inbox(["--bot=alpha", "ls"], store), (e) => e instanceof InboxError && /--bot is a command-line flag/.test(e.message));
+
+		// With the store passed, the row lands in that store and nowhere else.
+		const out = await inbox(["ask", "store-first", "--key", "k1"], store);
+		ok(out.length > 0, "the ask command answers");
+		ok(readTsv(store.file("ledger.tsv")).some((r) => r.subject === "store-first"), "row in the store's ledger");
+		ok(!existsSync(join(envDir, "ledger.tsv")), "nothing in WAYNE_INBOX_DIR");
+
+		// Only main() may build a store from --bot/env: cliStore's sole call site is main in main.ts.
+		const mainSrc = readFileSync(join(WAYNE_BOT, "inbox", "cli", "main.ts"), "utf8");
+		const callSites = mainSrc.split("\n").filter((line) => /\bcliStore\(/.test(line));
+		strictEqual(callSites.length, 1, callSites.join("\n"));
+		const mainStart = mainSrc.indexOf("export async function main(");
+		ok(mainStart >= 0 && mainSrc.indexOf("cliStore(", mainStart) > mainStart, "the cliStore call is inside main()");
 	});
 
 	await check("U34: every recordDirect() call passes a store first, two stores isolate rows, and bin/ scripts resolve from wayne-bot/bin", async () => {

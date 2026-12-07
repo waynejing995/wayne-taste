@@ -16,6 +16,7 @@ const ROOT = join(HERE, "..", "..");
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../cli/main.ts");
 const { stamp } = await jiti.import("../cli/ledger.ts");
+const { openStore } = await jiti.import("../cli/store.ts");
 
 const LEGACY = readFileSync(join(HERE, "fixtures", "legacy-rules.yaml"), "utf8");
 const TEMPLATE = readFileSync(join(HERE, "..", "templates", "rules.yaml"), "utf8");
@@ -26,6 +27,7 @@ let home;
 async function check(label, fn) {
 	home = mkdtempSync(join(tmpdir(), "inbox-migrate-"));
 	process.env.WAYNE_INBOX_DIR = home;
+	store = openStore(home);
 	try {
 		await fn();
 		console.log(`PASS ${label}`);
@@ -34,7 +36,8 @@ async function check(label, fn) {
 		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
 	}
 }
-const run = (...args) => inbox(args);
+let store;
+const run = (...args) => inbox(args, store);
 
 function outside(text) {
 	const start = text.indexOf("schedule:");

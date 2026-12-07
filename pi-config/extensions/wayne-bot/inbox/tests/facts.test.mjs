@@ -35,8 +35,8 @@ async function check(label, fn) {
 }
 
 await check("upsert replaces one key and keeps superseded text", async () => {
-	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--note", "Ops Ada 11-13 09:00", "--", "Deploy after 18:00"]), "added decision:deploy-window");
-	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--note", "Ops Ada 11-13 10:00", "--", "Deploy after 19:00"]), "updated decision:deploy-window");
+	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--note", "Ops Ada 11-13 09:00", "--", "Deploy after 18:00"], store), "added decision:deploy-window");
+	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--note", "Ops Ada 11-13 10:00", "--", "Deploy after 19:00"], store), "updated decision:deploy-window");
 	const [fact] = readFacts(store);
 	strictEqual(fact.text, "Deploy after 19:00");
 	strictEqual(fact.superseded.join("|"), "Deploy after 18:00");
@@ -44,7 +44,7 @@ await check("upsert replaces one key and keeps superseded text", async () => {
 });
 
 await check("cred stores where a credential lives", async () => {
-	strictEqual(await inbox(["fact", "--kind", "cred", "--key", "ci-token", "--", "CI token lives in the release vault"]), "added cred:ci-token");
+	strictEqual(await inbox(["fact", "--kind", "cred", "--key", "ci-token", "--", "CI token lives in the release vault"], store), "added cred:ci-token");
 });
 
 await check("fact writes use the ledger lock", async () => {
@@ -53,13 +53,13 @@ await check("fact writes use the ledger lock", async () => {
 	const { mkdirSync, existsSync } = await import("node:fs");
 	mkdirSync(lock);
 	const holder = spawn(process.execPath, ["-e", "setTimeout(()=>require('node:fs').rmSync(process.argv[1],{recursive:true,force:true}),1500)", lock]);
-	strictEqual(await inbox(["fact", "--kind", "info", "--key", "locked", "--", "waiting"]), "added info:locked", "a fact write waits as long as a ledger writer");
+	strictEqual(await inbox(["fact", "--kind", "info", "--key", "locked", "--", "waiting"], store), "added info:locked", "a fact write waits as long as a ledger writer");
 	await new Promise((resolve) => holder.on("exit", resolve));
 	ok(!existsSync(lock));
 	mkdirSync(lock);
 	process.env.INBOX_LOCK_WAIT_MS = "30";
 	const began = Date.now();
-	await rejects(() => inbox(["fact", "--kind", "info", "--key", "locked", "--", "waiting again"]), /held by another writer/);
+	await rejects(() => inbox(["fact", "--kind", "info", "--key", "locked", "--", "waiting again"], store), /held by another writer/);
 	ok(Date.now() - began < 500);
 	delete process.env.INBOX_LOCK_WAIT_MS;
 	rmSync(lock, { recursive: true, force: true });
@@ -67,7 +67,7 @@ await check("fact writes use the ledger lock", async () => {
 
 await check("a malformed facts file is rejected before a write", async () => {
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "facts.md"), "## [info:broken]\nmissing metadata\n");
-	await rejects(() => inbox(["fact", "--kind", "info", "--key", "new", "--", "valid"]), /lacks source or since/);
+	await rejects(() => inbox(["fact", "--kind", "info", "--key", "new", "--", "valid"], store), /lacks source or since/);
 	strictEqual(readFileSync(join(process.env.WAYNE_INBOX_DIR, "facts.md"), "utf8"), "## [info:broken]\nmissing metadata\n");
 });
 
@@ -94,7 +94,7 @@ await check("migration is idempotent and keeps the newest repeated key", async (
 });
 
 await check("migration does not replace a newer existing fact", async () => {
-	await inbox(["fact", "--kind", "decision", "--key", "release-window", "--note", "Ops Cee 2026-11-13 12:00", "--", "Release window is 20:00"]);
+	await inbox(["fact", "--kind", "decision", "--key", "release-window", "--note", "Ops Cee 2026-11-13 12:00", "--", "Release window is 20:00"], store);
 	const header = "id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink";
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n1\tteams-fact:release-window\tRelease window is 18:00\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\t\tOps Ada\t\n`);
 	const { migrateFacts } = await jiti.import("../cli/facts.ts");
@@ -182,7 +182,7 @@ await check("malformed keys and metadata-shaped text are rejected or round-trip"
 		const source = value();
 		let failed = false;
 		try {
-			await inbox(["fact", "--kind", kind, "--key", key, "--source", source, "--", text]);
+			await inbox(["fact", "--kind", kind, "--key", key, "--source", source, "--", text], store);
 		} catch (error) {
 			ok(error instanceof Error && /must be (one plain line|lowercase words)|never its value/.test(error.message), `${error}`);
 			failed = true;
@@ -196,8 +196,8 @@ await check("malformed keys and metadata-shaped text are rejected or round-trip"
 
 
 await check("an identical fact refreshes its source without history", async () => {
-	await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--source", "Ops Ada", "--", "Deploy after 18:00"]);
-	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--source", "Ops Bo", "--", "Deploy after 18:00"]), "unchanged decision:deploy-window");
+	await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--source", "Ops Ada", "--", "Deploy after 18:00"], store);
+	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--source", "Ops Bo", "--", "Deploy after 18:00"], store), "unchanged decision:deploy-window");
 	const [fact] = readFacts(store);
 	strictEqual(fact.source, "Ops Bo");
 	strictEqual(fact.superseded.length, 0);
@@ -205,7 +205,7 @@ await check("an identical fact refreshes its source without history", async () =
 
 await check("migration keeps a newer same-day fact and one kind", async () => {
 	const { mkdirSync, writeFileSync: writeText } = await import("node:fs");
-	await inbox(["fact", "--kind", "decision", "--key", "release-window", "--source", "digest", "--", "Release after 19:00"]);
+	await inbox(["fact", "--kind", "decision", "--key", "release-window", "--source", "digest", "--", "Release after 19:00"], store);
 	const facts = join(process.env.WAYNE_INBOX_DIR, "facts.md");
 	writeText(facts, readFileSync(facts, "utf8").replace(/since: [^\n]+/, "since: 2026-11-13\nupdated: 2026-11-13 12:00"));
 	const header = "id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink";
@@ -284,11 +284,11 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 	writeFileSync(factsPath, `${FIXTURE}\n\n`);
 
 	const before = readFileSync(factsPath, "utf8");
-	const dry = await inbox(["facts", "prune", "--dry-run", "--today", "2026-12-01"]);
+	const dry = await inbox(["facts", "prune", "--dry-run", "--today", "2026-12-01"], store);
 	strictEqual(readFileSync(factsPath, "utf8"), before);
 	ok(!existsSync(archivePath));
 
-	const out = await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	const out = await inbox(["facts", "prune", "--today", "2026-12-01"], store);
 	const after = readFileSync(factsPath, "utf8");
 	const expected = `facts: 3 entries / ${fileLines(before)} lines -> 2 entries / ${fileLines(after)} lines; archived 1 expired, 2 superseded lines`;
 	strictEqual(dry, expected);
@@ -316,15 +316,15 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 
 	const factsOnce = after;
 	const archiveOnce = archive;
-	const again = await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	const again = await inbox(["facts", "prune", "--today", "2026-12-01"], store);
 	const onceLines = fileLines(factsOnce);
 	strictEqual(again, `facts: 2 entries / ${onceLines} lines -> 2 entries / ${onceLines} lines; archived 0 expired, 0 superseded lines`);
 	strictEqual(readFileSync(factsPath, "utf8"), factsOnce);
 	strictEqual(readFileSync(archivePath, "utf8"), archiveOnce);
 
-	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "window", "--", "Deploy after 21:00"]), "updated decision:window");
+	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "window", "--", "Deploy after 21:00"], store), "updated decision:window");
 	const beforeMerge = readFileSync(factsPath, "utf8");
-	const merged = await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	const merged = await inbox(["facts", "prune", "--today", "2026-12-01"], store);
 	const afterMerge = readFileSync(factsPath, "utf8");
 	strictEqual(merged, `facts: 2 entries / ${fileLines(beforeMerge)} lines -> 2 entries / ${fileLines(afterMerge)} lines; archived 0 expired, 1 superseded lines`);
 	const archiveMerged = readFileSync(archivePath, "utf8");
@@ -339,7 +339,7 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 
 	const factsFinal = afterMerge;
 	const archiveFinal = archiveMerged;
-	const dryAgain = await inbox(["facts", "prune", "--dry-run", "--today", "2026-12-01"]);
+	const dryAgain = await inbox(["facts", "prune", "--dry-run", "--today", "2026-12-01"], store);
 	const finalLines = fileLines(factsFinal);
 	strictEqual(dryAgain, `facts: 2 entries / ${finalLines} lines -> 2 entries / ${finalLines} lines; archived 0 expired, 0 superseded lines`);
 	strictEqual(readFileSync(factsPath, "utf8"), factsFinal);
@@ -348,14 +348,14 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 
 await check("a bad --expires value is refused", async () => {
 	const bad = /(?:expires|today) must be (?:YYYY-MM-DD|a real date)/;
-	await rejects(() => inbox(["fact", "--kind", "info", "--key", "bad", "--expires", "2026-13-40", "--", "nope"]), bad);
-	await rejects(() => inbox(["fact", "--kind", "info", "--key", "bad", "--expires", "never", "--", "nope"]), bad);
+	await rejects(() => inbox(["fact", "--kind", "info", "--key", "bad", "--expires", "2026-13-40", "--", "nope"], store), bad);
+	await rejects(() => inbox(["fact", "--kind", "info", "--key", "bad", "--expires", "never", "--", "nope"], store), bad);
 	strictEqual(readFacts(store).length, 0);
 });
 
 await check("upsert without expires keeps an existing expires", async () => {
-	strictEqual(await inbox(["fact", "--kind", "info", "--key", "ttl", "--expires", "2026-12-31", "--", "v1"]), "added info:ttl");
-	strictEqual(await inbox(["fact", "--kind", "info", "--key", "ttl", "--", "v2"]), "updated info:ttl");
+	strictEqual(await inbox(["fact", "--kind", "info", "--key", "ttl", "--expires", "2026-12-31", "--", "v1"], store), "added info:ttl");
+	strictEqual(await inbox(["fact", "--kind", "info", "--key", "ttl", "--", "v2"], store), "updated info:ttl");
 	const [fact] = readFacts(store);
 	strictEqual(fact.text, "v2");
 	strictEqual(fact.expires, "2026-12-31");
@@ -377,10 +377,10 @@ await check("prune keeps a repeated superseded line when history cycles", async 
 		"",
 		"",
 	].join("\n"));
-	await inbox(["fact", "--kind", "info", "--key", "cycle", "--", "B"]);
-	await inbox(["facts", "prune", "--today", "2026-12-01"]);
-	await inbox(["fact", "--kind", "info", "--key", "cycle", "--", "A"]);
-	await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	await inbox(["fact", "--kind", "info", "--key", "cycle", "--", "B"], store);
+	await inbox(["facts", "prune", "--today", "2026-12-01"], store);
+	await inbox(["fact", "--kind", "info", "--key", "cycle", "--", "A"], store);
+	await inbox(["facts", "prune", "--today", "2026-12-01"], store);
 	const archive = readFileSync(archivePath, "utf8");
 	const block = archive.split("## [").find((part) => part.startsWith("info:cycle]"));
 	ok(block, archive);
@@ -407,7 +407,7 @@ await check("prune of an expired fact replaces a history-only archive heading wh
 		"",
 		"",
 	].join("\n"));
-	await inbox(["facts", "prune", "--today", "2026-06-01"]);
+	await inbox(["facts", "prune", "--today", "2026-06-01"], store);
 	writeFileSync(factsPath, [
 		"## [info:ttl]",
 		"",
@@ -420,7 +420,7 @@ await check("prune of an expired fact replaces a history-only archive heading wh
 		"",
 		"",
 	].join("\n"));
-	await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	await inbox(["facts", "prune", "--today", "2026-12-01"], store);
 	const archive = readFileSync(archivePath, "utf8");
 	const block = archive.split("## [").find((part) => part.startsWith("info:ttl]"));
 	ok(block, archive);
@@ -448,7 +448,7 @@ await check("prune of a re-expired fact keeps the previous archived text", async
 		"",
 		"",
 	].join("\n"));
-	await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	await inbox(["facts", "prune", "--today", "2026-12-01"], store);
 	writeFileSync(factsPath, [
 		"## [info:again]",
 		"",
@@ -461,7 +461,7 @@ await check("prune of a re-expired fact keeps the previous archived text", async
 		"",
 		"",
 	].join("\n"));
-	await inbox(["facts", "prune", "--today", "2026-12-01"]);
+	await inbox(["facts", "prune", "--today", "2026-12-01"], store);
 	const archive = readFileSync(archivePath, "utf8");
 	const block = archive.split("## [").find((part) => part.startsWith("info:again]"));
 	ok(block, archive);

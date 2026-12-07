@@ -1455,7 +1455,7 @@ async function tail(f, ...events) {
 	fs.mkdirSync(path.dirname(eventsFile), { recursive: true });
 	fs.appendFileSync(eventsFile, events.map(([type, at, extra = {}], i) => `${JSON.stringify({ v: 1, ts: new Date(at * 1000).toISOString(), name: "alpha", pid: 17, session: "sess", seq: at * 10 + i, type, ...extra })}\n`).join(""));
 	const warnings = [];
-	const tailer = new AgentTailer({ store: f.store, inbox, warn: (w) => warnings.push(w) });
+	const tailer = new AgentTailer({ store: f.store, inbox: (args) => inbox(args, f.store), warn: (w) => warnings.push(w) });
 	tailer.start();
 	await tailer.poke();
 	tailer.stop();
@@ -1586,7 +1586,7 @@ await check("an ask the session reports is a row at once, and its answer archive
 
 await check("agent add probes the pane first: a missing pane and a pane with no agent process are refused, and nothing is written", () =>
 	withFixture(async (f) => {
-		const add = (pane) => inbox(["agent", "add", "alpha", "--mux", "tern", "--pane", pane]).then((out) => `added: ${out}`, (e) => e.message);
+		const add = (pane) => inbox(["agent", "add", "alpha", "--mux", "tern", "--pane", pane], f.store).then((out) => `added: ${out}`, (e) => e.message);
 		fs.mkdirSync(path.join(process.env.HOME, ".local", "bin"), { recursive: true });
 		fs.writeFileSync(path.join(process.env.HOME, ".local", "bin", "tern"), `#!/bin/sh\n${MISSING.tern.command}\n`, { mode: 0o755 });
 		strictEqual(await add("99999"), "no tern pane 99999 on local: nothing to watch. Not added.");
@@ -1620,8 +1620,8 @@ await check("agent add prints what it attached to (pid, session, phase, RESULT, 
 		fs.mkdirSync(path.dirname(eventsFile), { recursive: true });
 		fs.writeFileSync(eventsFile, `${line("01a1-sess", 1)}\n${line("01a1-other", 2)}\n${line("01a1-sess", 3)}\n`);
 		fs.writeFileSync(path.join(f.dir, "rules.yaml"), YAML.stringify({ agents: { "*": [{ action: "notify", tag: "agent" }] } }));
-		const row = (await inbox(["ask", "fix it", "--key", "fix"])).split(" ")[1];
-		const out = await inbox(["agent", "add", "alpha", "--mux", "tern", "--pane", "1", "--result", result, "--goal", "fix it", "--row", row, "--then", "read it and reply"]);
+		const row = (await inbox(["ask", "fix it", "--key", "fix"], f.store)).split(" ")[1];
+		const out = await inbox(["agent", "add", "alpha", "--mux", "tern", "--pane", "1", "--result", result, "--goal", "fix it", "--row", row, "--then", "read it and reply"], f.store);
 		strictEqual(out, [
 			"watching alpha: tern pane 1 on local",
 			`agent pid ${agentPid}, session 01a1-sess, phase idle`,
@@ -1635,7 +1635,7 @@ await check("agent add prints what it attached to (pid, session, phase, RESULT, 
 		deepStrictEqual(JSON.parse(fs.readFileSync(path.join(f.dir, "thens.json"), "utf8")).map((t) => [t.action, t.baseline, t.generation]), [["read it and reply", { version }, undefined]]);
 		// A session with no reporter events is still watched, and the print says who watches it.
 		fs.rmSync(eventsFile);
-		match(await inbox(["agent", "add", "alpha", "--mux", "tern", "--pane", "1"]), /\nreporter events of this session on local: 0 \(no reporter has written for it: only the probe watches it\)\nno plan armed$/);
+		match(await inbox(["agent", "add", "alpha", "--mux", "tern", "--pane", "1"], f.store), /\nreporter events of this session on local: 0 \(no reporter has written for it: only the probe watches it\)\nno plan armed$/);
 	}),
 );
 

@@ -45,7 +45,7 @@ async function check(label, fn) {
 
 const at = (text) => jobs.parseStamp(text);
 const rows = () => readTsv(join(home, "ledger.tsv"));
-const run = (...args) => inbox(args);
+const run = (...args) => inbox(args, store);
 function dueAt(next) {
 	const all = jobs.readJobs(store);
 	all[0].next_fire = next;

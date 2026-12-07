@@ -407,13 +407,13 @@ for (const cmd of ["tern", "hc", "tmux", "herdr", "ssh"])
 	writeFileSync(join(STUB_BIN, cmd), `#!/usr/bin/env bash\ntouch ${shq(join(MARKERS, cmd))}-$$\n`, { mode: 0o755 });
 const dryRunPath = `${STUB_BIN}:${process.env.PATH}`;
 
-await checkAsync("dry run through inbox() runs no exec: no mux or ssh stub is touched, and no inbox file is written", async () => {
+await checkAsync("dry run through inbox(, store) runs no exec: no mux or ssh stub is touched, and no inbox file is written", async () => {
 	const savedPath = process.env.PATH;
 	process.env.PATH = dryRunPath;
 	const before = readFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), "utf8");
 	try {
 		for (const mux of ["tern", "hc", "tmux"]) {
-			const out = await inbox(["dispatch", "--brief", BRIEF, "--name", "w-1", "--mux", mux, "--cwd", join(dir, "work"), "--result", RESULT, "--row", "5", "--then", "reply to Wayne", "--template", TEMPLATE, "--dry-run"]);
+			const out = await inbox(["dispatch", "--brief", BRIEF, "--name", "w-1", "--mux", mux, "--cwd", join(dir, "work"), "--result", RESULT, "--row", "5", "--then", "reply to Wayne", "--template", TEMPLATE, "--dry-run"], store);
 			ok(out.includes("stage:") && out.includes("launch:") && out.includes("register:"), out);
 			ok(out.includes("wayne-compress"), "the register line shows the armed plan with the retro round");
 		}
@@ -486,13 +486,13 @@ await checkAsync("tmux live path: startup polls agent_pid 0 then >0, sleeps once
 
 await checkAsync("dry run on hc and tmux prints each mux's launch", async () => {
 	for (const mux of ["hc", "tmux"]) {
-		const out = await inbox(["dispatch", "--brief", BRIEF, "--name", "w-1", "--mux", mux, "--cwd", join(dir, "work"), "--result", RESULT, "--row", "5", "--then", "t", "--template", TEMPLATE, "--dry-run"]);
+		const out = await inbox(["dispatch", "--brief", BRIEF, "--name", "w-1", "--mux", mux, "--cwd", join(dir, "work"), "--result", RESULT, "--row", "5", "--then", "t", "--template", TEMPLATE, "--dry-run"], store);
 		ok(out.split("\n").some((l) => l.startsWith("launch: ") && l.includes(mux)), out);
 	}
 });
 
 await checkAsync("dry run with an invalid brief raises InboxError naming the template and the problem", async () => {
-	const out = await inbox(["dispatch", "--brief", BAD, "--name", "w-1", "--mux", "tern", "--cwd", join(dir, "work"), "--result", RESULT, "--row", "5", "--then", "t", "--template", TEMPLATE, "--dry-run"]).then(
+	const out = await inbox(["dispatch", "--brief", BAD, "--name", "w-1", "--mux", "tern", "--cwd", join(dir, "work"), "--result", RESULT, "--row", "5", "--then", "t", "--template", TEMPLATE, "--dry-run"], store).then(
 		() => "resolved",
 		(e) => e,
 	);
@@ -520,7 +520,7 @@ await checkAsync("window refuses non-tern mux and dry-run prints commands withou
 	const deps = fakeDeps();
 	const err = await dispatch(store, { ...baseOpts, mux: "tmux", window: "k" }, deps).then(() => null, (e) => e);
 	ok(err instanceof InboxError && err.message.includes("--window") && err.message.includes("tern"), err?.message);
-	const out = await inbox(["dispatch", "--brief", BRIEF, "--name", "w-1", "--mux", "tern", "--cwd", baseOpts.cwd, "--result", RESULT, "--row", "5", "--then", "reply", "--window", "k", "--dry-run"]);
+	const out = await inbox(["dispatch", "--brief", BRIEF, "--name", "w-1", "--mux", "tern", "--cwd", baseOpts.cwd, "--result", RESULT, "--row", "5", "--then", "reply", "--window", "k", "--dry-run"], store);
 	ok(out.includes("'tern' 'move' '<pane>' 'window' 'k' '--json'"), out);
 	ok(out.includes("'tern' 'kill' 'session' 'w-1'"), out);
 	ok(out.indexOf("register:") < out.indexOf("window:"), out);

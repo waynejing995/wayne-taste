@@ -7,6 +7,7 @@ import { fakePanes } from "../inbox/tests/pane.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
+const { openStore } = await jiti.import("../inbox/cli/store.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -24,13 +25,14 @@ await check("inbox schedule add keeps the comment and section that follow the sc
 	const homeDir = mkdtempSync(join(tmpdir(), "rules-block-home-"));
 	process.env.WAYNE_INBOX_DIR = dir;
 	process.env.HOME = homeDir;
+	const store = openStore(dir);
 	try {
 		fakePanes(process.env.HOME);
 		const tail = "# Keep agents header\nagents:\n  \"*\": []\n";
 		writeFileSync(join(dir, "rules.yaml"), `# my rules\nschedule: []\n${tail}`);
-		await inbox(["schedule", "add", "hello", "--every", "5", "--kind", "shell", "--action", '["true"]']);
-		const row = (await inbox(["ask", "fix w1", "--key", "w1"])).split(" ")[1];
-		await inbox(["agent", "add", "w1", "--mux", "tmux", "--pane", "s:1", "--row", row, "--then", "check w1's fix and tell Wayne"]);
+		await inbox(["schedule", "add", "hello", "--every", "5", "--kind", "shell", "--action", '["true"]'], store);
+		const row = (await inbox(["ask", "fix w1", "--key", "w1"], store)).split(" ")[1];
+		await inbox(["agent", "add", "w1", "--mux", "tmux", "--pane", "s:1", "--row", row, "--then", "check w1's fix and tell Wayne"], store);
 		const text = readFileSync(join(dir, "rules.yaml"), "utf8");
 		strictEqual(text.startsWith("# my rules\n# Scheduled jobs."), true, text);
 		strictEqual(text.includes("  next_fire: ") && text.includes(tail), true, text);
