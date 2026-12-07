@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The bot command line (see bots/cli.ts). Needs node >= 22.13; nothing else.
+set -euo pipefail
+here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+exec node --no-warnings --import "$here/strip-types.mjs" "$here/../bots/cli.ts" "$@"

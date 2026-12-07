@@ -12,6 +12,8 @@ export const groups = [
 	{ label: "inbox probe channel", script: join(root, "inbox", "tests", "probe-channel.test.mjs"), local: false },
 	{ label: "inbox auto-review", script: join(root, "inbox", "tests", "auto-review.test.mjs"), local: false },
 	{ label: "pr ready", script: join(root, "tests", "pr-ready.test.mjs"), local: false },
+	{ label: "bot registry", script: join(root, "tests", "registry.test.mjs"), local: false },
+	{ label: "bot cli", script: join(root, "tests", "bot-cli.test.mjs"), local: false },
 	{ label: "inbox jobs", script: join(root, "inbox", "tests", "jobs.test.mjs"), local: false },
 	{ label: "inbox thens", script: join(root, "inbox", "tests", "thens.test.mjs"), local: false },
 	{ label: "inbox verdict", script: join(root, "inbox", "tests", "verdict.test.mjs"), local: false },

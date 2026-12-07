@@ -1,0 +1,166 @@
+/**
+ * `bot`: the bot command line — create, list, enable and disable bot profiles (see ../bin/bot).
+ *
+ * Every command returns its stdout text. A usage or data error is an error: `Error: <message>` on stderr, exit 1.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import YAML from "yaml";
+import { InboxError, parseYaml, readTsv } from "../inbox/cli/ledger.ts";
+import { BotConfigError, BotNotFound, botsRoot, createBot, expandHome, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
+
+type Opt = { help?: string; required?: boolean };
+type Parsed = { args: string[]; opts: Record<string, string | undefined> };
+interface Command {
+	help: string;
+	/** Positional names; a trailing `...` takes the rest (at least one). */
+	args?: string[];
+	opts?: Record<string, Opt>;
+	run: (p: Parsed) => string | Promise<string>;
+}
+
+function parse(name: string, cmd: Command, argv: string[]): Parsed {
+	const specs = cmd.opts ?? {};
+	const p: Parsed = { args: [], opts: {} };
+	let rest = false;
+	for (let i = 0; i < argv.length; i++) {
+		const word = argv[i];
+		if (rest || !word.startsWith("--") || word === "-") {
+			p.args.push(word);
+			continue;
+		}
+		if (word === "--") {
+			rest = true;
+			continue;
+		}
+		const eq = word.indexOf("=");
+		const key = word.slice(2, eq < 0 ? undefined : eq);
+		const spec = specs[key];
+		if (!spec) throw new InboxError(`No such option: --${key} (bot ${name} --help)`);
+		const value = eq < 0 ? argv[++i] : word.slice(eq + 1);
+		if (value === undefined) throw new InboxError(`Option '--${key}' requires an argument.`);
+		p.opts[key] = value;
+	}
+	for (const [key, spec] of Object.entries(specs)) if (p.opts[key] === undefined && spec.required) throw new InboxError(`Missing option '--${key}'.`);
+	const names = cmd.args ?? [];
+	const variadic = names.at(-1)?.endsWith("...");
+	if (p.args.length < names.length || (!variadic && p.args.length > names.length))
+		throw new InboxError(`${name} takes ${variadic ? `at least ${names.length}` : names.length} argument(s): ${names.join(" ") || "none"}, got ${p.args.length}`);
+	return p;
+}
+
+function usage(name: string, cmd: Command): string {
+	const args = (cmd.args ?? []).map((a) => a.toUpperCase()).join(" ");
+	const opts = Object.entries(cmd.opts ?? {}).map(([k, o]) => `  --${k} TEXT  ${[o.help, o.required && "required"].filter(Boolean).join("; ")}`);
+	return [`Usage: bot ${name}${args ? ` ${args}` : ""}${opts.length ? " [OPTIONS]" : ""}`, "", cmd.help, ...(opts.length ? ["", ...opts] : [])].join("\n");
+}
+
+function overview(): string {
+	return ["Usage: bot COMMAND [ARGS]... [OPTIONS]", "", "Commands:", ...Object.entries(COMMANDS).map(([n, c]) => `  ${n.padEnd(10)} ${c.help.split(". ")[0]}`)].join("\n");
+}
+
+/** `bot new <slug>`: seed the profile; every file that was there already is kept byte-equal. */
+function botNew(slug: string, name: string | undefined, inbox: string | undefined): string {
+	const root = botsRoot();
+	const home = path.join(root, slug);
+	const dir = inbox === undefined ? path.join(home, "inbox") : expandHome(inbox);
+	const targets = [path.join(home, "bot.yaml"), path.join(home, "SOUL.md"), path.join(home, "MEMORY.md"), path.join(dir, "rules.yaml")];
+	const existed = targets.map((f) => fs.existsSync(f));
+	const bot = createBot(slug, { name, inbox }, root);
+	return [`bot ${bot.slug} (${bot.name}) is ready; inbox ${bot.inbox}`, ...targets.map((f, i) => `${existed[i] ? "kept" : "created"} ${f}`)].join("\n");
+}
+
+/** Open ledger rows with an incident key: one per failing job while it stays broken. */
+function incidents(bot: BotProfile): number {
+	return readTsv(path.join(bot.inbox, "ledger.tsv")).filter((r) => (r.key ?? "").startsWith("incident:")).length;
+}
+
+/** `bot ls`: one line per bot; a broken profile is listed with its error. */
+async function botLs(): Promise<string> {
+	const profiles = listBots();
+	if (!profiles.length) return `no bots under ${botsRoot()}; create one with 'bot new <slug>'`;
+	let describe: (o: { pid: number; sessionId: string }) => string;
+	let owners: Array<{ chatId: string; pid: number; sessionId: string }>;
+	try {
+		// Loaded lazily so the ledger-only verbs never need m365's node_modules.
+		const lease = await import("pi-ext-m365/lease");
+		describe = lease.describeOwner;
+		owners = await lease.listOwners();
+	} catch (e) {
+		if (e instanceof InboxError || e instanceof BotConfigError || e instanceof BotNotFound) throw e;
+		throw new InboxError(`bot ls needs the pi-ext-m365 dependency (its lease module lists hosts): ${e instanceof Error ? e.message : String(e)}`);
+	}
+	const held = (id: string) => {
+		const o = owners.find((w) => w.chatId === id);
+		return o ? describe(o) : "none";
+	};
+	const lines = ["slug  name  enabled  inbox  host  home  incidents"];
+	for (const p of profiles) {
+		if (p instanceof BotConfigError) {
+			lines.push(p.message);
+			continue;
+		}
+		const ids = leaseIds(p);
+		lines.push([p.slug.padEnd(12), p.name.padEnd(16), p.enabled ? "enabled" : "disabled", p.inbox, `host ${held(ids.heartbeat)}`, `home ${held(ids.home)}`, `incidents ${incidents(p)}`].join("  "));
+	}
+	return lines.join("\n");
+}
+
+/** `bot enable|disable <slug>`: rewrite `enabled` only; the registry itself stays read-only. */
+function setEnabled(slug: string, enabled: boolean): string {
+	const bot = findBot(slug);
+	const file = path.join(bot.home, "bot.yaml");
+	const data = parseYaml(fs.readFileSync(file, "utf8"));
+	if (typeof data !== "object" || data === null || Array.isArray(data)) throw new BotConfigError(file, "top level must be a mapping");
+	(data as Record<string, unknown>).enabled = enabled;
+	fs.writeFileSync(file, YAML.stringify(data));
+	return `${enabled ? "enabled" : "disabled"} ${slug}`;
+}
+
+const COMMANDS: Record<string, Command> = {
+	new: {
+		help: "Create a bot profile: bot.yaml, SOUL.md, MEMORY.md and a seeded inbox dir. Never overwrites an existing file.",
+		args: ["slug"],
+		opts: { name: { help: "the bot's display name (default: the slug)" }, inbox: { help: "absolute inbox state dir (default: <home>/inbox)" } },
+		run: (p) => botNew(p.args[0], p.opts.name, p.opts.inbox),
+	},
+	ls: {
+		help: "One line per bot: slug, name, enabled, inbox, host, home and open incidents. Broken profiles are listed with their error.",
+		run: botLs,
+	},
+	enable: { help: "Turn a bot on; the heartbeat hosts it again on its next tick.", args: ["slug"], run: (p) => setEnabled(p.args[0], true) },
+	disable: { help: "Turn a bot off; its host closes on the heartbeat's next tick.", args: ["slug"], run: (p) => setEnabled(p.args[0], false) },
+};
+
+/** Run one command line; the stdout text, or an error. */
+export async function bot(argv: string[]): Promise<string> {
+	const name = argv[0];
+	const cmd = name ? COMMANDS[name] : undefined;
+	if (!cmd) {
+		if (!name || name === "--help" || name === "-h") return overview();
+		throw new InboxError(`No such command '${name}'.\n\n${overview()}`);
+	}
+	const rest = argv.slice(1);
+	if (rest.includes("--help") || rest.includes("-h")) return usage(name, cmd);
+	return cmd.run(parse(name, cmd, rest));
+}
+
+export async function main(argv: string[]): Promise<number> {
+	try {
+		const out = await bot(argv);
+		if (out) process.stdout.write(out.endsWith("\n") ? out : `${out}\n`);
+		return 0;
+	} catch (e) {
+		if (e instanceof InboxError || e instanceof BotConfigError || e instanceof BotNotFound) {
+			process.stderr.write(`Error: ${e.message}\n`);
+			return 1;
+		}
+		throw e;
+	}
+}
+
+// `bin/bot` runs this file directly; a test importing it never runs main.
+const self = fileURLToPath(import.meta.url);
+const entry = process.argv[1] ? path.resolve(process.argv[1]) : undefined;
+if (entry && (entry === self || (fs.existsSync(entry) && fs.realpathSync(entry) === self))) process.exitCode = await main(process.argv.slice(2));
