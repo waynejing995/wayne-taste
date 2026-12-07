@@ -43,11 +43,17 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { agentFooterText, buildCard, setAgentHarness, type AgentRow, type AgentStatus } from "../../teams/card.ts";
-import { escapeHtml } from "../../teams/html.ts";
-import type { SendTarget } from "../../teams/types.ts";
-import { compareIds, cursorKey, loadCursor, updateCursor, type CursorFile, type ThreadBinding } from "../../teams/cursor-store.ts";
+import type { AgentRow, AgentStatus, CursorFile, SendTarget, ThreadBinding } from "pi-ext-m365/teams-digest";
 import { askShown, legacyReported, minuteAtLeast, readAgents, recordAgentRow, removeClosed, resolveAsks, type AgentEntry } from "./agents.ts";
+
+async function loadDigestSurface() {
+	try {
+		// Loaded lazily so non-digest CLI verbs never pull in m365's Teams/Graph dependencies.
+		return await import("pi-ext-m365/teams-digest");
+	} catch (e) {
+		throw new InboxError(e instanceof Error ? e.message : String(e));
+	}
+}
 import { runProcess } from "./jobs.ts";
 import { inboxFile, InboxError, readRulesFile, readTsv } from "./ledger.ts";
 import { readObserved, updateObserved, type Observed, type Phase } from "./observed.ts";
@@ -282,12 +288,21 @@ const posted = (r: string | { text: string; id?: string }): { receipt: string; i
  * post (`subject`).
  */
 export function teamsSender(send: TeamsSend): DigestSender {
-	const asText = (digest: string) => escapeHtml(`${digest}\n\n${agentFooterText()}`).replaceAll("\n", "<br>");
+	const asText = async (digest: string) => {
+		const { agentFooterText, escapeHtml } = await loadDigestSurface();
+		return escapeHtml(`${digest}\n\n${agentFooterText()}`).replaceAll("\n", "<br>");
+	};
 	return {
-		card: async (spec) => posted(await send({ kind: "self" }, "", true, [], [], buildCard({ ...spec, text: "" }))).receipt,
-		text: async (digest) => posted(await send({ kind: "self" }, asText(digest), true, [], [])).receipt,
-		channelCard: (target, spec) => send({ kind: "channel", ...target }, "", true, [], [], buildCard(spec)).then(posted),
-		channelText: (target, digest) => send({ kind: "channel", ...target }, asText(digest), true, [], []).then(posted),
+		card: async (spec) => {
+			const { buildCard } = await loadDigestSurface();
+			return posted(await send({ kind: "self" }, "", true, [], [], buildCard({ ...spec, text: "" }))).receipt;
+		},
+		text: async (digest) => posted(await send({ kind: "self" }, await asText(digest), true, [], [])).receipt,
+		channelCard: async (target, spec) => {
+			const { buildCard } = await loadDigestSurface();
+			return send({ kind: "channel", ...target }, "", true, [], [], buildCard(spec)).then(posted);
+		},
+		channelText: async (target, digest) => send({ kind: "channel", ...target }, await asText(digest), true, [], []).then(posted),
 	};
 }
 
@@ -304,15 +319,17 @@ export function personalChannel(): { teamId: string; channelId: string } | undef
  * Where one changed session's progress goes in the personal channel: its entry's `thread` first, then the thread the
  * channel's cursor binds to `agent:<name>` (the most recent id when several), else undefined (the caller creates one).
  */
-export function boundThread(a: AgentEntry, cursorThreads: Record<string, ThreadBinding>): string | undefined {
+export async function boundThread(a: AgentEntry, cursorThreads: Record<string, ThreadBinding>): Promise<string | undefined> {
 	const t = a.thread !== undefined ? String(a.thread).trim() : "";
 	if (t) return t;
+	const { compareIds } = await loadDigestSurface();
 	const bound = Object.entries(cursorThreads).filter(([, b]) => b.owner === `agent:${a.name}`).map(([id]) => id);
 	return bound.sort(compareIds).at(-1);
 }
 
 /** Records a new root's thread in the personal channel's cursor, so the next poll and the next digest route to the session. */
-export function bindNewThread(key: string, rootId: string, agent: string, subject: string): void {
+export async function bindNewThread(key: string, rootId: string, agent: string, subject: string): Promise<void> {
+	const { updateCursor } = await loadDigestSurface();
 	updateCursor(key, (c) => ({ ...c, threads: { ...c.threads, [rootId]: { owner: `agent:${agent}`, subject } } }));
 }
 
@@ -324,7 +341,7 @@ export function threadSubject(name: string): string {
 export async function coreSender(): Promise<DigestSender> {
 	// Imported only when a digest is due: the core pulls in MSAL and the Graph client, which every other `inbox`
 	// command (each a fresh process) would otherwise load for nothing.
-	const { createTeams } = await import("../../teams/core.ts");
+	const { createTeams, setAgentHarness } = await loadDigestSurface();
 	setAgentHarness("inbox");
 	const teams = createTeams({
 		registerTool: () => {},
@@ -391,6 +408,7 @@ async function sendToThreads(
 	log: (line: string) => void,
 	fail: (name: string, e: unknown) => void,
 ): Promise<Set<string>> {
+	const { cursorKey, loadCursor } = await loadDigestSurface();
 	const key = cursorKey({ teamId: channel.teamId, channelId: channel.channelId });
 	let cursor: CursorFile | null;
 	try {
@@ -432,7 +450,7 @@ async function sendToThreads(
 	for (const [name, e] of fresh) {
 		const a = agents.find((x) => x.name === name);
 		if (!a) continue;
-		const threadId = boundThread(a, cursorThreads);
+		const threadId = await boundThread(a, cursorThreads);
 		if (threadId === undefined) unbound.push([a, e]);
 		else byThread.set(threadId, [...(byThread.get(threadId) ?? []), [name, e]]);
 	}
@@ -471,7 +489,7 @@ async function sendToThreads(
 			);
 			if (posted.id === undefined) throw new Error("Teams did not return the new thread's id");
 			// Bound before anything else: a crash after this point cannot post a second root for this session.
-			bindNewThread(key, posted.id, a.name, subject);
+			await bindNewThread(key, posted.id, a.name, subject);
 			log(`progress to new thread ${posted.id} for ${a.name}: ${posted.receipt}`);
 			sent.add(a.name);
 		} catch (e) {
@@ -607,6 +625,7 @@ function turnEndShown(name: string, active: number): boolean {
 
 /** One probe pass over every watched session. Returns the log lines; throws when anything failed. */
 export async function probeAgents(o: ProbeOptions): Promise<string> {
+	if (!o.noDigest && !o.sender) await loadDigestSurface();
 	const probe = o.probe ?? runProbe;
 	const out: string[] = [];
 	const log = o.log ?? ((l: string) => out.push(l));

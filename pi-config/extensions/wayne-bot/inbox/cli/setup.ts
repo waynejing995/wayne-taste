@@ -37,11 +37,6 @@ export function initInbox(): string[] {
 		fs.writeFileSync(push, `${max}\n`);
 		made.push(`started ${push} at row ${max}`);
 	}
-	const mail = inboxFile("cursors", "outlook-inbox.since");
-	if (!fs.existsSync(mail)) {
-		fs.writeFileSync(mail, `${new Date().toISOString().replace(/\.\d+Z$/, "Z")}\n`);
-		made.push(`started ${mail} now`);
-	}
 	withRulesLock(() => {
 		const jobs = readJobs();
 		const fresh = jobs.filter((j) => j.enabled !== false && !j.next_fire);

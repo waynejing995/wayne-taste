@@ -89,26 +89,18 @@ await check("a quiet job writes no row on success and one on failure", async () 
 	strictEqual(jobs.readJobs()[0].last_ok, "2026-11-10 12:00", "a failure does not move last_ok");
 });
 
-await check("outside a session a tool job stays due", async () => {
-	await run("schedule", "add", "peek", "--every", "1", "--kind", "tool", "--action", '{"name": "teams_read", "args": {"target": "self"}}');
-	dueAt("2026-11-10 12:00");
-	deepStrictEqual(await jobs.runDue({ session: false }, at("2026-11-10 12:00")), ["skip peek: needs a live omp or pi session"]);
-	strictEqual(jobs.readJobs()[0].next_fire, "2026-11-10 12:00");
-	ok((await run("schedule", "pending")).startsWith("peek\tsession\t"));
+await check("schedule add rejects --kind tool naming allowed kinds", async () => {
+	await rejects(() => run("schedule", "add", "peek", "--every", "1", "--kind", "tool", "--action", '{"name": "teams_read", "args": {"target": "self"}}'), /prompt.*shell|shell.*prompt/);
 });
 
-await check("in a session a teams_read job calls the tool and records its text", async () => {
-	await run("schedule", "add", "peek", "--every", "1", "--kind", "tool", "--action", '{"name": "teams_read", "args": {"target": "self"}}');
-	dueAt("2026-11-10 12:00");
-	const calls = [];
-	const tool = async (name, args) => (calls.push([name, args]), "self-chat — 2 message(s)");
-	ok((await jobs.runDue({ session: true, tool }, at("2026-11-10 12:00")))[0].startsWith("ok peek"));
-	deepStrictEqual(calls, [["teams_read", { target: "self" }]]);
-	ok(rows()[0].note.includes("2 message(s)"));
+await check("a stored tool job fails loud with unknown action", async () => {
+	jobs.writeJobs([{ name: "peek", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "tool", name: "teams_read", args: {} } }]);
+	const lines = await jobs.runDue({ session: true }, at("2026-11-10 12:00"));
+	ok(lines[0].startsWith("fail peek ") && lines[0].includes("unknown action"), lines[0]);
 });
 
-await check("finish records a session's tool result", async () => {
-	await run("schedule", "add", "peek", "--every", "1", "--kind", "tool", "--action", '{"name": "teams_read", "args": {"target": "self"}}');
+await check("finish records a session's result", async () => {
+	await run("schedule", "add", "peek", "--every", "1", "--kind", "prompt", "--action", "check teams");
 	dueAt(stamp(new Date(Date.now() - 60_000)));
 	ok((await run("schedule", "finish", "peek", "--output", "self-chat — 2 message(s)")).startsWith("ok peek "));
 	strictEqual(rows()[0].action, "notify");
@@ -467,7 +459,7 @@ await check("a job still running is left out of the next call, which runs the ot
 });
 
 await check("verdict FAIL records a row and advances", async () => {
-	await run("schedule", "add", "boom", "--every", "1", "--kind", "tool", "--action", '{"name": "teams_read", "args": {"target": "self"}}');
+	await run("schedule", "add", "boom", "--every", "1", "--kind", "prompt", "--action", "check teams");
 	const due = stamp(new Date(Date.now() - 60_000));
 	dueAt(due);
 	ok((await run("schedule", "finish", "boom", "--output", "teams down", "--verdict", "FAIL", "--summary", "teams down")).startsWith("fail boom"));
@@ -478,7 +470,7 @@ await check("verdict FAIL records a row and advances", async () => {
 });
 
 await check("a quiet job's FAIL verdict writes a notify row and keeps last_ok", async () => {
-	await run("schedule", "add", "hushfail", "--every", "1", "--kind", "tool", "--action", '{"name": "teams_read", "args": {"target": "self"}}', "--quiet");
+	await run("schedule", "add", "hushfail", "--every", "1", "--kind", "prompt", "--action", "check teams", "--quiet");
 	const all = jobs.readJobs();
 	all[0].last_ok = "2026-11-10 08:00";
 	jobs.writeJobs(all);
@@ -488,20 +480,6 @@ await check("a quiet job's FAIL verdict writes a notify row and keeps last_ok", 
 	strictEqual(rows().length, 1);
 	strictEqual(rows()[0].action, "notify");
 	ok(rows()[0].subject.endsWith("FAILED"));
-});
-
-await check("a foreign tool becomes one `do` row and advances", async () => {
-	await run("schedule", "add", "reader", "--every", "1", "--kind", "tool", "--action", '{"name": "read", "args": {"path": "/etc/hostname"}}');
-	dueAt("2026-11-11 01:14");
-	ok((await jobs.runDue({ session: true }, at("2026-11-11 01:14")))[0].startsWith("dispatched reader"));
-	ok(jobs.readJobs()[0].next_fire !== "2026-11-11 01:14");
-	strictEqual(rows().length, 1);
-	strictEqual(rows()[0].action, "do");
-	strictEqual(rows()[0].note, 'call the tool read with {"path":"/etc/hostname"}');
-});
-
-await check("a judged foreign tool is rejected", async () => {
-	await rejects(() => run("schedule", "add", "reader", "--every", "1", "--kind", "tool", "--action", '{"name": "read", "args": {}}', "--judge", "on", "--judge-prompt", "rule"), /cannot be judged/);
 });
 
 await check("a disabled job never fires; enable gives it a next fire", async () => {
@@ -629,10 +607,10 @@ await check("bad input is an error", async () => {
 	await rejects(() => run("schedule", "add", "nope", "--every", "1", "--kind", "tool", "--action", "nope"));
 });
 
-await check("show round-trips the tool spec", async () => {
-	await run("schedule", "add", "peek", "--cron", "*/5 * * * *", "--kind", "tool", "--action", '{"name": "teams_read", "args": {"target": "self", "limit": 5}}', "--owner", "wayne");
+await check("show round-trips the shell spec", async () => {
+	await run("schedule", "add", "peek", "--cron", "*/5 * * * *", "--kind", "shell", "--action", '["echo", "hi"]', "--owner", "wayne");
 	const spec = JSON.parse(await run("schedule", "show", "peek"));
-	deepStrictEqual(spec.action, { kind: "tool", name: "teams_read", args: { target: "self", limit: 5 } });
+	deepStrictEqual(spec.action, { kind: "shell", argv: ["echo", "hi"] });
 	strictEqual(spec.owner, "wayne");
 	strictEqual(YAML.parse(readFileSync(join(home, "rules.yaml"), "utf8")).schedule[0].name, "peek");
 });

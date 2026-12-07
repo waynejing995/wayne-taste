@@ -20,7 +20,8 @@ import { addAgent, readAgents } from "../cli/agents.ts";
 import { inbox } from "../cli/main.ts";
 import { parseLedger } from "../card.ts";
 import { cardStatus, latestLine, paneLine, phaseOf, probeAgents, resultOf, runProbe, teamsSender } from "../cli/probe.ts";
-import { isAgentSend } from "../../teams/card.ts";
+import "../../bin/strip-types.mjs";
+const { isAgentSend } = await import("pi-ext-m365/teams-digest");
 
 let failed = 0;
 async function check(label, fn) {

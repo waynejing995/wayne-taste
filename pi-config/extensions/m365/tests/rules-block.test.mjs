@@ -5,15 +5,10 @@
  *   node tests/rules-block.test.mjs
  */
 import { strictEqual } from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createJiti } from "./host.mjs";
-import { fakePanes } from "../inbox/tests/pane.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { replaceBlock } = await jiti.import("../core/rules-block.ts");
-const { inbox } = await jiti.import("../inbox/cli/main.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -50,23 +45,6 @@ await check("a missing block is appended after one blank line; a missing final n
 
 await check("a key that only starts with the name is not the block", () => {
 	strictEqual(put("schedule_old: 1\n"), `schedule_old: 1\n\n${NEW}`);
-});
-
-await check("inbox schedule add keeps the comment and section that follow the schedule block", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "rules-block-"));
-	process.env.WAYNE_INBOX_DIR = dir;
-	// `inbox agent add` probes its pane.
-	process.env.HOME = mkdtempSync(join(tmpdir(), "rules-block-home-"));
-	fakePanes(process.env.HOME);
-	const tail = "# Keep agents header\nagents:\n  \"*\": []\n";
-	writeFileSync(join(dir, "rules.yaml"), `# my rules\nschedule: []\n${tail}`);
-	await inbox(["schedule", "add", "hello", "--every", "5", "--kind", "shell", "--action", '["true"]']);
-	const row = (await inbox(["ask", "fix w1", "--key", "w1"])).split(" ")[1];
-	await inbox(["agent", "add", "w1", "--mux", "tmux", "--pane", "s:1", "--row", row, "--then", "check w1's fix and tell Wayne"]);
-	const text = readFileSync(join(dir, "rules.yaml"), "utf8");
-	strictEqual(text.startsWith("# my rules\n# Scheduled jobs."), true, text);
-	strictEqual(text.includes(`  next_fire: `) && text.includes(tail), true, text);
-	strictEqual(text.indexOf(tail) > text.indexOf("next_fire"), true, "the schedule block stays where it was");
 });
 
 process.exit(failed === 0 ? 0 : 1);

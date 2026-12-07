@@ -23,8 +23,8 @@ process.env.HOME = path.join(BOOT_ROOT, "home");
 const { addAgent, readAgents } = await import("../cli/agents.ts");
 const { InboxError } = await import("../cli/ledger.ts");
 const { probeAgents, teamsSender } = await import("../cli/probe.ts");
-const { isAgentSend } = await import("../../teams/card.ts");
-const { cursorPath } = await import("../../teams/cursor-store.ts");
+await import("../../bin/strip-types.mjs");
+const { isAgentSend, cursorPath } = await import("pi-ext-m365/teams-digest");
 
 let failed = 0;
 async function check(label, fn) {

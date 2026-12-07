@@ -14,7 +14,10 @@ import { setup } from "./setup.ts";
 import { addThen, checkThens, guardDone, openThenLines, thenDone } from "./thens.ts";
 import { sweep } from "./sweep.ts";
 import { dispatch } from "./dispatch.ts";
-import { BoardClient, type BoardStatus, buildThreadUrl, formatBoardList, requirePersonalBoard } from "../../teams/board.ts";
+import type * as BoardModule from "pi-ext-m365/board";
+import type { BoardClient, BoardStatus } from "pi-ext-m365/board";
+
+type BoardMod = typeof BoardModule;
 
 function minutes(value: string, flag: string): number {
 	const n = Number(value);
@@ -22,9 +25,11 @@ function minutes(value: string, flag: string): number {
 	return n;
 }
 
-async function runBoard(fn: (client: BoardClient) => Promise<string>): Promise<string> {
+async function runBoard(fn: (client: BoardClient, boardMod: BoardMod) => Promise<string>): Promise<string> {
 	try {
-		return await fn(new BoardClient());
+		// Loaded lazily so ledger verbs never pull in m365's Graph/MSAL dependencies.
+		const boardMod = await import("pi-ext-m365/board");
+		return await fn(new boardMod.BoardClient(), boardMod);
 	} catch (e) {
 		if (e instanceof InboxError) throw e;
 		throw new InboxError(e instanceof Error ? e.message : String(e));
@@ -252,7 +257,7 @@ const COMMANDS: Record<string, Command> = {
 			cron: { help: "5 fields: minute hour day month weekday (0 or 7 = Sunday)" },
 			every: { help: "interval in minutes" },
 			kind: { required: true, choices: KINDS },
-			action: { required: true, help: "shell: JSON argv; prompt: text; tool: JSON {name,args}" },
+			action: { required: true, help: "shell: JSON argv; prompt: text" },
 			owner: { default: "", help: "label copied onto the ledger row" },
 			judge: { default: "off", choices: ["off", "on"] },
 			"judge-prompt": { default: "", help: "what the small model should treat as worth a card" },
@@ -265,8 +270,6 @@ const COMMANDS: Record<string, Command> = {
 			const name = checkName(p.args[0]);
 			const judgePrompt = p.opts["judge-prompt"]!.trim();
 			if (p.opts.judge === "on" && !judgePrompt) throw new InboxError("--judge on needs --judge-prompt");
-			if (p.opts.kind === "tool" && !p.opts.action!.includes('"teams_read"') && p.opts.judge === "on")
-				throw new InboxError("a tool other than teams_read cannot be judged: its result never comes back");
 			const every = p.opts.every === undefined ? undefined : Number(p.opts.every);
 			validateWhen(p.opts.cron, every);
 			const job: Job = { name, action: parseAction(p.opts.kind!, p.opts.action!), enabled: !p.flags.disabled, owner: p.opts.owner, judge: p.opts.judge, fires: 0 };
@@ -356,7 +359,7 @@ const COMMANDS: Record<string, Command> = {
 		help: "List cards on the personal channel's SharePoint task board.",
 		opts: { "team-id": {}, "channel-id": {} },
 		run: (p) =>
-			runBoard(async (client) => {
+			runBoard(async (client, { formatBoardList, requirePersonalBoard }) => {
 				const { board } = requirePersonalBoard({ teamId: p.opts["team-id"], channelId: p.opts["channel-id"] });
 				return formatBoardList(await client.listCards(board));
 			}),
@@ -373,7 +376,7 @@ const COMMANDS: Record<string, Command> = {
 			"channel-id": {},
 		},
 		run: (p) =>
-			runBoard(async (client) => {
+			runBoard(async (client, { buildThreadUrl, requirePersonalBoard }) => {
 				const threadId = p.args[0].trim();
 				if (!threadId) throw new InboxError("thread-id must not be empty");
 				const { channel, board } = requirePersonalBoard({ teamId: p.opts["team-id"], channelId: p.opts["channel-id"] });
@@ -403,7 +406,7 @@ const COMMANDS: Record<string, Command> = {
 		args: ["thread-id"],
 		opts: { "team-id": {}, "channel-id": {} },
 		run: (p) =>
-			runBoard(async (client) => {
+			runBoard(async (client, { requirePersonalBoard }) => {
 				const threadId = p.args[0].trim();
 				if (!threadId) throw new InboxError("thread-id must not be empty");
 				const { board } = requirePersonalBoard({ teamId: p.opts["team-id"], channelId: p.opts["channel-id"] });
@@ -417,7 +420,7 @@ const COMMANDS: Record<string, Command> = {
 		help: "Ensure task board columns and KANBAN Board view CustomFormatter.",
 		opts: { "team-id": {}, "channel-id": {} },
 		run: (p) =>
-			runBoard(async (client) => {
+			runBoard(async (client, { requirePersonalBoard }) => {
 				const { board } = requirePersonalBoard({ teamId: p.opts["team-id"], channelId: p.opts["channel-id"] });
 				const res = await client.ensureSchema(board);
 				const parts: string[] = [];

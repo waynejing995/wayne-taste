@@ -27,7 +27,7 @@ globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
 };
 
-const { createTeams } = await import("../../teams/core.ts");
+const { createTeams } = await import("pi-ext-m365/teams-digest");
 const { coreSender } = await import("../cli/probe.ts");
 
 /** The stub host the probe's own coreSender passes: no tools, nothing watched, no exec ever reached (backend is graph). */

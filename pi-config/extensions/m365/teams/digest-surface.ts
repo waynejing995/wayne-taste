@@ -1,6 +1,6 @@
 /**
- * Declared Teams surface imported by pi-ext-wayne-bot (`pi-ext-m365/teams-digest`).
- * Re-exports only the symbols needed by agent probe digests and its moved tests.
+ * Declared Teams surface exported as `pi-ext-m365/teams-digest`.
+ * Re-exports only the symbols needed by agent probe digests and their tests.
  */
 export { agentFooterText, buildCard, isAgentSend, setAgentHarness, type AgentRow, type AgentStatus } from "./card.ts";
 export { createTeams } from "./core.ts";

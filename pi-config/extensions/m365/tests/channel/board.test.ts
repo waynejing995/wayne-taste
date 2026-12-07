@@ -21,7 +21,6 @@ import {
 import { createTeams, type TeamsHost } from "../../teams/core.ts";
 import { GraphBackend } from "../../teams/graph-backend.ts";
 import { GraphClient } from "../../core/graph.ts";
-import { inbox } from "../../inbox/cli/main.ts";
 
 const INBOX_DIR = process.env.WAYNE_INBOX_DIR;
 if (!INBOX_DIR) throw new Error("WAYNE_INBOX_DIR is not set: bunfig.toml / preload must run first");
@@ -779,31 +778,6 @@ describe("teams_board tool & teams_react personal-channel board hook", () => {
 			expect(activeHarness.getMembersCalls()).toBe(callsBeforeReact);
 		} finally {
 			activeHarness.teams.stopAllWatches();
-		}
-	});
-});
-
-describe("inbox board CLI", () => {
-	test("inbox board --help and missing board config return clean messages/errors", async () => {
-		const help = await inbox(["board", "list", "--help"]);
-		expect(help).toContain("Usage: inbox board list");
-		let caught: unknown;
-		try {
-			await inbox(["board", "list"]);
-		} catch (e) {
-			caught = e;
-		}
-		expect(caught).toBeInstanceOf(Error);
-		expect((caught as Error).message).toContain("No personal channel with a board config found");
-		for (const argv of [["board", "upsert", "   ", "--status", "waiting"], ["board", "done", ""]]) {
-			let emptyErr: unknown;
-			try {
-				await inbox(argv);
-			} catch (e) {
-				emptyErr = e;
-			}
-			expect(emptyErr).toBeInstanceOf(Error);
-			expect((emptyErr as Error).message).toBe("thread-id must not be empty");
 		}
 	});
 });

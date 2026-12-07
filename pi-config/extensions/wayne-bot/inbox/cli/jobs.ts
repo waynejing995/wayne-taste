@@ -22,7 +22,7 @@ import { readList, SCHEDULE_LIST, writeList } from "./lists.ts";
  * contract, which knows only prompt/shell/tool, fails on it ("unknown action") and keeps last_ok, instead of running
  * the new prompt with only {{since}} filled and advancing the boundary unchecked.
  */
-export type Action = { kind: "shell"; argv: string[] } | { kind: "prompt"; text: string } | { kind: "digest"; text: string } | { kind: "tool"; name: string; args: Record<string, unknown> };
+export type Action = { kind: "shell"; argv: string[] } | { kind: "prompt"; text: string } | { kind: "digest"; text: string };
 
 export interface Job {
 	name: string;
@@ -49,17 +49,15 @@ export interface Job {
 export type Verdict = { verdict: "INJECT" | "SKIP"; summary: string };
 
 export interface RunOptions {
-	/** True inside a live omp or pi session: tool and judged jobs run too. */
+	/** True inside a live omp or pi session: judged jobs run too. */
 	session: boolean;
-	/** Calls an extension tool this package owns (`teams_read`) and returns its text. */
-	tool?: (name: string, args: Record<string, unknown>) => Promise<string>;
 	judge?: (prompt: string, output: string) => Promise<Verdict>;
 	/** The headless agent prompt jobs run in: `omp` or `pi`. Default: $INBOX_AGENT, else the first of omp, pi on PATH. */
 	agent?: string;
 }
 
 const NAMES = /^[a-z][a-z0-9-]{0,40}$/;
-export const KINDS = ["prompt", "shell", "tool"];
+export const KINDS = ["prompt", "shell"];
 const CLAIM_STALE_MS = 15 * 60_000;
 const OUTPUT_CAP = 4000;
 /** How much of a failed process's output an error keeps. The tail, because warnings come first. */
@@ -103,40 +101,24 @@ function parseJson(text: string, what: string): unknown {
 }
 
 export function parseAction(kind: string, text: string): Action {
-	if (!KINDS.includes(kind)) throw new InboxError(`--kind must be one of ['prompt', 'shell', 'tool']`);
+	if (!KINDS.includes(kind)) throw new InboxError(`--kind must be one of ${KINDS.map((k) => `'${k}'`).join(", ")}`);
 	if (!text.trim()) throw new InboxError("--action must not be empty");
 	if (kind === "prompt") return { kind, text };
-	if (kind === "shell") {
-		const argv = parseJson(text, "--action for shell must be a JSON argv list");
-		if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== "string"))
-			throw new InboxError("--action for shell must be a non-empty JSON list of strings");
-		return { kind, argv };
-	}
-	const spec = parseJson(text, "--action for tool must be JSON object with name and args") as { name?: unknown; args?: unknown };
-	if (typeof spec !== "object" || spec === null || Array.isArray(spec) || typeof spec.name !== "string" || !spec.name)
-		throw new InboxError('--action for tool must be {"name": "<tool>", "args": {...}}');
-	const args = spec.args ?? {};
-	if (typeof args !== "object" || args === null || Array.isArray(args)) throw new InboxError("tool args must be a JSON object");
-	return { kind: "tool", name: spec.name, args: args as Record<string, unknown> };
-}
-
-/** JSON the way Python's json.dumps wrote it (`", "` and `": "`, non-ASCII escaped), so `schedule ls` reads the same. */
-function pyJson(v: unknown): string {
-	if (Array.isArray(v)) return `[${v.map(pyJson).join(", ")}]`;
-	if (v && typeof v === "object") return `{${Object.entries(v).map(([k, x]) => `${pyJson(k)}: ${pyJson(x)}`).join(", ")}}`;
-	return JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+	const argv = parseJson(text, "--action for shell must be a JSON argv list");
+	if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== "string"))
+		throw new InboxError("--action for shell must be a non-empty JSON list of strings");
+	return { kind: "shell", argv };
 }
 
 export function actionLine(action: Action): string {
 	if (action.kind === "shell") return `shell ${action.argv.join(" ")}`;
 	if (action.kind === "prompt" || action.kind === "digest") return `${action.kind} ${action.text}`;
-	if (action.kind === "tool") return `tool ${action.name} ${pyJson(action.args ?? {})}`;
 	return String((action as { kind: unknown }).kind);
 }
 
-/** A tool call and the small-model judge exist only inside a live session. */
+/** The small-model judge exists only inside a live session. */
 export function needsSession(job: Job): boolean {
-	return job.action?.kind === "tool" || job.judge === "on";
+	return job.judge === "on";
 }
 
 const isDigits = (s: string) => /^\d+$/.test(s);
@@ -418,20 +400,11 @@ async function runPromptProcess(job: Job, argv: string[], timeoutS: number, cwd?
 
 async function execute(job: Job, o: RunOptions, at: Date): Promise<Outcome> {
 	const a = job.action;
-	if (a.kind === "tool" && a.name !== "teams_read") {
-		// Only this package's tools run in-process; any other becomes the user's own dispatch line on a `do` card.
-		if (job.judge === "on") throw new InboxError("a tool other than teams_read cannot be judged: its result never comes back");
-		const prompt = `call the tool ${a.name} with ${JSON.stringify(a.args ?? {})}`;
-		return { action: "do", status: "dispatched", detail: prompt.slice(0, 200), text: prompt };
-	}
 	let output: string;
 	if (a.kind === "shell") output = await runProcess(a.argv, timeoutSec(job), "shell");
 	else if (a.kind === "digest" || (a.kind === "prompt" && job.name === DIGEST)) return runDigest(job, a.text, at, o);
 	else if (a.kind === "prompt") {
 		output = await runPromptProcess(job, agentArgv(o.agent, a.text.replaceAll("{{since}}", boundary(job)), job.tools), timeoutSec(job), inboxDir());
-	} else if (a.kind === "tool") {
-		if (!o.tool) throw new InboxError("tool jobs run only inside a live omp or pi session");
-		output = (await o.tool(a.name, a.args ?? {})).slice(0, OUTPUT_CAP);
 	} else throw new InboxError(`unknown action ${JSON.stringify(a)}`);
 	if (job.judge !== "on") return { action: "notify", status: "ok", detail: output.slice(0, 200), text: output };
 	if (!o.judge) throw new InboxError("judge needs the live session");
@@ -575,7 +548,6 @@ export function finishFire(name: string, f: { output: string; verdict?: string; 
 export async function execAction(name: string, agent?: string): Promise<string> {
 	const at = new Date();
 	const job = firstBoundary(findJob(readJobs(), name), at);
-	if (job.action?.kind === "tool") throw new InboxError("a tool action runs inside the omp or pi session");
 	const out = await execute({ ...job, judge: "off" }, { session: false, agent }, at);
 	return out.text;
 }

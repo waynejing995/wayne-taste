@@ -1,0 +1,22 @@
+{
+  "name": "pi-ext-wayne-bot",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "pi-ext-m365": "file:../m365",
+    "typebox": "1.3.7",
+    "yaml": "^2.9.1"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node tests/run.mjs"
+  },
+  "devDependencies": {
+    "fast-check": "^3.23.2"
+  }
+}

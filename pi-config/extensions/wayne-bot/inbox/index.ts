@@ -31,9 +31,7 @@
  * A once-per-session `before_agent_start` message reminds the coordinator to dispatch from the template and run a retro round; it never blocks a tool call.
  */
 import * as fs from "node:fs";
-import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import * as auth from "../core/auth.ts";
 import { card, statusCard, type Row } from "./card.ts";
 import { dispatchPrompt } from "./dispatch-prompt.ts";
 import { inbox as inboxCli } from "./cli/main.ts";
@@ -43,27 +41,20 @@ import { AGENT_LIST, readList } from "./cli/lists.ts";
 import { initInbox, isSetUp } from "./cli/setup.ts";
 import { checkThens, openThenLines } from "./cli/thens.ts";
 import { AgentTailer } from "./agents.ts";
-import { GraphClient } from "../core/graph.ts";
 import { setStatusPart } from "../core/status-row.ts";
-import { Mailbox } from "../outlook/mailbox.ts";
-import { mailSince } from "./mail.ts";
-import { claim, describeOwner, type WatchLease } from "../teams/watch.ts";
+import { claim, describeOwner, type WatchLease } from "pi-ext-m365/lease";
 import { renderSchedule, runSessionJobs } from "./schedule.ts";
 import { DIR, LAUNCHER, LEASE_ID, LEDGER, PUSHED, readCursor, readRows, writeCursor } from "./delivery.ts";
 import { inboxTools } from "../mcp/inbox.ts";
 
 /** The scheduler's lease: one job runner per inbox directory, machine and user. */
 const SCHED_ID = `wayne-inbox-schedule:${DIR}`;
-const MAIL_CURSOR = path.join(DIR, "cursors", "outlook-inbox.since");
 const BACKSTOP_MS = 60_000;
-const MAIL_PAGE = 50;
 
 export default function inbox(pi: ExtensionAPI) {
 	dispatchPrompt(pi, isSetUp);
-	const mailbox = new Mailbox(new GraphClient(() => auth.getToken({ scopes: auth.GRAPH_SCOPES })));
 	// The inbox_* tools: the MCP server's definitions, run through bin/inbox as a child process (see mcp/inbox.ts).
 	for (const tool of inboxTools) pi.registerTool(tool as Parameters<ExtensionAPI["registerTool"]>[0]);
-	let mailInFlight = false;
 	let lease: WatchLease | undefined;
 	let ctx: ExtensionContext | undefined;
 	let dirWatch: fs.FSWatcher | undefined;
@@ -99,42 +90,12 @@ export default function inbox(pi: ExtensionAPI) {
 			const known = Math.max(cursor, ...held.map((r) => Number(r.id)));
 			const fresh = readRows().filter((r) => Number(r.id) > known && PUSHED.has(r.action));
 			held.push(...fresh);
-			if (!error.startsWith("Outlook")) error = "";
+			error = "";
 		} catch (e) {
 			error = String(e instanceof Error ? e.message : e);
 		}
 		renderStatus();
 		flush();
-	}
-
-	/**
-	 * Inbox mail since the cursor, oldest first, into the ledger; the cursor follows each one recorded.
-	 * Never rejects: it runs from a timer, so every failure lands on the status row and in /inbox status.
-	 */
-	async function pollMail(): Promise<void> {
-		if (!lease || mailInFlight) return;
-		mailInFlight = true;
-		try {
-			// No rules.yaml, or no top-level `outlook:` in it, means mail is not watched: no Graph call.
-			const rules = path.join(DIR, "rules.yaml");
-			if (!fs.existsSync(rules) || !/^outlook:/m.test(fs.readFileSync(rules, "utf8"))) return;
-			const since = fs.readFileSync(MAIL_CURSOR, "utf8").trim();
-			const fresh = await mailSince((skip) => mailbox.list("inbox", { top: MAIL_PAGE, skip }), since, MAIL_PAGE);
-			for (const m of fresh) {
-				await inboxCli([
-					"add", "--source", "outlook", "--place", "Inbox", "--key", `outlook:${m.id}`,
-					"--subject", m.subject || "(no subject)", "--note", `${m.from?.name ?? m.from?.address ?? "?"}: ${m.preview.slice(0, 160)}`,
-					"--field", `from=${m.from?.address?.toLowerCase() ?? ""}`, "--field", `flagged=${m.flagged ? "yes" : "no"}`,
-				]);
-				fs.writeFileSync(MAIL_CURSOR, `${m.received}\n`);
-			}
-			if (error.startsWith("Outlook")) error = "";
-		} catch (e) {
-			error = `Outlook: ${e instanceof Error ? e.message : e}`;
-		} finally {
-			mailInFlight = false;
-			renderStatus();
-		}
 	}
 
 	/** Cards go in while the agent is idle; a busy agent gets them when its turn ends. */
@@ -273,7 +234,6 @@ export default function inbox(pi: ExtensionAPI) {
 				scan();
 				void agents?.poke();
 				void agents?.tick();
-				void pollMail();
 			}, BACKSTOP_MS);
 			timer.unref?.();
 			scan();
@@ -282,7 +242,6 @@ export default function inbox(pi: ExtensionAPI) {
 			stop();
 			throw e;
 		}
-		void pollMail();
 		startScheduler(c);
 		return `Inbox: new notify/do rows in ${LEDGER} are delivered to this session.`;
 	}

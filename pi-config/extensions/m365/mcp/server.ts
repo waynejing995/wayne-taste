@@ -1,12 +1,12 @@
 /**
- * m365 as an MCP server (stdio): the teams_* and outlook_* tools from the shared tool layer, plus the inbox ledger
- * tools. One implementation: omp registers the same tool objects (teams/index.ts, outlook/index.ts).
+ * m365 as an MCP server (stdio): the teams_* and outlook_* tools from the shared tool layer.
+ * One implementation: omp registers the same tool objects (teams/index.ts, outlook/index.ts).
  *
  *   bun mcp/server.ts
  *
  * The server always declares Claude Code's claude/channel. A client that can take pushes (it advertises claude/channel,
- * or it is Claude Code) gets the channel: the saved Teams watches resume, and teams_watch and inbox_watch push their
- * cards into the session. Any other client gets the tools, with teams_watch start and inbox_watch start refused.
+ * or it is Claude Code) gets the channel: the saved Teams watches resume, and teams_watch pushes its
+ * cards into the session. Any other client gets the tools, with teams_watch start refused.
  *
  * Sign-in is omp's: the server reads the MSAL token cache `/teams init` wrote and never prompts.
  */
@@ -26,8 +26,6 @@ import { setAgentHarness } from "../teams/card.ts";
 import { createTeams, type TeamsHost } from "../teams/core.ts";
 import { describeOwner } from "../teams/watch.ts";
 import { type Channel, CHANNEL_INSTRUCTIONS, type ChannelEvent, type Push, startChannel } from "./channel.ts";
-import { inboxTools } from "./inbox.ts";
-import { Type } from "typebox";
 
 const NAME = "m365";
 const VERSION = "1.0.0";
@@ -116,7 +114,6 @@ export function createServer(): Server {
 	};
 	const teams = createTeams(host);
 	createOutlook({ registerTool: host.registerTool });
-	tools.push(...inboxTools);
 
 	const noPush = () => `${server.getClientVersion()?.name ?? "this client"} cannot receive pushed events (it neither advertises claude/channel nor is Claude Code)`;
 	const text = (t: string): ToolResult => ({ content: [{ type: "text", text: t }], details: {} });
@@ -139,25 +136,6 @@ export function createServer(): Server {
 		const held = channel.held.map((h) => `- ${h.label}  id: ${h.chatId}\n  held by ${describeOwner(h.owner)}`).join("\n");
 		return { ...result, content: [...result.content, { type: "text", text: `Saved watches skipped by the last resume (another session holds them):\n${held}` }] };
 	};
-
-	tools.push({
-		name: "inbox_watch",
-		label: "Inbox Watch",
-		description:
-			"Push the user's inbox cards into this session, as omp's /inbox watch does: start takes the inbox lease when " +
-			"no other session holds it (otherwise it says who does, and takes nothing), stop releases it, status says " +
-			`who delivers the inbox. Start only when the user asks.${LIVE_ONLY}`,
-		parameters: Type.Object({ action: Type.Union([Type.Literal("start"), Type.Literal("stop"), Type.Literal("status")], { description: "What to do" }) }),
-		async execute(_id, params) {
-			const action = (params as { action: "start" | "stop" | "status" }).action;
-			if (action === "start") {
-				if (!channel) throw new Error(`inbox_watch start is refused: ${noPush()}.`);
-				return text(await channel.inbox.start());
-			}
-			if (action === "stop") return text(channel ? channel.inbox.stop() : "This session does not watch the inbox.");
-			return text(channel ? await channel.inbox.status() : `This session does not watch the inbox: ${noPush()}.`);
-		},
-	});
 
 	const server = new Server({ name: NAME, version: VERSION }, { capabilities: { tools: {}, experimental: { "claude/channel": {} } }, instructions: CHANNEL_INSTRUCTIONS });
 

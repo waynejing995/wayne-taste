@@ -13,8 +13,8 @@ import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const m365 = resolve(here, "..", "..");
-const repo = resolve(m365, "..", "..", "..");
+const pkg = resolve(here, "..", "..");
+const repo = resolve(pkg, "..", "..", "..");
 const TEMPLATE = join(repo, "_shared", "task-prompt.md");
 
 const dir = mkdtempSync(join(tmpdir(), "dispatch-test-"));
@@ -846,14 +846,14 @@ await checkAsync("a remote host is wrapped in ssh on every exec", async () => {
 const fixtureArgs = (mux) => ["--brief", FIXTURE_BRIEF, "--name", "smoke-" + mux, "--mux", mux, "--cwd", "/tmp/smoke-work", "--result", RESULT, "--row", "5", "--then", "smoke", "--dry-run"];
 for (const mux of ["tern", "hc", "tmux"]) {
 	check(`smoke: bin/dispatch --dry-run --mux ${mux} with the fixture brief exits 0`, () => {
-		const r = spawnSync(join(m365, "bin", "dispatch"), fixtureArgs(mux), { encoding: "utf8", env: { ...process.env, WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR } });
+		const r = spawnSync(join(pkg, "bin", "dispatch"), fixtureArgs(mux), { encoding: "utf8", env: { ...process.env, WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR } });
 		strictEqual(r.status, 0, r.stderr);
 		ok(r.stdout.includes("launch:"), r.stdout);
 	});
 }
 
 check("smoke: bin/dispatch with an invalid brief exits 1 with Error: on stderr", () => {
-	const r = spawnSync(join(m365, "bin", "dispatch"), ["--brief", BAD, "--name", "w-1", "--mux", "tern", "--cwd", "/tmp/x", "--result", RESULT, "--row", "5", "--then", "t", "--template", TEMPLATE, "--dry-run"], { encoding: "utf8", env: { ...process.env, WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR } });
+	const r = spawnSync(join(pkg, "bin", "dispatch"), ["--brief", BAD, "--name", "w-1", "--mux", "tern", "--cwd", "/tmp/x", "--result", RESULT, "--row", "5", "--then", "t", "--template", TEMPLATE, "--dry-run"], { encoding: "utf8", env: { ...process.env, WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR } });
 	strictEqual(r.status, 1);
 	ok(r.stderr.startsWith("Error:"), r.stderr);
 });

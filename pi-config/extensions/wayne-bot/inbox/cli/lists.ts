@@ -8,7 +8,7 @@
  */
 import * as fs from "node:fs";
 import YAML from "yaml";
-import { replaceBlock } from "../../core/rules-block.ts";
+import { replaceBlock } from "pi-ext-m365/rules-block";
 import { InboxError, inboxFile, readRulesFile } from "./ledger.ts";
 
 export type Item = Record<string, unknown>;

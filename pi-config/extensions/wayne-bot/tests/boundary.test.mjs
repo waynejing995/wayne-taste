@@ -1,0 +1,188 @@
+/**
+ * U19/U21/U22: Package boundary, exports surface, offline ledger verbs without m365 node_modules,
+ * bin/ parity, and differential CLI verbs.
+ */
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import YAML from "yaml";
+import { createJiti, PI } from "./host.mjs";
+
+const WAYNE_BOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const M365 = resolve(WAYNE_BOT, "..", "m365");
+
+let failed = 0;
+async function check(label, fn) {
+	try {
+		await fn();
+		console.log(`PASS ${label}`);
+	} catch (e) {
+		failed++;
+		console.error(`FAIL ${label}\n${e instanceof Error ? e.stack ?? e.message : e}`);
+	}
+}
+
+function walkCodeFiles(dir, out = []) {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		if (entry.name === "node_modules" || entry.name === ".git") continue;
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) walkCodeFiles(full, out);
+		else if (/\.(ts|mts|js|mjs|sh|json)$/.test(entry.name) || (!entry.name.includes(".") && lstatSync(full).mode & 0o111)) out.push(full);
+	}
+	return out;
+}
+
+const ALLOWED_M365_EXPORTS = new Set([
+	"pi-ext-m365/lease",
+	"pi-ext-m365/small-model",
+	"pi-ext-m365/rules-block",
+	"pi-ext-m365/teams-digest",
+	"pi-ext-m365/board",
+]);
+
+await check("U21: wayne-bot has zero relative imports into ../m365 and only declared pi-ext-m365/* subpaths", () => {
+	const files = walkCodeFiles(WAYNE_BOT).filter((f) => !f.endsWith("package-lock.json") && !f.endsWith("package.json"));
+	for (const f of files) {
+		const text = readFileSync(f, "utf8");
+		const relMatches = text.match(/(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"][^'"]*\.\.\/m365[^'"]*['"]/g);
+		strictEqual(relMatches, null, `${f} has relative m365 import: ${relMatches}`);
+		for (const m of text.matchAll(/(?:from\s+|import\s*\(\s*)['"](pi-ext-m365[^'"]*)['"]/g)) {
+			ok(ALLOWED_M365_EXPORTS.has(m[1]), `${f} imports undeclared specifier ${m[1]}`);
+		}
+	}
+});
+
+await check("U21: m365 code has zero wayne-bot references", () => {
+	const files = walkCodeFiles(M365).filter((f) => !f.endsWith("package-lock.json"));
+	for (const f of files) {
+		const text = readFileSync(f, "utf8");
+		strictEqual(text.includes("wayne-bot"), false, `${f} references wayne-bot`);
+	}
+});
+
+await check("U21: m365 package.json exports matches the six-entry map and digest-surface exports exact symbols", async () => {
+	const pkg = JSON.parse(readFileSync(join(M365, "package.json"), "utf8"));
+	deepStrictEqual(pkg.exports, {
+		".": "./index.ts",
+		"./lease": "./teams/watch.ts",
+		"./small-model": "./core/small-model.ts",
+		"./rules-block": "./core/rules-block.ts",
+		"./teams-digest": "./teams/digest-surface.ts",
+		"./board": "./teams/board.ts",
+	});
+	await import("../bin/strip-types.mjs");
+	const surface = await import("pi-ext-m365/teams-digest");
+	deepStrictEqual(
+		Object.keys(surface).sort(),
+		[
+			"agentFooterText",
+			"buildCard",
+			"compareIds",
+			"createTeams",
+			"cursorKey",
+			"cursorPath",
+			"escapeHtml",
+			"isAgentSend",
+			"loadCursor",
+			"setAgentHarness",
+			"updateCursor",
+		],
+	);
+	const jiti = createJiti(import.meta.url, {
+		alias: {
+			"@earendil-works/pi-coding-agent": `${PI}/dist/index.js`,
+			"@earendil-works/pi-ai": `${PI}/node_modules/@earendil-works/pi-ai/dist/compat.js`,
+			typebox: `${PI}/node_modules/typebox/build/index.mjs`,
+		},
+		interopDefault: true,
+	});
+	const smallModel = await jiti.import("pi-ext-m365/small-model");
+	strictEqual(typeof smallModel.askSmall, "function");
+	ok(readFileSync(join(WAYNE_BOT, "inbox", "schedule.ts"), "utf8").includes('from "pi-ext-m365/small-model"'));
+});
+
+await check("U22: ledger verbs succeed without m365/node_modules, while agent probe and board list fail naming missing dep", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-u22-"));
+	try {
+		const m365Copy = join(tmp, "m365");
+		const wbCopy = join(tmp, "wayne-bot");
+		const inboxDir = join(tmp, "inbox");
+		mkdirSync(m365Copy, { recursive: true });
+		mkdirSync(wbCopy, { recursive: true });
+		mkdirSync(inboxDir, { recursive: true });
+		cpSync(M365, m365Copy, { recursive: true, filter: (src) => !src.endsWith("/node_modules") && !src.includes("/node_modules/") });
+		cpSync(WAYNE_BOT, wbCopy, { recursive: true, filter: (src) => !src.endsWith("/node_modules") && !src.includes("/node_modules/") });
+		const wbNm = join(wbCopy, "node_modules");
+		mkdirSync(wbNm, { recursive: true });
+		for (const entry of readdirSync(join(WAYNE_BOT, "node_modules"))) {
+			if (entry === "pi-ext-m365") continue;
+			symlinkSync(join(WAYNE_BOT, "node_modules", entry), join(wbNm, entry));
+		}
+		symlinkSync(m365Copy, join(wbNm, "pi-ext-m365"));
+		writeFileSync(join(inboxDir, "rules.yaml"), "test:\n  p:\n    - action: notify\n      tag: test\nschedule: []\n");
+
+		const env = { ...process.env, WAYNE_INBOX_DIR: inboxDir, HOME: tmp };
+		const bin = join(wbCopy, "bin", "inbox");
+
+		const add = spawnSync(bin, ["add", "--source", "test", "--place", "p", "--key", "k1", "--subject", "Offline ledger", "--note", "ok"], { encoding: "utf8", env });
+		strictEqual(add.status, 0, add.stderr);
+
+		const ls = spawnSync(bin, ["ls"], { encoding: "utf8", env });
+		strictEqual(ls.status, 0, ls.stderr);
+		ok(ls.stdout.includes("Offline ledger"), ls.stdout);
+
+		const id = ls.stdout.split("\n")[1].split("\t")[0];
+		const done = spawnSync(bin, ["done", id, "--note", "closed"], { encoding: "utf8", env });
+		strictEqual(done.status, 0, done.stderr);
+
+		const probe = spawnSync(bin, ["agent", "probe"], { encoding: "utf8", env });
+		strictEqual(probe.status !== 0, true, "agent probe must fail without m365 node_modules");
+		ok(/ERR_MODULE_NOT_FOUND|Cannot find package/.test(probe.stderr), probe.stderr);
+
+		const board = spawnSync(bin, ["board", "list"], { encoding: "utf8", env });
+		strictEqual(board.status !== 0, true, "board list must fail without m365 node_modules");
+		ok(/ERR_MODULE_NOT_FOUND|Cannot find package/.test(board.stderr), board.stderr);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("U19: bin/ files parity, m365/bin absent, template github-prs runs watch-prs.sh, and CLI verbs match", () => {
+	strictEqual(existsSync(join(M365, "bin")), false, "m365/bin must not exist");
+	for (const f of ["inbox", "dispatch", "strip-types.mjs", "watch-prs.sh", "auto-review.sh", "pr-ready.sh"]) {
+		ok(existsSync(join(WAYNE_BOT, "bin", f)), `missing wayne-bot/bin/${f}`);
+	}
+	const tpl = YAML.parse(readFileSync(join(WAYNE_BOT, "inbox", "templates", "rules.yaml"), "utf8"), { version: "1.1" });
+	const gh = tpl.schedule.find((j) => j.name === "github-prs");
+	deepStrictEqual(gh.action, { kind: "shell", argv: ["watch-prs.sh"] });
+
+	const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-u19-"));
+	try {
+		const env = { ...process.env, WAYNE_INBOX_DIR: tmp, HOME: tmp };
+		const bin = join(WAYNE_BOT, "bin", "inbox");
+		writeFileSync(join(tmp, "rules.yaml"), "test:\n  p:\n    - action: notify\n      tag: test\nschedule: []\n");
+		const add = spawnSync(bin, ["add", "--source", "test", "--place", "p", "--key", "u19", "--subject", "Subj", "--note", "Note"], { encoding: "utf8", env });
+		strictEqual(add.status, 0, add.stderr);
+		const ls = spawnSync(bin, ["ls"], { encoding: "utf8", env });
+		strictEqual(ls.status, 0, ls.stderr);
+		ok(ls.stdout.includes("Subj"), ls.stdout);
+		const done = spawnSync(bin, ["done", "1", "--note", "ok"], { encoding: "utf8", env });
+		strictEqual(done.status, 0, done.stderr);
+		const sadd = spawnSync(bin, ["schedule", "add", "s1", "--every", "1", "--kind", "shell", "--action", '["true"]'], { encoding: "utf8", env });
+		strictEqual(sadd.status, 0, sadd.stderr);
+		const sls = spawnSync(bin, ["schedule", "ls"], { encoding: "utf8", env });
+		strictEqual(sls.status, 0, sls.stderr);
+		ok(sls.stdout.includes("s1"), sls.stdout);
+		const srun = spawnSync(bin, ["schedule", "run", "--job", "s1"], { encoding: "utf8", env });
+		strictEqual(srun.status, 0, srun.stderr);
+		ok(srun.stdout.startsWith("ok s1 "), srun.stdout);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+console.log(failed === 0 ? "\nall green" : `\n${failed} check(s) failed`);
+process.exit(failed === 0 ? 0 : 1);

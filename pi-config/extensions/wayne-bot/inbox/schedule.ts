@@ -7,9 +7,8 @@
  * `inbox schedule run --due` races the session.
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { askSmall } from "../core/small-model.ts";
+import { askSmall } from "pi-ext-m365/small-model";
 import { setStatusPart } from "../core/status-row.ts";
-import { readTeams, teamsReader } from "../teams/core.ts";
 import { readJobs, runDue, widgetLines, type Verdict } from "./cli/jobs.ts";
 
 const OUTPUT_CAP = 4000;
@@ -38,17 +37,9 @@ export async function judgeOutput(ctx: ExtensionContext, prompt: string, output:
 	return { verdict, summary: rest.join(" ").trim() };
 }
 
-/** `teams_read` through the Teams half of this package; any other tool name never reaches here (cli/jobs.ts). */
-async function callTool(name: string, args: Record<string, unknown>): Promise<string> {
-	if (name !== "teams_read") throw new Error(`${name} is not a tool this package runs`);
-	const read = teamsReader();
-	if (!read) throw new Error("teams_read is not available: the Teams extension has not started");
-	return readTeams(args as Parameters<typeof readTeams>[0], read);
-}
-
-/** Run every due job with the session's tool and judge. One line per job. */
+/** Run every due job with the session's judge. One line per job. */
 export function runSessionJobs(ctx: ExtensionContext): Promise<string[]> {
-	return runDue({ session: true, tool: callTool, judge: (prompt, output) => judgeOutput(ctx, prompt, output) });
+	return runDue({ session: true, judge: (prompt, output) => judgeOutput(ctx, prompt, output) });
 }
 
 /** One line per job on the shared `comms` status row: name, next fire, last result. */

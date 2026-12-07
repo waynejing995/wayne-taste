@@ -1,0 +1,38 @@
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+
+export const groups = [
+	{ label: "inbox card", script: join(root, "inbox", "tests", "card.test.mjs"), local: false },
+	{ label: "inbox agents", script: join(root, "inbox", "tests", "agents.test.mjs"), local: false },
+	{ label: "inbox schedule", script: join(root, "inbox", "tests", "schedule.test.mjs"), local: false },
+	{ label: "inbox probe", script: join(root, "inbox", "tests", "probe.test.mjs"), local: false },
+	{ label: "inbox probe channel", script: join(root, "inbox", "tests", "probe-channel.test.mjs"), local: false },
+	{ label: "inbox auto-review", script: join(root, "inbox", "tests", "auto-review.test.mjs"), local: false },
+	{ label: "pr ready", script: join(root, "tests", "pr-ready.test.mjs"), local: false },
+	{ label: "inbox jobs", script: join(root, "inbox", "tests", "jobs.test.mjs"), local: false },
+	{ label: "inbox thens", script: join(root, "inbox", "tests", "thens.test.mjs"), local: false },
+	{ label: "inbox verdict", script: join(root, "inbox", "tests", "verdict.test.mjs"), local: false },
+	{ label: "inbox facts", script: join(root, "inbox", "tests", "facts.test.mjs"), local: false },
+	{ label: "inbox dispatch", script: join(root, "inbox", "tests", "dispatch.test.mjs"), local: false },
+	{ label: "inbox dispatch prompt", script: join(root, "inbox", "tests", "dispatch-prompt.test.mjs"), local: false },
+	{ label: "inbox rules migrate", script: join(root, "inbox", "tests", "migrate.test.mjs"), local: false },
+	{ label: "inbox tools", script: join(root, "inbox", "tests", "tools.test.mjs"), local: false },
+	{ label: "inbox ledger log", script: join(root, "inbox", "tests", "ledger-log.test.mjs"), local: false },
+	{ label: "rules block cli", script: join(root, "tests", "rules-block-cli.test.mjs"), local: false },
+	{ label: "board cli", script: join(root, "tests", "board-cli.test.ts"), runtime: "bun", args: ["test", join(root, "tests", "board-cli.test.ts")], cwd: root, local: false },
+	{ label: "mcp server", script: join(root, "mcp", "tests", "server.test.mjs"), local: false, runtime: "bun", isolated: true },
+	{ label: "teams core send", script: join(root, "inbox", "tests", "teams-send.test.mjs"), local: false, runtime: "bun", isolated: true },
+	{ label: "e2e digest syntax", script: join(root, "tests", "e2e", "digest.mjs"), args: ["--check", join(root, "tests", "e2e", "digest.mjs")], local: false },
+	{ label: "boundary", script: join(root, "tests", "boundary.test.mjs"), local: false },
+];
+
+export function runGroup({ script, isolated, runtime = process.versions.bun ? "node" : process.execPath, args, cwd }) {
+	const argv = args ?? [script];
+	const [cmd, cmdArgs] = isolated ? ["unshare", ["-rn", runtime, ...argv]] : [runtime, argv];
+	const r = spawnSync(cmd, cmdArgs, { encoding: "utf8", cwd: cwd ?? dirname(dirname(script)), env: process.env });
+	if (r.error) throw r.error;
+	return r;
+}
