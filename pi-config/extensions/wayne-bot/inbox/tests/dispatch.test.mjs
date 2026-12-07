@@ -24,6 +24,8 @@ mkdirSync(process.env.WAYNE_INBOX_DIR, { recursive: true });
 const { dispatch, launchPlan, parsePane, remote, shq, templateRules, validateBrief, UI_REPORT, UI_SCREENSHOT, RETRO, MAX_BYTES } = await import("../cli/dispatch.ts");
 const { inbox } = await import("../cli/main.ts");
 const { InboxError } = await import("../cli/ledger.ts");
+const { openStore } = await import("../cli/store.ts");
+const store = openStore(process.env.WAYNE_INBOX_DIR);
 
 let failed = 0;
 function check(label, fn) {
@@ -441,7 +443,7 @@ await checkAsync("default deps: a non-dry-run staging and launch run the real ex
 	writeFileSync(brief, VALID);
 	let err;
 	try {
-		await dispatch({ brief, name: "live-1", mux: "tern", cwd: join(LIVE, "work"), result: RESULT, row: "5", then: "reply", template: TEMPLATE, startupTimeout: 1 });
+		await dispatch(store, { brief, name: "live-1", mux: "tern", cwd: join(LIVE, "work"), result: RESULT, row: "5", then: "reply", template: TEMPLATE, startupTimeout: 1 });
 	} catch (e) {
 		err = e;
 	} finally {
@@ -473,7 +475,7 @@ await checkAsync("tmux live path: startup polls agent_pid 0 then >0, sleeps once
 		probe: async () => probes.shift(),
 		sleepMs: sleeps,
 	});
-	const out = await dispatch({ ...baseOpts, mux: "tmux", startupTimeout: 60 }, deps);
+	const out = await dispatch(store, { ...baseOpts, mux: "tmux", startupTimeout: 60 }, deps);
 	deepStrictEqual(sleeps, [5000]);
 	strictEqual(deps.calls.register.length, 1);
 	strictEqual(deps.calls.register[0].pane, "%12");
@@ -509,20 +511,20 @@ await checkAsync("tern window registers the live pane before moving it and killi
 	});
 	const register = deps.register;
 	deps.register = async (entry) => { events.push("register"); return register(entry); };
-	await dispatch({ ...baseOpts, window: "k" }, deps);
+	await dispatch(store, { ...baseOpts, window: "k" }, deps);
 	deepStrictEqual(events.slice(-4), ["up", "register", ["tern", "move", "7", "window", "k", "--json"], ["tern", "kill", "session", "w-1"]]);
 	strictEqual(deps.calls.register[0].pane, "7");
 });
 
 await checkAsync("window refuses non-tern mux and dry-run prints commands without exec", async () => {
 	const deps = fakeDeps();
-	const err = await dispatch({ ...baseOpts, mux: "tmux", window: "k" }, deps).then(() => null, (e) => e);
+	const err = await dispatch(store, { ...baseOpts, mux: "tmux", window: "k" }, deps).then(() => null, (e) => e);
 	ok(err instanceof InboxError && err.message.includes("--window") && err.message.includes("tern"), err?.message);
 	const out = await inbox(["dispatch", "--brief", BRIEF, "--name", "w-1", "--mux", "tern", "--cwd", baseOpts.cwd, "--result", RESULT, "--row", "5", "--then", "reply", "--window", "k", "--dry-run"]);
 	ok(out.includes("'tern' 'move' '<pane>' 'window' 'k' '--json'"), out);
 	ok(out.includes("'tern' 'kill' 'session' 'w-1'"), out);
 	ok(out.indexOf("register:") < out.indexOf("window:"), out);
-	await dispatch({ ...baseOpts, window: "k", dryRun: true }, deps);
+	await dispatch(store, { ...baseOpts, window: "k", dryRun: true }, deps);
 	strictEqual(deps.calls.exec.length, 0);
 });
 
@@ -531,7 +533,7 @@ await checkAsync("remote window commands use ssh, and move or kill failures give
 		exec: async (argv) => argv.at(-1).includes("'tern' 'new'") ? '{"block":8}' : "",
 		probe: async () => ({ agent_pid: 42, alive: true }),
 	});
-	await dispatch({ ...baseOpts, host: "example-host", window: "k" }, remote);
+	await dispatch(store, { ...baseOpts, host: "example-host", window: "k" }, remote);
 	deepStrictEqual(remote.calls.exec.slice(-2).map((argv) => argv.at(-1)), [
 		"export PATH=$HOME/.local/bin:$HOME/.bun/bin:$PATH; 'tern' 'move' '8' 'window' 'k' '--json'",
 		"export PATH=$HOME/.local/bin:$HOME/.bun/bin:$PATH; 'tern' 'kill' 'session' 'w-1'",
@@ -546,7 +548,7 @@ await checkAsync("remote window commands use ssh, and move or kill failures give
 			},
 			probe: async () => ({ agent_pid: 42, alive: true }),
 		});
-		const err = await dispatch({ ...baseOpts, host: "example-host", window: "k" }, deps).then(() => null, (e) => e);
+		const err = await dispatch(store, { ...baseOpts, host: "example-host", window: "k" }, deps).then(() => null, (e) => e);
 		ok(err instanceof InboxError && err.message.includes(`${failing} failed`) && err.message.includes("pane 8"), err?.message);
 		ok(err.message.includes("registered as w-1 on pane 8") && err.message.includes("run by hand:"), err.message);
 		ok(err.message.includes("'tern'"), err.message);
@@ -570,7 +572,7 @@ await checkAsync("row auto creates a live dispatch row and registers its id", as
 		},
 		probe: async () => ({ agent_pid: 42, alive: true }),
 	});
-	const out = await dispatch({ ...baseOpts, row: "auto" }, deps);
+	const out = await dispatch(store, { ...baseOpts, row: "auto" }, deps);
 	const { readTsv } = await import("../cli/ledger.ts");
 	const created = readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).find((r) => r.id === deps.calls.register[0].row);
 	ok(created, "registered row missing");
@@ -582,7 +584,7 @@ await checkAsync("row auto creates a live dispatch row and registers its id", as
 	strictEqual(created.note, BRIEF);
 	ok(created.key.startsWith("dispatch:w-1:"), created.key);
 	ok(out.includes(`row ${created.id}`), out);
-	await dispatch({ ...baseOpts, row: "auto", goal: "Another goal" }, deps);
+	await dispatch(store, { ...baseOpts, row: "auto", goal: "Another goal" }, deps);
 	ok(deps.calls.register[0].row !== deps.calls.register[1].row, "dispatch reused a row");
 	strictEqual(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).find((r) => r.id === deps.calls.register[1].row).subject, "Another goal");
 });
@@ -591,7 +593,7 @@ await checkAsync("row auto dry-run creates nothing and prints its intention", as
 	const ledger = join(process.env.WAYNE_INBOX_DIR, "ledger.tsv");
 	const before = readFileSync(ledger, "utf8");
 	const deps = fakeDeps();
-	const out = await dispatch({ ...baseOpts, row: "auto", dryRun: true }, deps);
+	const out = await dispatch(store, { ...baseOpts, row: "auto", dryRun: true }, deps);
 	ok(out.includes("would create row:"), out);
 	strictEqual(readFileSync(ledger, "utf8"), before);
 	strictEqual(deps.calls.exec.length, 0);
@@ -599,17 +601,17 @@ await checkAsync("row auto dry-run creates nothing and prints its intention", as
 });
 await checkAsync("row auto does not create a row for an already-watched name", async () => {
 	const { writeList, AGENT_LIST } = await import("../cli/lists.ts");
-	writeList(AGENT_LIST, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
+	writeList(store, AGENT_LIST, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
 	const ledger = join(process.env.WAYNE_INBOX_DIR, "ledger.tsv");
 	const before = readFileSync(ledger, "utf8");
 	try {
 		const deps = fakeDeps();
-		const err = await dispatch({ ...baseOpts, row: "auto" }, deps).then(() => null, (e) => e);
+		const err = await dispatch(store, { ...baseOpts, row: "auto" }, deps).then(() => null, (e) => e);
 		ok(err instanceof InboxError && err.message.includes("already watched"), err?.message);
 		strictEqual(readFileSync(ledger, "utf8"), before);
 		strictEqual(deps.calls.exec.length, 0);
 	} finally {
-		writeList(AGENT_LIST, []);
+		writeList(store, AGENT_LIST, []);
 	}
 });
 
@@ -618,7 +620,7 @@ await checkAsync("row auto includes the created id in manual registration after 
 		exec: async (argv) => argv.includes("new") ? '{"block":9}' : "",
 		probe: async () => ({ agent_pid: 0, alive: true }),
 	});
-	const err = await dispatch({ ...baseOpts, row: "auto" }, deps).then(() => null, (e) => e);
+	const err = await dispatch(store, { ...baseOpts, row: "auto" }, deps).then(() => null, (e) => e);
 	const { readTsv } = await import("../cli/ledger.ts");
 	const created = readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).at(-1);
 	ok(err instanceof InboxError && err.message.includes(`--row ${created.id}`), err?.message);
@@ -627,7 +629,7 @@ await checkAsync("row auto includes the created id in manual registration after 
 
 await checkAsync("preflight refuses a row that is not live, before any exec", async () => {
 	const deps = fakeDeps();
-	await dispatch({ ...baseOpts, row: "6" }, deps).then(
+	await dispatch(store, { ...baseOpts, row: "6" }, deps).then(
 		() => {
 			throw new Error("no refusal");
 		},
@@ -639,16 +641,16 @@ await checkAsync("preflight refuses a row that is not live, before any exec", as
 await checkAsync("preflight refuses a watched name, before any exec", async () => {
 	const { writeList } = await import("../cli/lists.ts");
 	const { AGENT_LIST } = await import("../cli/lists.ts");
-	writeList(AGENT_LIST, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
+	writeList(store, AGENT_LIST, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
 	const deps = fakeDeps();
-	await dispatch(baseOpts, deps).then(
+	await dispatch(store, baseOpts, deps).then(
 		() => {
 			throw new Error("no refusal");
 		},
 		(e) => ok(e.message.includes("already watched"), e.message),
 	);
 	strictEqual(deps.calls.exec.length, 0);
-	writeList(AGENT_LIST, []);
+	writeList(store, AGENT_LIST, []);
 });
 
 await checkAsync("tern live path: startup polls agent_pid 0 then >0, then registers with the retro round armed", async () => {
@@ -659,7 +661,7 @@ await checkAsync("tern live path: startup polls agent_pid 0 then >0, then regist
 		probe: async () => probes.shift(),
 		sleepMs: sleeps,
 	});
-	const out = await dispatch({ ...baseOpts, startupTimeout: 60 }, deps);
+	const out = await dispatch(store, { ...baseOpts, startupTimeout: 60 }, deps);
 	strictEqual(sleeps.length, 1);
 	strictEqual(sleeps[0], 5000);
 	strictEqual(deps.calls.register.length, 1);
@@ -677,7 +679,7 @@ await checkAsync("tern stages the brief in the same shell command that checks cw
 		exec: async (argv) => (argv.includes("new") ? '{"block":1}' : ""),
 		probe: async () => ({ agent_pid: 9, alive: true }),
 	});
-	await dispatch(baseOpts, deps);
+	await dispatch(store, baseOpts, deps);
 	const stage = deps.calls.exec[0];
 	strictEqual(stage[0], "bash");
 	ok(stage[2].includes(`test -d ${shq(join(dir, "work"))}`) && stage[2].includes(`mkdir -p ${shq(dirname(RESULT))}`), stage[2]);
@@ -696,7 +698,7 @@ await checkAsync("hc live path: startup needs hc get state live and a non-shell 
 			return "";
 		},
 	});
-	await dispatch({ ...baseOpts, mux: "hc", startupTimeout: 60 }, deps);
+	await dispatch(store, { ...baseOpts, mux: "hc", startupTimeout: 60 }, deps);
 	strictEqual(deps.calls.register[0].pane, "t7");
 });
 
@@ -708,7 +710,7 @@ await checkAsync("herdr live path: splits, runs in the new pane id, and waits fo
 		},
 		probe: async () => ({ alive: true, agent_pid: 0 }),
 	});
-	await dispatch({ ...baseOpts, mux: "herdr" }, deps);
+	await dispatch(store, { ...baseOpts, mux: "herdr" }, deps);
 	const runCall = deps.calls.exec.find((a) => a.includes("run"));
 	ok(runCall.includes("w1-4"), runCall.join(" "));
 	strictEqual(deps.calls.register[0].pane, "w1-4");
@@ -719,7 +721,7 @@ await checkAsync("startup timeout raises with the pane, the kill command and the
 		exec: async (argv) => (argv.includes("new") ? '{"block":9}' : ""),
 		probe: async () => ({ agent_pid: 0, alive: true }),
 	});
-	const err = await dispatch({ ...baseOpts, startupTimeout: 12 }, deps).then(
+	const err = await dispatch(store, { ...baseOpts, startupTimeout: 12 }, deps).then(
 		() => null,
 		(e) => e,
 	);
@@ -742,7 +744,7 @@ await checkAsync("herdr live success: split and pane run succeed, the probe repo
 		},
 		probe: async () => ({ alive: true, agent_pid: 0 }),
 	});
-	const out = await dispatch({ ...baseOpts, mux: "herdr" }, deps);
+	const out = await dispatch(store, { ...baseOpts, mux: "herdr" }, deps);
 	strictEqual(runs.length, 1);
 	strictEqual(runs[0][3], "w1-8");
 	strictEqual(deps.calls.register.length, 1);
@@ -758,7 +760,7 @@ await checkAsync("a probe that throws on every poll: the timeout error carries i
 			throw new InboxError("ssh: connect to host example-host timed out");
 		},
 	});
-	const err = await dispatch({ ...baseOpts, startupTimeout: 12 }, deps).then(
+	const err = await dispatch(store, { ...baseOpts, startupTimeout: 12 }, deps).then(
 		() => null,
 		(e) => e,
 	);
@@ -778,7 +780,7 @@ await checkAsync("startup-timeout recovery prints the mux's own kill command: tm
 			exec: async (argv) => (c.launch(argv) ? c.reply : ""),
 			probe: async () => ({ agent_pid: 0, alive: true }),
 		});
-		const err = await dispatch({ ...baseOpts, mux: c.mux, host: c.host, startupTimeout: 12 }, deps).then(
+		const err = await dispatch(store, { ...baseOpts, mux: c.mux, host: c.host, startupTimeout: 12 }, deps).then(
 			() => null,
 			(e) => e,
 		);
@@ -795,7 +797,7 @@ await checkAsync("a failed register after the agent is up names the pane and pri
 	deps.register = async () => {
 		throw new InboxError("no tern pane 3");
 	};
-	const err = await dispatch(baseOpts, deps).then(
+	const err = await dispatch(store, baseOpts, deps).then(
 		() => null,
 		(e) => e,
 	);
@@ -812,7 +814,7 @@ await checkAsync("a herdr second-step failure after the split names the pane and
 			return "";
 		},
 	});
-	const err = await dispatch({ ...baseOpts, mux: "herdr" }, deps).then(
+	const err = await dispatch(store, { ...baseOpts, mux: "herdr" }, deps).then(
 		() => null,
 		(e) => e,
 	);
@@ -824,7 +826,7 @@ await checkAsync("a herdr second-step failure after the split names the pane and
 
 await checkAsync("a launch that prints no pane id names the session to find and kill; nothing registered", async () => {
 	const deps = fakeDeps({ exec: async (argv) => (argv.includes("new") ? "not json" : "") });
-	const err = await dispatch(baseOpts, deps).then(
+	const err = await dispatch(store, baseOpts, deps).then(
 		() => null,
 		(e) => e,
 	);
@@ -837,7 +839,7 @@ await checkAsync("a remote host is wrapped in ssh on every exec", async () => {
 		exec: async (argv) => (argv[0] === "ssh" && argv.at(-1).includes("'tern' 'new'") ? '{"block":1}' : ""),
 		probe: async () => ({ agent_pid: 1, alive: true }),
 	});
-	await dispatch({ ...baseOpts, host: "example-host" }, deps);
+	await dispatch(store, { ...baseOpts, host: "example-host" }, deps);
 	for (const a of deps.calls.exec) strictEqual(a[0], "ssh");
 	strictEqual(deps.calls.register[0].host, "example-host");
 });

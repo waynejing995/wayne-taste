@@ -12,6 +12,9 @@ const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-mcp-test-"));
 process.env.WAYNE_INBOX_DIR = join(tmp, "inbox");
 process.env.XDG_CACHE_HOME = join(tmp, "cache");
 process.env.HOME = tmp;
+process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
+mkdirSync(join(process.env.WAYNE_BOTS_DIR, "wayne"), { recursive: true });
+writeFileSync(join(process.env.WAYNE_BOTS_DIR, "wayne", "bot.yaml"), `id: 00000000-0000-4000-8000-000000000001\nname: "Wayne"\ninbox: ${JSON.stringify(process.env.WAYNE_INBOX_DIR)}\nenabled: true\n`);
 globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
 };
@@ -22,7 +25,10 @@ const { createServer } = await import("../server.ts");
 const { factArgv } = await import("../inbox.ts");
 const { startInboxChannel } = await import("../channel.ts");
 const { claim, listOwners } = await import("pi-ext-m365/lease");
-const { LEASE_ID, LAUNCHER, readCursor, writeCursor } = await import("../../inbox/delivery.ts");
+const { LAUNCHER, readCursor, writeCursor } = await import("../../inbox/delivery.ts");
+const { openStore } = await import("../../inbox/cli/store.ts");
+const store = openStore(process.env.WAYNE_INBOX_DIR);
+const LEASE_ID = `wayne-inbox:${store.dir}`;
 
 let failed = 0;
 const check = (label, fn) => {
@@ -158,7 +164,7 @@ writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "schedule: []\n")
 }
 
 {
-	const before = readCursor();
+	const before = readCursor(store);
 	const cards = [];
 	let fail = true;
 	const push = async (event) => {
@@ -170,11 +176,11 @@ writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "schedule: []\n")
 		cards.push(event.content);
 	};
 	ask("Lost?", "t3");
-	const channel = startInboxChannel(push);
+	const channel = startInboxChannel(push, store);
 	await channel.inbox.start();
 	await until(() => !fail);
 	await sleep(200);
-	check("a push that rejects leaves the cursor unchanged", () => deepStrictEqual(readCursor(), before));
+	check("a push that rejects leaves the cursor unchanged", () => deepStrictEqual(readCursor(store), before));
 	ask("And this?", "t4");
 	await until(() => cards.length > 0);
 	check("the next scan delivers the rows again", () => deepStrictEqual([/Lost\?/.test(cards[0] ?? ""), /And this\?/.test(cards[0] ?? "")], [true, true]));
@@ -190,18 +196,18 @@ writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "schedule: []\n")
 		if (event.kind !== "inbox") return;
 		pending = true;
 		await sent;
-	});
+	}, store);
 	await channel.inbox.start();
 	await until(() => pending);
 	channel.stop();
-	const successor = (readCursor() ?? 0) + 100;
-	writeCursor(successor);
+	const successor = (readCursor(store) ?? 0) + 100;
+	writeCursor(store, successor);
 	deliver();
 	await sleep(300);
-	check("a push that completes after stop does not move the successor's cursor", () => deepStrictEqual([pending, readCursor()], [true, successor]));
+	check("a push that completes after stop does not move the successor's cursor", () => deepStrictEqual([pending, readCursor(store)], [true, successor]));
 
 	const late = [];
-	const early = startInboxChannel(async (event) => void late.push(event.kind));
+	const early = startInboxChannel(async (event) => void late.push(event.kind), store);
 	const starting = early.inbox.start().catch((e) => e.message);
 	early.stop();
 	const outcome = await starting;

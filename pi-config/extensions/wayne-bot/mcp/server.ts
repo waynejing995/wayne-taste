@@ -8,9 +8,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { defaultBotSlug, findBot } from "../bots/registry.ts";
 import type { ToolContent, ToolContext, ToolDef, ToolResult } from "../core/tool.ts";
+import { openStore, type InboxStore } from "../inbox/cli/store.ts";
 import { CHANNEL_INSTRUCTIONS, type ChannelEvent, type InboxChannel, type Push, startInboxChannel } from "./channel.ts";
-import { inboxTools } from "./inbox.ts";
+import { makeInboxTools } from "./inbox.ts";
 
 const NAME = "wayne-bot";
 const VERSION = "1.0.0";
@@ -32,8 +34,8 @@ function mcpContent(content: ToolContent[]): { type: "text"; text: string }[] {
 	return content.flatMap((part) => (part.type === "text" ? [{ type: "text" as const, text: part.text }] : []));
 }
 
-export function createServer(): Server {
-	const tools: ToolDef[] = [...inboxTools];
+export function createServer(store: InboxStore = openStore(findBot(defaultBotSlug()).inbox)): Server {
+	const tools: ToolDef[] = [...makeInboxTools(() => undefined)];
 	let channel: InboxChannel | undefined;
 
 	const noPush = () => `${server.getClientVersion()?.name ?? "this client"} cannot receive pushed events (it neither advertises claude/channel nor is Claude Code)`;
@@ -91,7 +93,7 @@ export function createServer(): Server {
 		}
 		const pushEvent: Push = (event: ChannelEvent) =>
 			server.notification({ method: "notifications/claude/channel", params: { content: event.content, meta: { kind: event.kind, ...event.meta } } });
-		const started = startInboxChannel(pushEvent);
+		const started = startInboxChannel(pushEvent, store);
 		channel = started;
 		server.onclose = () => started.stop();
 	};

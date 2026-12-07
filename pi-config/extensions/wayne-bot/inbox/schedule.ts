@@ -10,6 +10,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { askSmall } from "pi-ext-m365/small-model";
 import { setStatusPart } from "../core/status-row.ts";
 import { readJobs, runDue, widgetLines, type Verdict } from "./cli/jobs.ts";
+import type { InboxStore } from "./cli/store.ts";
 
 const OUTPUT_CAP = 4000;
 
@@ -38,13 +39,13 @@ export async function judgeOutput(ctx: ExtensionContext, prompt: string, output:
 }
 
 /** Run every due job with the session's judge. One line per job. */
-export function runSessionJobs(ctx: ExtensionContext): Promise<string[]> {
-	return runDue({ session: true, judge: (prompt, output) => judgeOutput(ctx, prompt, output) });
+export function runSessionJobs(store: InboxStore, ctx: ExtensionContext): Promise<string[]> {
+	return runDue(store, { session: true, judge: (prompt, output) => judgeOutput(ctx, prompt, output) });
 }
 
 /** One line per job on the shared `comms` status row: name, next fire, last result. */
-export function renderSchedule(ui: ExtensionContext["ui"] | undefined): void {
+export function renderSchedule(store: InboxStore, ui: ExtensionContext["ui"] | undefined): void {
 	if (!ui) return;
-	const lines = widgetLines(readJobs().filter((j) => j.enabled !== false));
+	const lines = widgetLines(store, readJobs(store).filter((j) => j.enabled !== false));
 	setStatusPart(ui, "sched", lines.length ? ui.theme.fg("dim", `sched ${lines.join(" · ")}`) : undefined);
 }

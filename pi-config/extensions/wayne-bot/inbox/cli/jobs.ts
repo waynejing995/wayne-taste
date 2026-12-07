@@ -14,8 +14,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
-import { InboxError, inboxDir, inboxFile, recordDirect, stamp, withRulesLock } from "./ledger.ts";
+import { InboxError, recordDirect, stamp, withRulesLock } from "./ledger.ts";
 import { readList, SCHEDULE_LIST, writeList } from "./lists.ts";
+import type { InboxStore } from "./store.ts";
 
 /**
  * `digest` is the teams-digest prompt run under the receipt contract. It is its own kind so a build from before that
@@ -73,12 +74,12 @@ const TRANSIENT = /connection lost|ECONNRESET|ETIMEDOUT|http2|socket hang up|\b5
 /** Where the `inbox` launcher lives; shell jobs get it on PATH. */
 export const BIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "bin");
 
-export function readJobs(): Job[] {
-	return readList(SCHEDULE_LIST) as unknown as Job[];
+export function readJobs(store: InboxStore): Job[] {
+	return readList(store, SCHEDULE_LIST) as unknown as Job[];
 }
 
-export function writeJobs(jobs: Job[]): void {
-	writeList(SCHEDULE_LIST, jobs as unknown as Record<string, unknown>[]);
+export function writeJobs(store: InboxStore, jobs: Job[]): void {
+	writeList(store, SCHEDULE_LIST, jobs as unknown as Record<string, unknown>[]);
 }
 
 export function findJob(jobs: Job[], name: string): Job {
@@ -207,13 +208,13 @@ function timeoutSec(job: Job): number {
 	return Number(job.timeout) || (job.action?.kind === "prompt" || job.action?.kind === "digest" ? 600 : 60);
 }
 
-function claimPath(name: string, fire: string): string {
-	return inboxFile("cursors", `schedule-${name}-${fire}.claim`);
+function claimPath(store: InboxStore, name: string, fire: string): string {
+	return store.file("cursors", `schedule-${name}-${fire}.claim`);
 }
 
 /** True when this process owns the fire. A claim older than its job could run belonged to a runner that died. */
-function claim(job: Job, fire: string): boolean {
-	const file = claimPath(job.name, fire);
+function claim(store: InboxStore, job: Job, fire: string): boolean {
+	const file = claimPath(store, job.name, fire);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const staleMs = Math.max(CLAIM_STALE_MS, (timeoutSec(job) + 60) * 1000);
 	for (;;) {
@@ -234,14 +235,14 @@ function claim(job: Job, fire: string): boolean {
 	}
 }
 
-function release(name: string, fire: string): void {
-	fs.rmSync(claimPath(name, fire), { force: true });
+function release(store: InboxStore, name: string, fire: string): void {
+	fs.rmSync(claimPath(store, name, fire), { force: true });
 }
 
 /** Run argv with the launcher on PATH; the trimmed stdout, or an error naming the exit and stderr. */
-export function runProcess(argv: string[], timeoutS: number, what: string, cwd?: string): Promise<string> {
+export function runProcess(store: InboxStore, argv: string[], timeoutS: number, what: string, cwd?: string): Promise<string> {
 	const { promise, resolve, reject } = Promise.withResolvers<string>();
-	const env = { ...process.env, PATH: `${BIN_DIR}${path.delimiter}${process.env.PATH ?? ""}`, WAYNE_INBOX_DIR: inboxDir() };
+	const env = { ...process.env, ...store.env(), PATH: `${BIN_DIR}${path.delimiter}${process.env.PATH ?? ""}` };
 	const child = spawn(argv[0], argv.slice(1), { env, cwd, stdio: ["ignore", "pipe", "pipe"] });
 	let stdout = "";
 	let stderr = "";
@@ -336,14 +337,14 @@ function firstBoundary(job: Job, at: Date): Job {
  * failed or skipped first run retries from the same start instead of a day before the retry. Only a verified run
  * moves it, as with any backfill.
  */
-function pinBoundary(name: string, at: Date): Job {
-	return withRulesLock(() => {
-		const jobs = readJobs();
+function pinBoundary(store: InboxStore, name: string, at: Date): Job {
+	return withRulesLock(store, () => {
+		const jobs = readJobs(store);
 		const i = jobs.findIndex((j) => j.name === name);
 		const job = firstBoundary(findJob(jobs, name), at);
 		if (job !== jobs[i]) {
 			jobs[i] = job;
-			writeJobs(jobs);
+			writeJobs(store, jobs);
 		}
 		return job;
 	});
@@ -372,14 +373,14 @@ function digestOutcome(stdout: string, since: string, until: string): Outcome {
 }
 
 /** Run the digest agent in JSON mode and check what it did, not what it says. */
-async function runDigest(job: Job, text: string, at: Date, o: RunOptions): Promise<Outcome> {
+async function runDigest(store: InboxStore, job: Job, text: string, at: Date, o: RunOptions): Promise<Outcome> {
 	const { since, until } = digestWindow(job, at);
 	if (job.action.kind !== "digest" || !text.includes("{{receipt}}")) throw digestFailure(`the ${DIGEST} job is not a receipt-checked digest: run \`inbox rules-migrate\``, since, [{ chat: "all chats", reason: "the prompt asks for no receipt; run inbox rules-migrate" }]);
 	const prompt = text.replaceAll("{{since}}", since).replaceAll("{{until}}", until).replaceAll("{{receipt}}", receiptInstructions());
 	const argv = agentArgv(o.agent, prompt, job.tools);
 	argv.splice(1, 0, "--mode", "json");
 	try {
-		return digestOutcome(await runPromptProcess(job, argv, timeoutSec(job), inboxDir()), since, until);
+		return digestOutcome(await runPromptProcess(store, job, argv, timeoutSec(job), store.dir), since, until);
 	} catch (e) {
 		if (e instanceof InboxError && "gaps" in e) throw e;
 		const reason = e instanceof Error ? e.message : String(e);
@@ -388,23 +389,23 @@ async function runDigest(job: Job, text: string, at: Date, o: RunOptions): Promi
 }
 
 /** Run one prompt process, retrying once only when that process dies on a transient provider failure. */
-async function runPromptProcess(job: Job, argv: string[], timeoutS: number, cwd?: string): Promise<string> {
+async function runPromptProcess(store: InboxStore, job: Job, argv: string[], timeoutS: number, cwd?: string): Promise<string> {
 	try {
-		return await runProcess(argv, timeoutS, "prompt", cwd);
+		return await runProcess(store, argv, timeoutS, "prompt", cwd);
 	} catch (e) {
 		if (!transient(e)) throw e;
 		console.warn(`[inbox schedule] ${job.name}: transient provider failure, retrying once: ${e instanceof Error ? e.message : String(e)}`);
-		return runProcess(argv, timeoutS, "prompt", cwd);
+		return runProcess(store, argv, timeoutS, "prompt", cwd);
 	}
 }
 
-async function execute(job: Job, o: RunOptions, at: Date): Promise<Outcome> {
+async function execute(store: InboxStore, job: Job, o: RunOptions, at: Date): Promise<Outcome> {
 	const a = job.action;
 	let output: string;
-	if (a.kind === "shell") output = await runProcess(a.argv, timeoutSec(job), "shell");
-	else if (a.kind === "digest" || (a.kind === "prompt" && job.name === DIGEST)) return runDigest(job, a.text, at, o);
+	if (a.kind === "shell") output = await runProcess(store, a.argv, timeoutSec(job), "shell");
+	else if (a.kind === "digest" || (a.kind === "prompt" && job.name === DIGEST)) return runDigest(store, job, a.text, at, o);
 	else if (a.kind === "prompt") {
-		output = await runPromptProcess(job, agentArgv(o.agent, a.text.replaceAll("{{since}}", boundary(job)), job.tools), timeoutSec(job), inboxDir());
+		output = await runPromptProcess(store, job, agentArgv(o.agent, a.text.replaceAll("{{since}}", boundary(job)), job.tools), timeoutSec(job), store.dir);
 	} else throw new InboxError(`unknown action ${JSON.stringify(a)}`);
 	if (job.judge !== "on") return { action: "notify", status: "ok", detail: output.slice(0, 200), text: output };
 	if (!o.judge) throw new InboxError("judge needs the live session");
@@ -414,13 +415,13 @@ async function execute(job: Job, o: RunOptions, at: Date): Promise<Outcome> {
 }
 
 /** One ledger row for this fire; recordDirect dedups by key, so the same fire writes one row. A quiet job's success writes none. */
-function record(job: Job, fire: string, out: Outcome): string {
+function record(store: InboxStore, job: Job, fire: string, out: Outcome): string {
 	const fail = out.status === "fail";
 	if (job.quiet && !fail) return `quiet ${job.name}:${fire}`;
 	const subject = (fail ? `${job.name} ${fire} FAILED` : `${job.name} ${fire}`).slice(0, 200);
 	for (const gap of out.gaps ?? [])
-		recordDirect("ask-wayne", "do", `digest-gap:${out.since}:${gap.chat}`, `Teams digest could not fully read ${gap.chat} since ${out.since}`, DIGEST, `${gap.reason}; the next run keeps the old boundary`, "", "coordinator");
-	recordDirect("schedule", out.action, `${job.name}:${fire}`, subject, "schedule", (out.error ?? out.text).slice(0, OUTPUT_CAP), "", job.owner || "wayne");
+		recordDirect(store, "ask-wayne", "do", `digest-gap:${out.since}:${gap.chat}`, `Teams digest could not fully read ${gap.chat} since ${out.since}`, DIGEST, `${gap.reason}; the next run keeps the old boundary`, "", "coordinator");
+	recordDirect(store, "schedule", out.action, `${job.name}:${fire}`, subject, "schedule", (out.error ?? out.text).slice(0, 4000), "", job.owner || "wayne");
 	return `${out.action} ${job.name}:${fire}`;
 }
 
@@ -442,14 +443,14 @@ function advance(job: Job, at: Date, out: Outcome): void {
 }
 
 /** Record the outcome and advance the job, if it is still at this fire. */
-function settle(name: string, fire: string, at: Date, out: Outcome): string {
-	const line = record(findJob(readJobs(), name), fire, out);
-	withRulesLock(() => {
-		const jobs = readJobs();
+function settle(store: InboxStore, name: string, fire: string, at: Date, out: Outcome): string {
+	const line = record(store, findJob(readJobs(store), name), fire, out);
+	withRulesLock(store, () => {
+		const jobs = readJobs(store);
 		const job = jobs.find((j) => j.name === name);
 		if (!job || fireId(job) !== fire) return;
 		advance(job, at, out);
-		writeJobs(jobs);
+		writeJobs(store, jobs);
 	});
 	return line;
 }
@@ -462,25 +463,25 @@ function failed(e: unknown): Outcome {
 }
 
 /** Run one due job if this caller can. Returns one line; leaves the job due when it cannot run it. */
-async function one(job: Job, at: Date, o: RunOptions): Promise<string> {
+async function one(store: InboxStore, job: Job, at: Date, o: RunOptions): Promise<string> {
 	const fire = fireId(job);
 	if (needsSession(job) && !o.session) return `skip ${job.name}: needs a live omp or pi session`;
-	if (!claim(job, fire)) return `skip ${job.name}: another runner holds ${fire}`;
+	if (!claim(store, job, fire)) return `skip ${job.name}: another runner holds ${fire}`;
 	try {
 		// Another runner may have finished this fire between our read and our claim.
-		const current = readJobs().find((j) => j.name === job.name);
+		const current = readJobs(store).find((j) => j.name === job.name);
 		if (!current || fireId(current) !== fire) return `skip ${job.name}: ${fire} already ran`;
-		const pinned = pinBoundary(job.name, at);
+		const pinned = pinBoundary(store, job.name, at);
 		let out: Outcome;
 		try {
-			out = await execute(pinned, o, at);
+			out = await execute(store, pinned, o, at);
 		} catch (e) {
 			out = failed(e);
 		}
-		const line = settle(job.name, fire, at, out);
+		const line = settle(store, job.name, fire, at, out);
 		return `${out.status} ${job.name} ${fire}: ${line}${out.error ? ` (${out.error})` : ""}`;
 	} finally {
-		release(job.name, fire);
+		release(store, job.name, fire);
 	}
 }
 
@@ -492,38 +493,40 @@ const running = new Set<string>();
  * running (a 15-minute prompt job) is left out, so a caller that does not wait for the last call (the plugin's
  * minute tick) keeps starting the short jobs; the fire claim stops another process from running it twice.
  */
-export async function runDue(o: RunOptions, at: Date = new Date()): Promise<string[]> {
+export async function runDue(store: InboxStore, o: RunOptions, at: Date = new Date()): Promise<string[]> {
 	const now = minute(at);
-	const due = dueJobs(readJobs(), now).filter((j) => !running.has(j.name));
+	const keyFor = (name: string) => `${store.dir}\0${name}`;
+	const due = dueJobs(readJobs(store), now).filter((j) => !running.has(keyFor(j.name)));
 	return Promise.all(
 		due.map(async (job) => {
-			running.add(job.name);
+			const key = keyFor(job.name);
+			running.add(key);
 			try {
-				return await one(job, now, o);
+				return await one(store, job, now, o);
 			} finally {
-				running.delete(job.name);
+				running.delete(key);
 			}
 		}),
 	);
 }
 
 /** `inbox schedule run --job NAME`: make it due now, then run what is due. */
-export function makeDue(name: string): void {
-	withRulesLock(() => {
-		const jobs = readJobs();
+export function makeDue(store: InboxStore, name: string): void {
+	withRulesLock(store, () => {
+		const jobs = readJobs(store);
 		const job = findJob(jobs, name);
 		job.next_fire = stamp(minute(new Date()));
-		writeJobs(jobs);
+		writeJobs(store, jobs);
 	});
 }
 
 /** `inbox schedule finish`: record one fire a session ran outside runDue, then advance the job. */
-export function finishFire(name: string, f: { output: string; verdict?: string; summary?: string; error?: string }): string {
+export function finishFire(store: InboxStore, name: string, f: { output: string; verdict?: string; summary?: string; error?: string }): string {
 	const at = minute(new Date());
-	const job = pinBoundary(name, at);
+	const job = pinBoundary(store, name, at);
 	if (!dueJobs([job], at).length) throw new InboxError(`${name} is not due`);
 	const fire = fireId(job);
-	release(name, fire); // a runner's claim, if one noticed this job first
+	release(store, name, fire); // a runner's claim, if one noticed this job first
 	const summary = f.summary ?? "";
 	let out: Outcome;
 	if (f.error) out = failed(name === DIGEST ? digestFailure(f.error, boundary(job), [{ chat: "all chats", reason: f.error }]) : new Error(f.error));
@@ -540,18 +543,18 @@ export function finishFire(name: string, f: { output: string; verdict?: string; 
 		}
 	} else if (summary) out = { action: "notify", status: "ok", detail: summary, text: `${summary}\n${f.output}` };
 	else out = { action: "notify", status: "ok", detail: f.output, text: f.output };
-	const line = settle(name, fire, at, out);
+	const line = settle(store, name, fire, at, out);
 	return `${out.status} ${name} ${fire}: ${line}`;
 }
 
 /** `inbox schedule exec`: run a shell or prompt action and return its output. Records nothing. */
-export async function execAction(name: string, agent?: string): Promise<string> {
+export async function execAction(store: InboxStore, name: string, agent?: string): Promise<string> {
 	const at = new Date();
-	const job = firstBoundary(findJob(readJobs(), name), at);
-	const out = await execute({ ...job, judge: "off" }, { session: false, agent }, at);
+	const job = firstBoundary(findJob(readJobs(store), name), at);
+	const out = await execute(store, { ...job, judge: "off" }, { session: false, agent }, at);
 	return out.text;
 }
 
-export function widgetLines(jobs: Job[] = readJobs()): string[] {
+export function widgetLines(store: InboxStore, jobs: Job[] = readJobs(store)): string[] {
 	return jobs.map((j) => `${j.name} ${j.enabled === false ? "disabled" : `next ${j.next_fire || "-"}`} last ${j.last?.status || "never"}`);
 }

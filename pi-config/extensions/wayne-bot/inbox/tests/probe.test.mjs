@@ -20,6 +20,7 @@ import { addAgent, readAgents } from "../cli/agents.ts";
 import { inbox } from "../cli/main.ts";
 import { parseLedger } from "../card.ts";
 import { cardStatus, latestLine, paneLine, phaseOf, probeAgents, resultOf, runProbe, teamsSender } from "../cli/probe.ts";
+import { openStore } from "../cli/store.ts";
 import "../../bin/strip-types.mjs";
 const { isAgentSend } = await import("pi-ext-m365/teams-digest");
 
@@ -107,11 +108,13 @@ function fakeTeams(f) {
 const ENV_KEYS = ["PATH", "HOME", "WAYNE_INBOX_DIR"];
 
 function makeFixture(dir) {
+	const store = openStore(dir);
 	const rulesFile = path.join(dir, "rules.yaml");
 	const stateFile = path.join(dir, "cursors", "agents.json");
 	const ledgerFile = path.join(dir, "ledger.tsv");
 	const f = {
 		dir,
+		store,
 		now: T0,
 		behaviour: {},
 		probes: [],
@@ -127,7 +130,7 @@ function makeFixture(dir) {
 		},
 		/** One probe pass; `extra` overrides options (e.g. `digestMin`). The digest goes to the fake Teams send. */
 		run(extra = {}) {
-			return probeAgents({
+			return probeAgents(store, {
 				stallMin: 30,
 				digestMin: 30,
 				now: () => f.now * 1000,
@@ -217,14 +220,14 @@ function makeFixture(dir) {
 			const pane = path.join(dir, "pane.txt");
 			fs.writeFileSync(pane, paneText);
 			f.writeTern(await f.holdPane(session), pane);
-			return runProbe({ name: "alpha", mux: "tern", pane: "1", host: "local", result }, want);
+			return runProbe(store, { name: "alpha", mux: "tern", pane: "1", host: "local", result }, want);
 		},
 		/** Runs the real probe.sh against one mux command and pane. */
 		async probeMux(mux, pane, command) {
 			const bin = path.join(process.env.HOME, ".local", "bin", mux);
 			fs.mkdirSync(path.dirname(bin), { recursive: true });
 			fs.writeFileSync(bin, `#!/bin/sh\n${command}\n`, { mode: 0o755 });
-			return runProbe({ name: "alpha", mux, pane, host: "local", result: "" }, false);
+			return runProbe(store, { name: "alpha", mux, pane, host: "local", result: "" }, false);
 		},
 	};
 
@@ -362,7 +365,7 @@ for (const [mux, query] of [["tern", "process"], ["herdr", "get"]]) {
 await check("a missing mux binary stays a probe error", () => withFixture(async (f) => {
 	fs.mkdirSync(path.join(process.env.HOME, ".local", "bin"), { recursive: true });
 	fs.writeFileSync(path.join(process.env.HOME, ".local", "bin", "tern"), "#!/bin/sh\necho missing >&2\nexit 127\n", { mode: 0o755 });
-	await failsWith(runProbe({ name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "probe command failed");
+	await failsWith(runProbe(f.store, { name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "probe command failed");
 }));
 
 await check("a stopped daemon stays a probe error", () => withFixture(async (f) => {
@@ -1009,17 +1012,17 @@ for (const [text, status] of RESULT_CASES) {
 await check("probe reads retro from the RESULT on its host, including CRLF and no RESULT", () =>
 	withFixture(async (f) => {
 		const file = path.join(f.dir, "RESULT.md");
-		strictEqual((await runProbe({ name: "", mux: "none", pane: "", host: "local", result: file }, false)).rretro, false);
-		strictEqual((await resultOf({ result: file })).retro, false);
+		strictEqual((await runProbe(f.store, { name: "", mux: "none", pane: "", host: "local", result: file }, false)).rretro, false);
+		strictEqual((await resultOf(f.store, { result: file })).retro, false);
 		for (const [body, expected] of [
 			["status: done\n## Retrospective\n", false],
 			["status: done\r\n##\tRetro: notes\r\n", true],
 			["status: done\ntext ## Retro\n", false],
 		]) {
 			fs.writeFileSync(file, body);
-			const probe = await runProbe({ name: "", mux: "none", pane: "", host: "local", result: file }, false);
+			const probe = await runProbe(f.store, { name: "", mux: "none", pane: "", host: "local", result: file }, false);
 			strictEqual(probe.rretro, expected, body);
-			strictEqual((await resultOf({ result: file })).retro, expected, body);
+			strictEqual((await resultOf(f.store, { result: file })).retro, expected, body);
 		}
 	}),
 );
@@ -1180,7 +1183,7 @@ await check("a mux command failure is an error, not a dead pane", () =>
 		const tern = path.join(process.env.HOME, ".local", "bin", "tern");
 		fs.mkdirSync(path.dirname(tern), { recursive: true });
 		fs.writeFileSync(tern, "#!/bin/sh\necho tern exploded >&2\nexit 7\n", { mode: 0o755 });
-		await failsWith(runProbe({ name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "probe command failed");
+		await failsWith(runProbe(f.store, { name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "probe command failed");
 	}),
 );
 
@@ -1219,7 +1222,7 @@ await check("a capture command failure is a probe error and each command runs on
 		const tern = path.join(process.env.HOME, ".local", "bin", "tern");
 		fs.mkdirSync(path.dirname(tern), { recursive: true });
 		fs.writeFileSync(tern, `#!/bin/sh\necho x >> '${count}'\ncase "$1" in\nprocess) echo '{"foreground": {"pid": 1}}' ;;\ncapture) echo capture exploded >&2; exit 7 ;;\nesac\n`, { mode: 0o755 });
-		await failsWith(runProbe({ name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "capture exploded");
+		await failsWith(runProbe(f.store, { name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "capture exploded");
 		strictEqual((fs.readFileSync(count, "utf8").match(/x/g) ?? []).length, 2);
 	}),
 );
@@ -1229,7 +1232,7 @@ await check("a tmux command failure is a probe error and each command runs once"
 		const count = path.join(f.dir, "count");
 		const tmux = path.join(f.dir, "bin", "tmux");
 		fs.writeFileSync(tmux, `#!/bin/sh\necho x >> '${count}'\necho tmux exploded >&2\nexit 7\n`, { mode: 0o755 });
-		await failsWith(runProbe({ name: "alpha", mux: "tmux", pane: "1", host: "local", result: "" }, false), "probe command failed");
+		await failsWith(runProbe(f.store, { name: "alpha", mux: "tmux", pane: "1", host: "local", result: "" }, false), "probe command failed");
 		strictEqual((fs.readFileSync(count, "utf8").match(/x/g) ?? []).length, 3);
 	}),
 );
@@ -1239,7 +1242,7 @@ await check("a missing mux command is an operational error", () =>
 		const tern = path.join(process.env.HOME, ".local", "bin", "tern");
 		fs.mkdirSync(path.dirname(tern), { recursive: true });
 		fs.writeFileSync(tern, "#!/bin/sh\necho missing >&2\nexit 127\n", { mode: 0o755 });
-		await failsWith(runProbe({ name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "probe command failed");
+		await failsWith(runProbe(f.store, { name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "probe command failed");
 	}),
 );
 
@@ -1247,7 +1250,7 @@ await check("a daemon error keeps its diagnostic", () =>
 	withFixture(async (f) => {
 		const hc = path.join(f.dir, "bin", "hc");
 		fs.writeFileSync(hc, "#!/bin/sh\necho daemon unavailable >&2\nexit 7\n", { mode: 0o755 });
-		await failsWith(runProbe({ name: "alpha", mux: "hc", pane: "1", host: "local", result: "" }, false), "daemon unavailable");
+		await failsWith(runProbe(f.store, { name: "alpha", mux: "hc", pane: "1", host: "local", result: "" }, false), "daemon unavailable");
 	}),
 );
 
@@ -1255,7 +1258,7 @@ await check("a live hc pane returns JSON without command output", () =>
 	withFixture(async (f) => {
 		const hc = path.join(f.dir, "bin", "hc");
 		fs.writeFileSync(hc, "#!/bin/sh\ncase \"$1\" in\nget) echo '{\"state\":\"live\"}' ;;\nread) echo pane text ;;\nesac\n", { mode: 0o755 });
-		const r = await runProbe({ name: "alpha", mux: "hc", pane: "1", host: "local", result: "" }, false);
+		const r = await runProbe(f.store, { name: "alpha", mux: "hc", pane: "1", host: "local", result: "" }, false);
 		strictEqual(r.alive, true);
 	}),
 );
@@ -1265,7 +1268,7 @@ await check("a missing tmux binary is an operational error", () =>
 		const bin = path.join(f.dir, "bin");
 		fs.writeFileSync(path.join(bin, "tmux"), "#!/bin/sh\necho missing >&2\nexit 127\n", { mode: 0o755 });
 		process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
-		await failsWith(runProbe({ name: "alpha", mux: "tmux", pane: "1", host: "local", result: "" }, false), "probe command failed");
+		await failsWith(runProbe(f.store, { name: "alpha", mux: "tmux", pane: "1", host: "local", result: "" }, false), "probe command failed");
 	}),
 );
 
@@ -1274,7 +1277,7 @@ await check("a failing tern process query is an operational error", () =>
 		const tern = path.join(process.env.HOME, ".local", "bin", "tern");
 		fs.mkdirSync(path.dirname(tern), { recursive: true });
 		fs.writeFileSync(tern, "#!/bin/sh\ncase \"$1\" in\nprocess) echo process exploded >&2; exit 7 ;;\nesac\n", { mode: 0o755 });
-		await failsWith(runProbe({ name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "probe command failed");
+		await failsWith(runProbe(f.store, { name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false), "probe command failed");
 	}),
 );
 
@@ -1282,7 +1285,7 @@ await check("real tern capture keeps trailing newlines and status", () => withFi
 	const tern = path.join(process.env.HOME, ".local", "bin", "tern");
 	fs.mkdirSync(path.dirname(tern), { recursive: true });
 	fs.writeFileSync(tern, "#!/bin/sh\ncase \"$1\" in\nprocess) printf '{\\\"foreground\\\":{\\\"pid\\\":1}}\\n\\n' ;;\ncapture) printf 'pane\\n\\n' ;;\nesac\n", { mode: 0o755 });
-	const r = await runProbe({ name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, true);
+	const r = await runProbe(f.store, { name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, true);
 	strictEqual(r.alive, true);
 	strictEqual(decodeTail(r).endsWith("pane\n\n"), true);
 }));
@@ -1448,9 +1451,11 @@ await check("idle while async jobs run is quiet until the later turn ends", () =
 );
 /** Feed reporter events for `alpha` through the real tailer, recording through the real CLI. */
 async function tail(f, ...events) {
-	fs.appendFileSync(path.join(f.dir, "agent-events.jsonl"), events.map(([type, at, extra = {}], i) => `${JSON.stringify({ v: 1, ts: new Date(at * 1000).toISOString(), name: "alpha", pid: 17, session: "sess", seq: at * 10 + i, type, ...extra })}\n`).join(""));
+	const eventsFile = path.join(process.env.HOME, ".wayne", "inbox", "agent-events.jsonl");
+	fs.mkdirSync(path.dirname(eventsFile), { recursive: true });
+	fs.appendFileSync(eventsFile, events.map(([type, at, extra = {}], i) => `${JSON.stringify({ v: 1, ts: new Date(at * 1000).toISOString(), name: "alpha", pid: 17, session: "sess", seq: at * 10 + i, type, ...extra })}\n`).join(""));
 	const warnings = [];
-	const tailer = new AgentTailer({ dir: f.dir, inbox, warn: (w) => warnings.push(w) });
+	const tailer = new AgentTailer({ store: f.store, inbox, warn: (w) => warnings.push(w) });
 	tailer.start();
 	await tailer.poke();
 	tailer.stop();
@@ -1500,7 +1505,7 @@ await check("gone is a pane that holds only a shell; the row carries the resume 
 		const agentPid = await f.holdPane(session);
 		f.writeTern(agentPid, pane);
 		f.watch("alpha", null);
-		const real = { noDigest: true, probe: (a, want) => runProbe(a, want) };
+		const real = { noDigest: true, probe: (a, want) => runProbe(f.store, a, want) };
 		await f.run(real);
 		const seen = f.state().watches.alpha;
 		strictEqual(seen.phase, "working");
@@ -1509,7 +1514,7 @@ await check("gone is a pane that holds only a shell; the row carries the resume 
 		const shell = spawn("bash", ["-c", "read x; :"], { stdio: ["pipe", "ignore", "ignore"] });
 		f.children.push(shell);
 		f.writeTern(shell.pid, pane);
-		const p = await runProbe({ name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false);
+		const p = await runProbe(f.store, { name: "alpha", mux: "tern", pane: "1", host: "local", result: "" }, false);
 		strictEqual(p.alive, true);
 		strictEqual(p.agent_pid, 0);
 		strictEqual(phaseOf(p), "gone");
@@ -1591,7 +1596,7 @@ await check("agent add probes the pane first: a missing pane and a pane with no 
 		fs.writeFileSync(pane, "$ \n");
 		f.writeTern(shell.pid, pane);
 		strictEqual(await add("1"), "tern pane 1 on local holds no agent process, only shells: start the session there first. Not added.");
-		deepStrictEqual([readAgents(), fs.existsSync(path.join(f.dir, "cursors", "agents.json")), fs.existsSync(path.join(f.dir, "thens.json"))], [[], false, false]);
+		deepStrictEqual([readAgents(f.store), fs.existsSync(path.join(f.dir, "cursors", "agents.json")), fs.existsSync(path.join(f.dir, "thens.json"))], [[], false, false]);
 	}),
 );
 
@@ -1611,7 +1616,9 @@ await check("agent add prints what it attached to (pid, session, phase, RESULT, 
 		const version = createHash("sha256").update("status: partial\nopen: none\n").digest("hex").slice(0, 16);
 		// The host's event file: two lines of this session, one of another.
 		const line = (id, seq) => JSON.stringify({ v: 1, ts: "2026-11-06T14:00:00.000Z", name: "", pid: agentPid, session: id, seq, type: "working" });
-		fs.writeFileSync(path.join(f.dir, "agent-events.jsonl"), `${line("01a1-sess", 1)}\n${line("01a1-other", 2)}\n${line("01a1-sess", 3)}\n`);
+		const eventsFile = path.join(process.env.HOME, ".wayne", "inbox", "agent-events.jsonl");
+		fs.mkdirSync(path.dirname(eventsFile), { recursive: true });
+		fs.writeFileSync(eventsFile, `${line("01a1-sess", 1)}\n${line("01a1-other", 2)}\n${line("01a1-sess", 3)}\n`);
 		fs.writeFileSync(path.join(f.dir, "rules.yaml"), YAML.stringify({ agents: { "*": [{ action: "notify", tag: "agent" }] } }));
 		const row = (await inbox(["ask", "fix it", "--key", "fix"])).split(" ")[1];
 		const out = await inbox(["agent", "add", "alpha", "--mux", "tern", "--pane", "1", "--result", result, "--goal", "fix it", "--row", row, "--then", "read it and reply"]);
@@ -1622,12 +1629,12 @@ await check("agent add prints what it attached to (pid, session, phase, RESULT, 
 			"reporter events of this session on local: 2",
 			`then ${row}.1 waits for agent-result:alpha`,
 		].join("\n"));
-		deepStrictEqual(Object.keys(readAgents()[0]), ["name", "mux", "host", "pane", "result", "goal", "since"]);
+		deepStrictEqual(Object.keys(readAgents(f.store)[0]), ["name", "mux", "host", "pane", "result", "goal", "since"]);
 		const seen = f.state().watches.alpha;
 		deepStrictEqual([seen.phase, seen.by, seen.agent], ["idle", "probe", { pid: agentPid, session: "01a1-sess", sessionFile: session, cwd: process.cwd() }]);
 		deepStrictEqual(JSON.parse(fs.readFileSync(path.join(f.dir, "thens.json"), "utf8")).map((t) => [t.action, t.baseline, t.generation]), [["read it and reply", { version }, undefined]]);
 		// A session with no reporter events is still watched, and the print says who watches it.
-		fs.rmSync(path.join(f.dir, "agent-events.jsonl"));
+		fs.rmSync(eventsFile);
 		match(await inbox(["agent", "add", "alpha", "--mux", "tern", "--pane", "1"]), /\nreporter events of this session on local: 0 \(no reporter has written for it: only the probe watches it\)\nno plan armed$/);
 	}),
 );
@@ -1635,7 +1642,7 @@ await check("agent add prints what it attached to (pid, session, phase, RESULT, 
 await check("a re-add of the session a name already watches keeps its record; another session under the name starts a new one", () =>
 	withFixture(async (f) => {
 		const p = (pid, session) => async () => ({ ...ompLive(T0, false), agent_pid: pid, session: `/sessions/p/t_${session}.jsonl`, cwd: "/w" });
-		const add = (probe) => addAgent({ name: "alpha", mux: "tern", pane: "1" }, probe);
+		const add = (probe) => addAgent(f.store, { name: "alpha", mux: "tern", pane: "1" }, probe);
 		await add(p(41, "s1"));
 		const records = path.join(f.dir, "cursors", "agents.json");
 		const state = f.state();

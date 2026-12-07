@@ -16,6 +16,7 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../cli/main.ts");
 const jobs = await jiti.import("../cli/jobs.ts");
 const { readTsv, stamp } = await jiti.import("../cli/ledger.ts");
+const { openStore } = await jiti.import("../cli/store.ts");
 const { receiptInstructions } = await jiti.import("../cli/digest.ts");
 
 // A prompt job's agent: prints its prompt, so the job's output is the prompt text.
@@ -27,9 +28,11 @@ process.env.INBOX_AGENT = agent;
 
 let failed = 0;
 let home;
+let store;
 async function check(label, fn) {
 	home = mkdtempSync(join(tmpdir(), "inbox-jobs-"));
 	process.env.WAYNE_INBOX_DIR = home;
+	store = openStore(home);
 	writeFileSync(join(home, "rules.yaml"), "github:\n  acme:\n    - when: {review: requested}\n      action: notify\n      tag: pr\n");
 	try {
 		await fn();
@@ -44,9 +47,9 @@ const at = (text) => jobs.parseStamp(text);
 const rows = () => readTsv(join(home, "ledger.tsv"));
 const run = (...args) => inbox(args);
 function dueAt(next) {
-	const all = jobs.readJobs();
+	const all = jobs.readJobs(store);
 	all[0].next_fire = next;
-	jobs.writeJobs(all);
+	jobs.writeJobs(store, all);
 }
 
 await check("register, list, remove", async () => {
@@ -61,32 +64,32 @@ await check("register, list, remove", async () => {
 
 await check("a shell job writes one ledger row per fire", async () => {
 	await run("schedule", "add", "echo", "--every", "1", "--kind", "shell", "--action", '["echo", "pong"]');
-	deepStrictEqual(await jobs.runDue({ session: false }, at("2026-11-10 12:00")), [], "not due: the first fire is one interval after registration");
+	deepStrictEqual(await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")), [], "not due: the first fire is one interval after registration");
 	dueAt("2026-11-10 12:00");
-	const lines = await jobs.runDue({ session: false }, at("2026-11-10 12:00"));
+	const lines = await jobs.runDue(store, { session: false }, at("2026-11-10 12:00"));
 	ok(lines[0].startsWith("ok echo 2026-11-10T1200"), lines[0]);
 	strictEqual(rows().length, 1);
 	strictEqual(rows()[0].key, "schedule:echo:2026-11-10T1200");
 	strictEqual(rows()[0].action, "notify");
 	ok(rows()[0].note.includes("pong"));
-	deepStrictEqual(await jobs.runDue({ session: false }, at("2026-11-10 12:00")), [], "the fire advanced next_fire");
+	deepStrictEqual(await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")), [], "the fire advanced next_fire");
 	strictEqual(rows().length, 1);
 });
 
 await check("a quiet job writes no row on success and one on failure", async () => {
 	await run("schedule", "add", "hush", "--every", "1", "--kind", "shell", "--action", '["echo", "fine"]', "--quiet");
 	dueAt("2026-11-10 12:00");
-	ok((await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0].startsWith("ok hush"));
+	ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0].startsWith("ok hush"));
 	strictEqual(rows().length, 0);
-	strictEqual(jobs.readJobs()[0].last_ok, "2026-11-10 12:00");
-	const all = jobs.readJobs();
+	strictEqual(jobs.readJobs(store)[0].last_ok, "2026-11-10 12:00");
+	const all = jobs.readJobs(store);
 	all[0].action = { kind: "shell", argv: ["false"] };
 	all[0].next_fire = "2026-11-10 12:05";
-	jobs.writeJobs(all);
-	ok((await jobs.runDue({ session: false }, at("2026-11-10 12:05")))[0].startsWith("fail hush"));
+	jobs.writeJobs(store, all);
+	ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:05")))[0].startsWith("fail hush"));
 	strictEqual(rows().length, 1);
 	ok(rows()[0].subject.endsWith("FAILED"));
-	strictEqual(jobs.readJobs()[0].last_ok, "2026-11-10 12:00", "a failure does not move last_ok");
+	strictEqual(jobs.readJobs(store)[0].last_ok, "2026-11-10 12:00", "a failure does not move last_ok");
 });
 
 await check("schedule add rejects --kind tool naming allowed kinds", async () => {
@@ -94,8 +97,8 @@ await check("schedule add rejects --kind tool naming allowed kinds", async () =>
 });
 
 await check("a stored tool job fails loud with unknown action", async () => {
-	jobs.writeJobs([{ name: "peek", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "tool", name: "teams_read", args: {} } }]);
-	const lines = await jobs.runDue({ session: true }, at("2026-11-10 12:00"));
+	jobs.writeJobs(store, [{ name: "peek", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "tool", name: "teams_read", args: {} } }]);
+	const lines = await jobs.runDue(store, { session: true }, at("2026-11-10 12:00"));
 	ok(lines[0].startsWith("fail peek ") && lines[0].includes("unknown action"), lines[0]);
 });
 
@@ -110,18 +113,18 @@ await check("finish records a session's result", async () => {
 await check("judge SKIP is recorded as log, not pushed", async () => {
 	await run("schedule", "add", "triage", "--every", "1", "--kind", "prompt", "--action", "noise", "--judge", "on", "--judge-prompt", "inject only outages");
 	dueAt("2026-11-10 12:00");
-	deepStrictEqual(await jobs.runDue({ session: false }, at("2026-11-10 12:00")), ["skip triage: needs a live omp or pi session"]);
+	deepStrictEqual(await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")), ["skip triage: needs a live omp or pi session"]);
 	const judge = async (prompt, output) => {
 		strictEqual(prompt, "inject only outages");
 		strictEqual(output, "noise");
 		return { verdict: "SKIP", summary: "nothing to report" };
 	};
-	ok((await jobs.runDue({ session: true, judge }, at("2026-11-10 12:00")))[0].startsWith("skip triage"));
+	ok((await jobs.runDue(store, { session: true, judge }, at("2026-11-10 12:00")))[0].startsWith("skip triage"));
 	deepStrictEqual(rows(), [], "a log row is not kept live");
 	const archived = readTsv(join(home, "archive.tsv"));
 	strictEqual(archived[0].action, "log");
 	strictEqual(archived[0].state, "done");
-	strictEqual(jobs.readJobs()[0].last.status, "skip");
+	strictEqual(jobs.readJobs(store)[0].last.status, "skip");
 	ok((await run("schedule", "widget")).includes("last skip"));
 });
 
@@ -129,7 +132,7 @@ await check("judge INJECT can summarize", async () => {
 	await run("schedule", "add", "triage", "--every", "1", "--kind", "prompt", "--action", "disk full on host b", "--judge", "on", "--judge-prompt", "inject only outages");
 	dueAt("2026-11-10 12:01");
 	const judge = async () => ({ verdict: "INJECT", summary: "host b is full" });
-	ok((await jobs.runDue({ session: true, judge }, at("2026-11-10 12:01")))[0].startsWith("ok triage"));
+	ok((await jobs.runDue(store, { session: true, judge }, at("2026-11-10 12:01")))[0].startsWith("ok triage"));
 	strictEqual(rows()[0].action, "notify");
 	ok(rows()[0].note.startsWith("host b is full"));
 });
@@ -137,18 +140,18 @@ await check("judge INJECT can summarize", async () => {
 await check("a failed shell records a FAILED row", async () => {
 	await run("schedule", "add", "bad", "--every", "1", "--kind", "shell", "--action", '["false"]');
 	dueAt("2026-11-10 12:00");
-	ok((await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0].startsWith("fail bad"));
-	strictEqual(jobs.readJobs()[0].last.status, "fail");
+	ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0].startsWith("fail bad"));
+	strictEqual(jobs.readJobs(store)[0].last.status, "fail");
 	ok(rows()[0].subject.endsWith("FAILED"));
 });
 
 await check("a prompt job runs the agent with {{since}} filled and keeps the owner", async () => {
 	await run("schedule", "add", "ping", "--every", "1", "--kind", "prompt", "--action", "since {{since}}", "--owner", "lin");
-	const all = jobs.readJobs();
+	const all = jobs.readJobs(store);
 	all[0].next_fire = "2026-11-10 12:00";
 	all[0].last_ok = "2026-11-10 11:00";
-	jobs.writeJobs(all);
-	await jobs.runDue({ session: false }, at("2026-11-10 12:00"));
+	jobs.writeJobs(store, all);
+	await jobs.runDue(store, { session: false }, at("2026-11-10 12:00"));
 	strictEqual(rows()[0].owner, "lin");
 	strictEqual(rows()[0].action, "notify");
 	strictEqual(rows()[0].note, "since 2026-11-10 11:00");
@@ -163,9 +166,9 @@ const TEMPLATE_DIGEST = YAML.parse(readFileSync(join(dirname(fileURLToPath(impor
 function digestJob(next, extra = {}, mode = "ok") {
 	process.env.INBOX_AGENT = FAKE_DIGEST;
 	process.env.FAKE_DIGEST_MODE = mode;
-	jobs.writeJobs([{ ...structuredClone(TEMPLATE_DIGEST), enabled: true, next_fire: next, last_ok: "2026-11-10 10:00", ...extra }]);
+	jobs.writeJobs(store, [{ ...structuredClone(TEMPLATE_DIGEST), enabled: true, next_fire: next, last_ok: "2026-11-10 10:00", ...extra }]);
 }
-const digest = () => jobs.readJobs()[0];
+const digest = () => jobs.readJobs(store)[0];
 const gapRows = () => rows().filter((r) => r.action === "do" && r.tag === "ask-wayne");
 function restoreAgent() {
 	process.env.INBOX_AGENT = agent;
@@ -175,7 +178,7 @@ function restoreAgent() {
 await check("the shipped digest prompt yields a receipt the runner accepts, and the boundary moves", async () => {
 	try {
 		digestJob("2026-11-10 12:00");
-		const line = (await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0];
+		const line = (await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0];
 		ok(line.startsWith("ok teams-digest"), line);
 		strictEqual(digest().last_ok, "2026-11-10 12:00");
 		ok(readFileSync(join(home, "facts.md"), "utf8").includes("[endpoint:build-server]"));
@@ -188,7 +191,7 @@ await check("the shipped digest prompt yields a receipt the runner accepts, and 
 await check("a digest read whose middle omp elided passes once the agent reads the elided lines", async () => {
 	try {
 		digestJob("2026-11-10 12:00", {}, "elided");
-		const line = (await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0];
+		const line = (await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0];
 		ok(line.startsWith("ok teams-digest"), `${line}\n${rows().map((r) => `${r.subject} | ${r.note}`).join("\n")}`);
 		strictEqual(digest().last_ok, "2026-11-10 12:00");
 	} finally {
@@ -200,7 +203,7 @@ for (const mode of ["listelided", "factretry", "quoteretry", "mixedretry", "help
 	await check(`a digest run in mode ${mode} is complete and moves the boundary`, async () => {
 		try {
 			digestJob("2026-11-10 12:00", {}, mode);
-			const line = (await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0];
+			const line = (await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0];
 			ok(line.startsWith("ok teams-digest"), `${line}\n${rows().map((r) => `${r.subject} | ${r.note}`).join("\n")}`);
 			strictEqual(digest().last_ok, "2026-11-10 12:00");
 		} finally {
@@ -236,7 +239,7 @@ for (const [mode, chat, reason] of [
 	await check(`a digest run in mode ${mode} keeps the old boundary and names ${chat} in a do row`, async () => {
 		try {
 			digestJob("2026-11-10 12:00", {}, mode);
-			const line = (await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0];
+			const line = (await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0];
 			ok(line.startsWith("fail teams-digest"), line);
 			strictEqual(digest().last_ok, "2026-11-10 10:00");
 			const gap = gapRows().find((r) => r.subject === `Teams digest could not fully read ${chat} since 2026-11-10 10:00`);
@@ -327,7 +330,7 @@ await check("a mixed call with an opaque write or substitution still fails even 
 await check("a digest prompt without {{receipt}} fails and names the gap", async () => {
 	try {
 		digestJob("2026-11-10 12:00", { action: { kind: "prompt", text: "Read the watched Teams chats with `limit` 200." } });
-		ok((await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0].startsWith("fail teams-digest"));
+		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0].startsWith("fail teams-digest"));
 		strictEqual(digest().last_ok, "2026-11-10 10:00");
 		ok(gapRows().some((r) => r.subject.includes("all chats") && r.note.includes("no receipt")));
 	} finally {
@@ -367,14 +370,14 @@ await check("schedule finish with the digest's checked event stream moves its bo
 await check("a verified digest clears backfill_since in rules.yaml; a failed one keeps it", async () => {
 	try {
 		digestJob("2026-11-10 12:00", { backfill_since: "2026-11-10 08:00" }, "readfail");
-		await jobs.runDue({ session: false }, at("2026-11-10 12:00"));
+		await jobs.runDue(store, { session: false }, at("2026-11-10 12:00"));
 		strictEqual(digest().backfill_since, "2026-11-10 08:00");
 		ok(gapRows().some((r) => r.subject.endsWith("since 2026-11-10 08:00")), "the failed run read from the backfill boundary");
-		const again = jobs.readJobs();
+		const again = jobs.readJobs(store);
 		again[0].next_fire = "2026-11-10 14:00";
-		jobs.writeJobs(again);
+		jobs.writeJobs(store, again);
 		process.env.FAKE_DIGEST_MODE = "ok";
-		ok((await jobs.runDue({ session: false }, at("2026-11-10 14:00")))[0].startsWith("ok teams-digest"));
+		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 14:00")))[0].startsWith("ok teams-digest"));
 		strictEqual(digest().backfill_since, undefined);
 		ok(!readFileSync(join(home, "rules.yaml"), "utf8").includes("backfill_since"));
 		strictEqual(digest().last_ok, "2026-11-10 14:00");
@@ -386,13 +389,13 @@ await check("a verified digest clears backfill_since in rules.yaml; a failed one
 await check("a first digest run that fails retries from the same start, not a day before the retry", async () => {
 	try {
 		digestJob("2026-11-10 12:00", { last_ok: undefined }, "readfail");
-		ok((await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0].startsWith("fail teams-digest"));
+		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0].startsWith("fail teams-digest"));
 		strictEqual(digest().backfill_since, "2026-11-09 12:00", "the first run's start is written before it runs");
-		const again = jobs.readJobs();
+		const again = jobs.readJobs(store);
 		again[0].next_fire = "2026-11-10 14:00";
-		jobs.writeJobs(again);
+		jobs.writeJobs(store, again);
 		process.env.FAKE_DIGEST_MODE = "ok";
-		ok((await jobs.runDue({ session: false }, at("2026-11-10 14:00")))[0].startsWith("ok teams-digest"));
+		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 14:00")))[0].startsWith("ok teams-digest"));
 		strictEqual(digest().backfill_since, "2026-11-10 12:00", "the retry read the original first day, from 2026-11-09 12:00");
 	} finally {
 		restoreAgent();
@@ -403,7 +406,7 @@ await check("schedule exec runs a first digest from a day back and writes nothin
 	try {
 		digestJob("2026-11-10 12:00", { last_ok: undefined });
 		const before = readFileSync(join(home, "rules.yaml"), "utf8");
-		await jobs.execAction("teams-digest");
+		await jobs.execAction(store, "teams-digest");
 		strictEqual(readFileSync(join(home, "rules.yaml"), "utf8"), before);
 	} finally {
 		restoreAgent();
@@ -413,13 +416,13 @@ await check("schedule exec runs a first digest from a day back and writes nothin
 await check("a digest more than a day behind reads one day per run and catches up", async () => {
 	try {
 		digestJob("2026-11-10 12:00", { last_ok: "2026-11-08 10:00" });
-		ok((await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0].startsWith("ok teams-digest"));
+		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0].startsWith("ok teams-digest"));
 		strictEqual(digest().last_ok, "2026-11-08 10:00", "a window that ends before now is not the present");
 		strictEqual(digest().backfill_since, "2026-11-09 10:00");
 		strictEqual(digest().next_fire, "2026-11-10 12:01", "the next window runs at the next tick");
-		ok((await jobs.runDue({ session: false }, at("2026-11-10 12:01")))[0].startsWith("ok teams-digest"));
+		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:01")))[0].startsWith("ok teams-digest"));
 		strictEqual(digest().backfill_since, "2026-11-10 10:00");
-		ok((await jobs.runDue({ session: false }, at("2026-11-10 12:02")))[0].startsWith("ok teams-digest"));
+		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:02")))[0].startsWith("ok teams-digest"));
 		strictEqual(digest().backfill_since, undefined);
 		strictEqual(digest().last_ok, "2026-11-10 12:02");
 		strictEqual(digest().next_fire, "2026-11-10 14:02");
@@ -431,7 +434,7 @@ await check("a digest more than a day behind reads one day per run and catches u
 await check("a digest read that stops before the window's end is a gap", async () => {
 	try {
 		digestJob("2026-11-10 12:00", { last_ok: "2026-11-08 10:00" }, "shortwindow");
-		ok((await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0].startsWith("fail teams-digest"));
+		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0].startsWith("fail teams-digest"));
 		strictEqual(digest().last_ok, "2026-11-08 10:00");
 		strictEqual(digest().backfill_since, undefined);
 		ok(gapRows().some((r) => r.subject === "Teams digest could not fully read Ops since 2026-11-08 10:00" && r.note.includes("until 2026-11-09 10:00")), rows().map((r) => `${r.subject} | ${r.note}`).join("\n"));
@@ -443,14 +446,14 @@ await check("a digest read that stops before the window's end is a gap", async (
 await check("a job still running is left out of the next call, which runs the other due jobs", async () => {
 	await run("schedule", "add", "slow", "--every", "1", "--kind", "shell", "--timeout", "30", "--action", '["sleep", "3"]', "--quiet");
 	await run("schedule", "add", "fast", "--every", "1", "--kind", "shell", "--action", '["echo", "fast"]');
-	const all = jobs.readJobs();
+	const all = jobs.readJobs(store);
 	for (const j of all) j.next_fire = "2026-11-10 12:00";
-	jobs.writeJobs(all);
+	jobs.writeJobs(store, all);
 	let slowDone = false;
-	const first = jobs.runDue({ session: false }, at("2026-11-10 12:00")).then((lines) => ((slowDone = true), lines));
+	const first = jobs.runDue(store, { session: false }, at("2026-11-10 12:00")).then((lines) => ((slowDone = true), lines));
 	await new Promise((r) => setTimeout(r, 300));
 	const t0 = Date.now();
-	const second = await jobs.runDue({ session: false }, at("2026-11-10 12:01"));
+	const second = await jobs.runDue(store, { session: false }, at("2026-11-10 12:01"));
 	ok(Date.now() - t0 < 2000 && !slowDone, "the second call did not wait for the slow job");
 	deepStrictEqual(second.map((l) => l.split(" ").slice(0, 2).join(" ")), ["ok fast"]);
 	const lines = await first;
@@ -463,20 +466,20 @@ await check("verdict FAIL records a row and advances", async () => {
 	const due = stamp(new Date(Date.now() - 60_000));
 	dueAt(due);
 	ok((await run("schedule", "finish", "boom", "--output", "teams down", "--verdict", "FAIL", "--summary", "teams down")).startsWith("fail boom"));
-	strictEqual(jobs.readJobs()[0].last.status, "fail");
-	ok(jobs.readJobs()[0].next_fire !== due);
+	strictEqual(jobs.readJobs(store)[0].last.status, "fail");
+	ok(jobs.readJobs(store)[0].next_fire !== due);
 	strictEqual(rows()[0].action, "notify");
 	strictEqual(rows()[0].note, "teams down");
 });
 
 await check("a quiet job's FAIL verdict writes a notify row and keeps last_ok", async () => {
 	await run("schedule", "add", "hushfail", "--every", "1", "--kind", "prompt", "--action", "check teams", "--quiet");
-	const all = jobs.readJobs();
+	const all = jobs.readJobs(store);
 	all[0].last_ok = "2026-11-10 08:00";
-	jobs.writeJobs(all);
+	jobs.writeJobs(store, all);
 	dueAt(stamp(new Date(Date.now() - 60_000)));
 	ok((await run("schedule", "finish", "hushfail", "--output", "teams down", "--verdict", "FAIL")).startsWith("fail hushfail"));
-	strictEqual(jobs.readJobs()[0].last_ok, "2026-11-10 08:00", "a failed fire must not move {{since}} past its window");
+	strictEqual(jobs.readJobs(store)[0].last_ok, "2026-11-10 08:00", "a failed fire must not move {{since}} past its window");
 	strictEqual(rows().length, 1);
 	strictEqual(rows()[0].action, "notify");
 	ok(rows()[0].subject.endsWith("FAILED"));
@@ -484,9 +487,9 @@ await check("a quiet job's FAIL verdict writes a notify row and keeps last_ok", 
 
 await check("a disabled job never fires; enable gives it a next fire", async () => {
 	strictEqual(await run("schedule", "add", "later", "--every", "5", "--kind", "shell", "--action", '["true"]', "--disabled"), "added later (disabled)");
-	deepStrictEqual(await jobs.runDue({ session: true }, at("2030-01-01 00:00")), []);
+	deepStrictEqual(await jobs.runDue(store, { session: true }, at("2030-01-01 00:00")), []);
 	ok((await run("schedule", "enable", "later")).length > 0);
-	ok(jobs.readJobs()[0].next_fire);
+	ok(jobs.readJobs(store)[0].next_fire);
 });
 
 await check("cron steps and ranges", async () => {
@@ -547,12 +550,12 @@ function retryJob(name, mode) {
 	process.env.RETRY_MODE = mode;
 	process.env.RETRY_CALLS = join(home, "calls.txt");
 	writeFileSync(process.env.RETRY_CALLS, "");
-	jobs.writeJobs([{ name, enabled: true, every: "1m", next_fire: "2026-11-10 12:00", action: { kind: "prompt", text: "hello" }, quiet: false }]);
+	jobs.writeJobs(store, [{ name, enabled: true, every: "1m", next_fire: "2026-11-10 12:00", action: { kind: "prompt", text: "hello" }, quiet: false }]);
 }
 
 await check("a prompt error keeps the tail after dropping MCP warnings", async () => {
 	retryJob("warn", "warnings");
-	const line = (await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0];
+	const line = (await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0];
 	ok(line.includes("real failure: connection lost mid-reply"), line);
 	ok(!line.includes("obsidian"), line);
 	process.env.INBOX_AGENT = agent;
@@ -561,7 +564,7 @@ await check("a prompt error keeps the tail after dropping MCP warnings", async (
 
 await check("a transient prompt failure succeeds after one retry", async () => {
 	retryJob("retry", "transient-once");
-	const line = (await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0];
+	const line = (await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0];
 	ok(line.startsWith("ok retry"), line);
 	strictEqual(readFileSync(process.env.RETRY_CALLS, "utf8"), "xx");
 	ok(rows()[0].note.includes("prompt recovered"));
@@ -571,7 +574,7 @@ await check("a transient prompt failure succeeds after one retry", async () => {
 
 await check("a non-transient prompt failure is not retried", async () => {
 	retryJob("once", "permanent");
-	const line = (await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0];
+	const line = (await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0];
 	ok(line.startsWith("fail once"), line);
 	strictEqual(readFileSync(process.env.RETRY_CALLS, "utf8"), "x");
 	ok(rows()[0].note.includes("invalid request"));
@@ -581,7 +584,7 @@ await check("a non-transient prompt failure is not retried", async () => {
 
 await check("a stdout connection loss retries when stderr has only MCP warnings", async () => {
 	retryJob("stdout", "stdout-transient");
-	const line = (await jobs.runDue({ session: false }, at("2026-11-10 12:00")))[0];
+	const line = (await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0];
 	ok(line.startsWith("ok stdout"), line);
 	ok(!line.includes("obsidian"), line);
 	strictEqual(readFileSync(process.env.RETRY_CALLS, "utf8"), "xx");
@@ -592,8 +595,8 @@ await check("a stdout connection loss retries when stderr has only MCP warnings"
 
 await check("a transient judge failure does not rerun a successful prompt", async () => {
 	retryJob("judged", "success");
-	jobs.writeJobs([{ name: "judged", enabled: true, every: "1m", next_fire: "2026-11-10 12:00", action: { kind: "prompt", text: "hello" }, judge: "on", judge_prompt: "judge it", quiet: false }]);
-	const line = (await jobs.runDue({ session: true, judge: async () => { throw new Error("judge ECONNRESET"); } }, at("2026-11-10 12:00")))[0];
+	jobs.writeJobs(store, [{ name: "judged", enabled: true, every: "1m", next_fire: "2026-11-10 12:00", action: { kind: "prompt", text: "hello" }, judge: "on", judge_prompt: "judge it", quiet: false }]);
+	const line = (await jobs.runDue(store, { session: true, judge: async () => { throw new Error("judge ECONNRESET"); } }, at("2026-11-10 12:00")))[0];
 	ok(line.startsWith("fail judged"), line);
 	ok(line.includes("judge ECONNRESET"), line);
 	strictEqual(readFileSync(process.env.RETRY_CALLS, "utf8"), "x");
@@ -621,9 +624,10 @@ await check("setup fills an empty inbox from the template and keeps an existing 
 	strictEqual(readFileSync(join(home, "rules.yaml"), "utf8"), before);
 	home = mkdtempSync(join(tmpdir(), "inbox-fresh-"));
 	process.env.WAYNE_INBOX_DIR = home;
+	store = openStore(home);
 	const out = await run("setup");
 	ok(out.includes("created") && out.includes("tools: ok"), out);
-	const names = jobs.readJobs().map((j) => `${j.name}:${j.enabled === false ? "off" : j.next_fire ? "due" : "?"}`);
+	const names = jobs.readJobs(store).map((j) => `${j.name}:${j.enabled === false ? "off" : j.next_fire ? "due" : "?"}`);
 	deepStrictEqual(names, ["agent-probe:due", "github-prs:off", "teams-digest:off"]);
 	strictEqual(readFileSync(join(home, "cursors", "session-push.id"), "utf8"), "0\n");
 });

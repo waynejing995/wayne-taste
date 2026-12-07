@@ -10,7 +10,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BIN_DIR, nextFire, onPath, readJobs, writeJobs, type Job } from "./jobs.ts";
-import { InboxError, inboxFile, readTsv, stamp, withRulesLock } from "./ledger.ts";
+import { InboxError, readTsv, stamp, withRulesLock } from "./ledger.ts";
+import type { InboxStore } from "./store.ts";
 
 export const TEMPLATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates", "rules.yaml");
 /** Node the `inbox` launcher needs: stripTypeScriptTypes and module.register. */
@@ -18,31 +19,31 @@ const NODE_MIN = [22, 13];
 /** What a shell job's program needs beyond itself. */
 const NEEDS: Record<string, string[]> = { "watch-prs.sh": ["gh", "jq"], "pr-ready.sh": ["gh", "jq"], inbox: ["node", "bash"] };
 
-export function isSetUp(): boolean {
-	return fs.existsSync(inboxFile("rules.yaml"));
+export function isSetUp(store: InboxStore): boolean {
+	return fs.existsSync(store.file("rules.yaml"));
 }
 
 /** Directory, cursors and rules.yaml. Idempotent; returns what it created. */
-export function initInbox(): string[] {
+export function initInbox(store: InboxStore): string[] {
 	const made: string[] = [];
-	fs.mkdirSync(inboxFile("cursors"), { recursive: true });
-	const rules = inboxFile("rules.yaml");
+	fs.mkdirSync(store.file("cursors"), { recursive: true });
+	const rules = store.file("rules.yaml");
 	if (!fs.existsSync(rules)) {
 		fs.copyFileSync(TEMPLATE, rules, fs.constants.COPYFILE_EXCL);
 		made.push(`created ${rules} from the template`);
 	}
-	const push = inboxFile("cursors", "session-push.id");
+	const push = store.file("cursors", "session-push.id");
 	if (!fs.existsSync(push)) {
-		const max = readTsv(inboxFile("ledger.tsv")).reduce((m, r) => Math.max(m, Number(r.id) || 0), 0);
+		const max = readTsv(store.file("ledger.tsv")).reduce((m, r) => Math.max(m, Number(r.id) || 0), 0);
 		fs.writeFileSync(push, `${max}\n`);
 		made.push(`started ${push} at row ${max}`);
 	}
-	withRulesLock(() => {
-		const jobs = readJobs();
+	withRulesLock(store, () => {
+		const jobs = readJobs(store);
 		const fresh = jobs.filter((j) => j.enabled !== false && !j.next_fire);
 		for (const j of fresh) j.next_fire = stamp(nextFire(j, new Date()));
 		if (fresh.length) {
-			writeJobs(jobs);
+			writeJobs(store, jobs);
 			made.push(`scheduled ${fresh.map((j) => `${j.name} (next ${j.next_fire})`).join(", ")}`);
 		}
 	});
@@ -55,7 +56,7 @@ function nodeVersion(): string | undefined {
 }
 
 /** The programs an enabled job needs that this machine lacks, as `job: what`. */
-export function missingTools(jobs: Job[] = readJobs()): string[] {
+export function missingTools(store: InboxStore, jobs: Job[] = readJobs(store)): string[] {
 	const found = (name: string) => (path.isAbsolute(name) ? fs.existsSync(name) : !!onPath(name) || fs.existsSync(path.join(BIN_DIR, name)));
 	const missing: string[] = [];
 	const version = nodeVersion();
@@ -78,13 +79,13 @@ export function missingTools(jobs: Job[] = readJobs()): string[] {
 }
 
 /** `inbox setup`: init, then fail loud on a missing tool. */
-export function setup(): string {
-	const made = initInbox();
-	const missing = missingTools();
-	const jobs = readJobs()
+export function setup(store: InboxStore): string {
+	const made = initInbox(store);
+	const missing = missingTools(store);
+	const jobs = readJobs(store)
 		.map((j) => `${j.name}${j.enabled === false ? " (disabled)" : ` next ${j.next_fire}`}`)
 		.join(", ");
-	const lines = [made.length ? made.join("\n") : `${inboxFile()} is already set up`, `jobs: ${jobs || "none"}`];
+	const lines = [made.length ? made.join("\n") : `${store.dir} is already set up`, `jobs: ${jobs || "none"}`];
 	if (missing.length) throw new InboxError(`${lines.join("\n")}\nmissing:\n${missing.map((m) => `  ${m}`).join("\n")}\nInstall them, or \`inbox schedule disable <job>\`, then run setup again.`);
 	lines.push("tools: ok", "Jobs run while an omp or pi session with the m365 plugin is open; `/inbox watch` there delivers the cards.");
 	return lines.join("\n");

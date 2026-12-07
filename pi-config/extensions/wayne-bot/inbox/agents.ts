@@ -13,14 +13,16 @@
  */
 import { spawn as spawnProcess, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import YAML from "yaml";
 import { followPane, legacyReported, resolveAsks } from "./cli/agents.ts";
 import { readObserved, updateObserved, type Observed } from "./cli/observed.ts";
 import { resultOf } from "./cli/probe.ts";
+import type { InboxStore } from "./cli/store.ts";
 
 export interface Deps {
-	dir: string;
+	store: InboxStore;
 	readRules?: typeof fs.readFileSync;
 	inbox: (args: string[]) => Promise<string>;
 	spawn?: typeof spawnProcess;
@@ -70,7 +72,7 @@ const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", "-o", "
 /** The remote end: create the file, print `#start <offset> <inode>`, then stream from the offset. */
 function remoteCommand(offset: number): string {
 	if (!Number.isSafeInteger(offset) || offset < 0) throw new Error(`bad remote offset: ${offset}`);
-	return `f=\${WAYNE_INBOX_DIR:-$HOME/.wayne/inbox}/agent-events.jsonl; mkdir -p "\${f%/*}"; touch "$f"; o=${offset}; [ "$(stat -c %s "$f")" -lt "$o" ] && o=0; echo "#start $o $(stat -c %i "$f")"; exec tail -c +$((o+1)) -F "$f"`;
+	return `f=$HOME/.wayne/inbox/agent-events.jsonl; mkdir -p "\${f%/*}"; touch "$f"; o=${offset}; [ "$(stat -c %s "$f")" -lt "$o" ] && o=0; echo "#start $o $(stat -c %i "$f")"; exec tail -c +$((o+1)) -F "$f"`;
 }
 
 /** The phase an event puts the session in. `started` keeps the phase unless the session was gone; `hb` (older reporters) and `ended` say none. */
@@ -83,6 +85,7 @@ export function readEntries(text: string): Entry[] {
 }
 
 export class AgentTailer {
+	private readonly store: InboxStore;
 	private readonly eventsFile: string;
 	private readonly cursorFile: string;
 	private readonly rulesFile: string;
@@ -106,9 +109,10 @@ export class AgentTailer {
 
 	constructor(deps: Deps) {
 		this.deps = deps;
-		this.eventsFile = path.join(deps.dir, "agent-events.jsonl");
-		this.cursorFile = path.join(deps.dir, "cursors", "agent-events.json");
-		this.rulesFile = path.join(deps.dir, "rules.yaml");
+		this.store = deps.store;
+		this.eventsFile = path.join(os.homedir(), ".wayne", "inbox", "agent-events.jsonl");
+		this.cursorFile = deps.store.file("cursors", "agent-events.json");
+		this.rulesFile = deps.store.file("rules.yaml");
 		this.inbox = deps.inbox;
 		this.spawn = deps.spawn ?? spawnProcess;
 		this.now = deps.now ?? Date.now;
@@ -192,7 +196,7 @@ export class AgentTailer {
 				: `disconnected${this.linkDown.has(stream.host) ? ` (${this.linkDown.get(stream.host)})` : ""}`;
 			lines.push(`  ${stream.host}: offset ${this.hosts[stream.host]?.offset ?? 0}, ${link}`);
 		}
-		const watches = readObserved().watches;
+		const watches = readObserved(this.store).watches;
 		for (const entry of this.entries) {
 			const seen = watches[entry.name];
 			lines.push(`  ${entry.name}@${entry.host}: ${seen ? `${seen.phase}, seen by ${seen.by} at ${new Date(seen.at).toISOString()}` : "not seen yet"}`);
@@ -379,19 +383,20 @@ export class AgentTailer {
 	private async apply(ev: Event, host: string): Promise<void> {
 		const phase = PHASE[ev.type];
 		if (!phase && ev.type !== "started") return;
-		const first = this.match(readObserved().watches, ev, host);
+		const first = this.match(readObserved(this.store).watches, ev, host);
 		if (!first) return;
 		const at = Date.parse(ev.ts) || this.now();
 		const turnEnd = ev.type === "result" || ev.type === "idle";
+		const readResult = this.deps.result ?? ((entry: Entry) => resultOf(this.store, entry));
 		// Read before the record's lock is taken: it can wait on ssh. Only use a probed retro flag for the same version.
 		let found;
 		if (turnEnd && ev.result?.version) {
 			const eventResult = ev.result;
-			const probed = typeof eventResult.retro === "boolean" ? undefined : await (this.deps.result ?? resultOf)(first);
+			const probed = typeof eventResult.retro === "boolean" ? undefined : await readResult(first);
 			found = { version: eventResult.version, status: eventResult.status, open: eventResult.open ?? "", mtime: 0,
 				retro: typeof eventResult.retro === "boolean" ? eventResult.retro : probed?.version === eventResult.version && probed.retro };
-		} else if (turnEnd) found = await (this.deps.result ?? resultOf)(first);
-		await updateObserved(async (state) => {
+		} else if (turnEnd) found = await readResult(first);
+		await updateObserved(this.store, async (state) => {
 			// `inbox agent add` bound the records anew while the RESULT was read: the line is read again.
 			if (this.match(state.watches, ev, host) !== first) throw new Error(`${first.name}: its session changed while seq ${ev.seq} was read`);
 			const entry = first;
@@ -406,15 +411,15 @@ export class AgentTailer {
 			// the pane by its id, so an entry written as a tmux target (`work:1.0`) stays as it was typed, and an event
 			// of another mux (a session inside tmux inside a tern block names the outer block too) moves nothing.
 			if (ev.pane && ev.mux === entry.mux && ev.pane !== String(entry.pane) && (entry.mux !== "tmux" || /^%\d+$/.test(String(entry.pane)))) {
-				followPane(entry.name, ev.pane);
+				followPane(this.store, entry.name, ev.pane);
 				this.warn(`${entry.name}: session ${ev.session} is in ${entry.mux} pane ${ev.pane} now (was ${entry.pane}); the watch follows it`);
 				entry.pane = ev.pane;
 			}
-			if (prev?.phase === "asking" && next.phase !== "asking") resolveAsks(entry.name);
+			if (prev?.phase === "asking" && next.phase !== "asking") resolveAsks(this.store, entry.name);
 			if (found) {
 				const text = (ev.text ?? "").length <= 1500 ? (ev.text ?? "") : `\u2026${(ev.text ?? "").slice(-1499)}`;
 				let made = false;
-				if (found.status && found.version && !legacyReported(entry.name, found.mtime)) {
+				if (found.status && found.version && !legacyReported(this.store, entry.name, found.mtime)) {
 					const open = found.open ? ` Open: ${found.open}.` : "";
 					const out = await this.add(entry, `agents:${entry.name}:result:${found.version}`, "result", found.status, `RESULT status: ${found.status}${found.retro ? " (retro)" : ""}.${open} Last output: ${text}`, ev.result?.path ?? "");
 					made = out.startsWith("do ") || out.startsWith("notify ");

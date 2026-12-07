@@ -40,6 +40,7 @@ mkdirSync(OUT, { recursive: true });
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const jobs = await jiti.import("../../inbox/cli/jobs.ts");
 const { readTsv, stamp } = await jiti.import("../../inbox/cli/ledger.ts");
+const { openStore } = await jiti.import("../../inbox/cli/store.ts");
 const { checkDigest } = await jiti.import("../../inbox/cli/digest.ts");
 
 // The agent the runner calls: this checkout's extension only (the installed plugin may be another tree), plus the
@@ -72,15 +73,14 @@ function inbox(home, args, env = {}) {
 }
 
 function digestJob(home) {
-	process.env.WAYNE_INBOX_DIR = home;
-	return jobs.readJobs().find((j) => j.name === "teams-digest");
+	return jobs.readJobs(openStore(home)).find((j) => j.name === "teams-digest");
 }
 
 function editDigest(home, fn) {
-	process.env.WAYNE_INBOX_DIR = home;
-	const all = jobs.readJobs();
+	const store = openStore(home);
+	const all = jobs.readJobs(store);
 	fn(all.find((j) => j.name === "teams-digest"), all);
-	jobs.writeJobs(all);
+	jobs.writeJobs(store, all);
 }
 
 /** One step: snapshot, act, snapshot; the evidence lands in OUT/<box>/<step>/. */

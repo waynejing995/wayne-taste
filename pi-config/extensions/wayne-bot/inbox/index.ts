@@ -32,6 +32,7 @@
  */
 import * as fs from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { defaultBotSlug, findBot, leaseIds } from "../bots/registry.ts";
 import { card, statusCard, type Row } from "./card.ts";
 import { dispatchPrompt } from "./dispatch-prompt.ts";
 import { inbox as inboxCli } from "./cli/main.ts";
@@ -39,22 +40,24 @@ import { KILL_VERB, killGuard, type AgentEntry } from "./cli/agents.ts";
 import { widgetLines } from "./cli/jobs.ts";
 import { AGENT_LIST, readList } from "./cli/lists.ts";
 import { initInbox, isSetUp } from "./cli/setup.ts";
+import { openStore, type InboxStore } from "./cli/store.ts";
 import { checkThens, openThenLines } from "./cli/thens.ts";
 import { AgentTailer } from "./agents.ts";
 import { setStatusPart } from "../core/status-row.ts";
 import { claim, describeOwner, type WatchLease } from "pi-ext-m365/lease";
 import { renderSchedule, runSessionJobs } from "./schedule.ts";
-import { DIR, LAUNCHER, LEASE_ID, LEDGER, PUSHED, readCursor, readRows, writeCursor } from "./delivery.ts";
-import { inboxTools } from "../mcp/inbox.ts";
+import { LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "./delivery.ts";
+import { makeInboxTools } from "../mcp/inbox.ts";
 
-/** The scheduler's lease: one job runner per inbox directory, machine and user. */
-const SCHED_ID = `wayne-inbox-schedule:${DIR}`;
 const BACKSTOP_MS = 60_000;
 
-export default function inbox(pi: ExtensionAPI) {
-	dispatchPrompt(pi, isSetUp);
+export default function inbox(pi: ExtensionAPI, store: InboxStore = openStore(findBot(defaultBotSlug()).inbox)) {
+	const leases = leaseIds({ id: "", name: "", enabled: true, home: "", inbox: store.dir });
+	const schedId = leases.heartbeat;
+	const leaseId = leases.home;
+	dispatchPrompt(pi, () => isSetUp(store));
 	// The inbox_* tools: the MCP server's definitions, run through bin/inbox as a child process (see mcp/inbox.ts).
-	for (const tool of inboxTools) pi.registerTool(tool as Parameters<ExtensionAPI["registerTool"]>[0]);
+	for (const tool of makeInboxTools(() => undefined)) pi.registerTool(tool as Parameters<ExtensionAPI["registerTool"]>[0]);
 	let lease: WatchLease | undefined;
 	let ctx: ExtensionContext | undefined;
 	let dirWatch: fs.FSWatcher | undefined;
@@ -86,9 +89,9 @@ export default function inbox(pi: ExtensionAPI) {
 	function scan(): void {
 		if (!lease) return;
 		try {
-			const cursor = readCursor() ?? 0;
+			const cursor = readCursor(store) ?? 0;
 			const known = Math.max(cursor, ...held.map((r) => Number(r.id)));
-			const fresh = readRows().filter((r) => Number(r.id) > known && PUSHED.has(r.action));
+			const fresh = readRows(store).filter((r) => Number(r.id) > known && PUSHED.has(r.action));
 			held.push(...fresh);
 			error = "";
 		} catch (e) {
@@ -104,10 +107,10 @@ export default function inbox(pi: ExtensionAPI) {
 		const rows = held;
 		held = [];
 		pi.sendMessage(
-			{ customType: "inbox", content: card(rows, LAUNCHER), display: true, details: { ids: rows.map((r) => r.id) } },
+			{ customType: "inbox", content: card(store, rows, LAUNCHER), display: true, details: { ids: rows.map((r) => r.id) } },
 			{ triggerTurn: rows.some((r) => r.action === "do") },
 		);
-		writeCursor(Math.max(...rows.map((r) => Number(r.id))));
+		writeCursor(store, Math.max(...rows.map((r) => Number(r.id))));
 	}
 
 	/**
@@ -124,7 +127,7 @@ export default function inbox(pi: ExtensionAPI) {
 		}
 		thenInFlight = true;
 		try {
-			const failed = (await checkThens({ gh })).filter((l) => l.startsWith("fail "));
+			const failed = (await checkThens(store, { gh })).filter((l) => l.startsWith("fail "));
 			if (failed.length) thenError = failed.join("; ").slice(0, 200);
 			else if (gh) thenError = "";
 		} catch (e) {
@@ -155,7 +158,7 @@ export default function inbox(pi: ExtensionAPI) {
 		tickInFlight = true;
 		try {
 			if (!sched) {
-				const got = await claimFor(schedCtx, SCHED_ID, "inbox scheduler");
+				const got = await claimFor(schedCtx, schedId, "inbox scheduler");
 				if (typeof got === "string") {
 					schedOwner = got;
 					return;
@@ -165,7 +168,7 @@ export default function inbox(pi: ExtensionAPI) {
 			}
 			await checkThenActions(true);
 			const c = schedCtx;
-			void runSessionJobs(c)
+			void runSessionJobs(store, c)
 				.then((lines) => {
 					for (const line of lines) {
 						const name = line.split(" ")[1] ?? "";
@@ -179,7 +182,7 @@ export default function inbox(pi: ExtensionAPI) {
 					schedError = `schedule: ${e instanceof Error ? e.message : String(e)}`;
 				})
 				.finally(() => {
-					if (schedCtx === c) renderSchedule(c.hasUI ? c.ui : undefined);
+					if (schedCtx === c) renderSchedule(store, c.hasUI ? c.ui : undefined);
 					renderStatus();
 				});
 		} catch (e) {
@@ -210,7 +213,7 @@ export default function inbox(pi: ExtensionAPI) {
 	}
 
 	function schedulerLine(): string {
-		if (!isSetUp()) return "Not set up: run /inbox setup.";
+		if (!isSetUp(store)) return "Not set up: run /inbox setup.";
 		if (sched) return "Scheduler: running here.";
 		if (schedOwner) return `Scheduler: runs in another session (${schedOwner}).`;
 		return "Scheduler: not running in this session.";
@@ -218,17 +221,17 @@ export default function inbox(pi: ExtensionAPI) {
 
 	async function start(c: ExtensionContext): Promise<string> {
 		if (lease) return "Inbox is already delivered to this session.";
-		if (!isSetUp()) throw new Error(`${DIR} is not set up: run /inbox setup first.`);
-		const got = await claimFor(c, LEASE_ID, "wayne inbox");
+		if (!isSetUp(store)) throw new Error(`${store.dir} is not set up: run /inbox setup first.`);
+		const got = await claimFor(c, leaseId, "wayne inbox");
 		if (typeof got === "string") throw new Error(`Inbox is already delivered to another session (${got}). Stop it there first.`);
 		lease = got;
 		ctx = c;
 		try {
 			// Cursors start at "now" (first delivery ever: what is already in the ledger is not news); the same init as `inbox setup`.
-			initInbox();
+			initInbox(store);
 			// Any event in the directory rescans: Bun reports a rename by the temp file's name, not ledger.tsv.
-			dirWatch = fs.watch(DIR, () => { scan(); void agents?.poke(); void checkThenActions(false); });
-			agents = new AgentTailer({ dir: DIR, inbox: inboxCli, onChange: renderStatus });
+			dirWatch = fs.watch(store.dir, () => { scan(); void agents?.poke(); void checkThenActions(false); });
+			agents = new AgentTailer({ store, inbox: (args) => inboxCli(args, store), onChange: renderStatus });
 			agents.start();
 			timer = setInterval(() => {
 				scan();
@@ -243,7 +246,7 @@ export default function inbox(pi: ExtensionAPI) {
 			throw e;
 		}
 		startScheduler(c);
-		return `Inbox: new notify/do rows in ${LEDGER} are delivered to this session.`;
+		return `Inbox: new notify/do rows in ${store.file("ledger.tsv")} are delivered to this session.`;
 	}
 
 	function stop(): void {
@@ -273,7 +276,7 @@ export default function inbox(pi: ExtensionAPI) {
 			try {
 				if (arg === "watch") c.ui.notify(await start(here), "info");
 				else if (arg === "setup") {
-					const out = await inboxCli(["setup"]);
+					const out = await inboxCli(["setup"], store);
 					startScheduler(here);
 					c.ui.notify(out, "info");
 				} else if (arg === "stop") {
@@ -281,14 +284,14 @@ export default function inbox(pi: ExtensionAPI) {
 					stop();
 					c.ui.notify(had ? "Inbox delivery stopped." : "This session does not deliver the inbox.", "info");
 				} else if (arg === "status") {
-					const open = readRows().filter((r) => r.state === "open" || r.state === "claimed");
+					const open = readRows(store).filter((r) => r.state === "open" || r.state === "claimed");
 					const problem = [error, schedError, thenError].filter(Boolean).join(" · ");
-					const jobs = isSetUp() ? widgetLines() : [];
+					const jobs = isSetUp(store) ? widgetLines(store) : [];
 					const head = [
-						`${lease ? "Delivering here" : "Not delivering here"}; cursor ${readCursor() ?? "unset"}; ${open.length} open/claimed rows.${problem ? ` ⚠ ${problem}` : ""}`,
+						`${lease ? "Delivering here" : "Not delivering here"}; cursor ${readCursor(store) ?? "unset"}; ${open.length} open/claimed rows.${problem ? ` ⚠ ${problem}` : ""}`,
 						schedulerLine(),
 						...jobs.map((j) => `- ${j}`),
-						...(isSetUp() ? openThenLines().map((l) => `- ${l}`) : []),
+						...(isSetUp(store) ? openThenLines(store).map((l) => `- ${l}`) : []),
 						...(agents ? [agents.describe()] : []),
 					].join("\n");
 					pi.sendMessage({ customType: "inbox-status", content: statusCard(head, open), display: true, details: {} }, { triggerTurn: false });
@@ -302,15 +305,15 @@ export default function inbox(pi: ExtensionAPI) {
 	// A watch ends only through `inbox agent close`.
 	pi.on("tool_call", (event) => {
 		const command = event.input.command;
-		if (event.toolName !== "bash" || typeof command !== "string" || !KILL_VERB.test(command) || !isSetUp()) return undefined;
-		const reason = killGuard(command, readList(AGENT_LIST) as unknown as AgentEntry[]);
+		if (event.toolName !== "bash" || typeof command !== "string" || !KILL_VERB.test(command) || !isSetUp(store)) return undefined;
+		const reason = killGuard(command, readList(store, AGENT_LIST) as unknown as AgentEntry[]);
 		return reason ? { block: true, reason } : undefined;
 	});
 	// Jobs run while a session with a UI is open. Print runs (-p) start nothing, so a headless job never recurses.
 	pi.on("session_start", async (_event, c) => {
 		if (!c.hasUI) return;
-		if (!isSetUp()) {
-			c.ui.notify(`Inbox: ${DIR} is not set up, so no jobs run and nothing is delivered. Run /inbox setup.`, "warning");
+		if (!isSetUp(store)) {
+			c.ui.notify(`Inbox: ${store.dir} is not set up, so no jobs run and nothing is delivered. Run /inbox setup.`, "warning");
 			return;
 		}
 		startScheduler(c);

@@ -256,7 +256,7 @@ case $mux in tern|tmux)
 esac
 if [ "$count" = 1 ]; then
   events=0
-  log=${WAYNE_INBOX_DIR:-$HOME/.wayne/inbox}/agent-events.jsonl
+  log=$HOME/.wayne/inbox/agent-events.jsonl
   # The session id is the part of the file name after the last `_`, as the reporter sends it.
   sid=${session##*/} sid=${sid%.jsonl} sid=${sid##*_}
   [ -n "$sid" ] && [ -f "$log" ] && events=$(grep -cF "\"session\":\"$sid\"" "$log")

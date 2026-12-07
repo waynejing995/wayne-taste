@@ -4,13 +4,15 @@
  * Every command returns its stdout text. A data or usage error is an InboxError: `Error: <message>` on stderr, exit 1.
  */
 import * as fs from "node:fs";
+import { BotConfigError, BotNotFound } from "../../bots/registry.ts";
 import { addAgent, closeAgent, listAgents, MUXES, readAgents, recordAgentRow } from "./agents.ts";
 import { actionLine, checkName, dueJobs, execAction, findJob, finishFire, KINDS, makeDue, needsSession, nextFire, parseAction, readJobs, runDue, validateWhen, widgetLines, writeJobs, type Job } from "./jobs.ts";
-import { addEvent, compact, doneRows, guardVerdict, InboxError, inboxFile, listRows, places, recordDirect, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
+import { addEvent, compact, doneRows, guardVerdict, InboxError, listRows, places, recordDirect, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
 import { dropFact, FACT_KINDS, listFacts, pruneFacts, upsertFact } from "./facts.ts";
 import { probeAgents, resultOf } from "./probe.ts";
 import { migrateRules, migrateRulesText } from "./migrate-rules.ts";
 import { setup } from "./setup.ts";
+import { cliStore, type InboxStore } from "./store.ts";
 import { addThen, checkThens, guardDone, openThenLines, thenDone } from "./thens.ts";
 import { sweep } from "./sweep.ts";
 import { dispatch } from "./dispatch.ts";
@@ -43,7 +45,7 @@ interface Command {
 	/** Positional names; a trailing `...` takes the rest (at least one). */
 	args?: string[];
 	opts?: Record<string, Opt>;
-	run: (p: Parsed) => string | Promise<string>;
+	run: (p: Parsed, store: InboxStore) => string | Promise<string>;
 }
 
 const KEY_HELP = "stable id, so recording the same thing twice keeps one row";
@@ -51,19 +53,19 @@ const direct = (tag: string, action: string, source: string): Command => ({
 	help: tag === "ask-wayne" ? "A question only the user can answer: an `ask-wayne` notify row, open until `done`." : "A decision or rule seen in Teams: a `teams-fact` log row (no card).",
 	args: ["text"],
 	opts: { key: { required: true, help: KEY_HELP }, source: { default: source }, note: { default: "" }, link: { default: "" } },
-	run: (p) => recordDirect(tag, action, p.opts.key!, p.args[0], p.opts.source!, p.opts.note, p.opts.link),
+	run: (p, store) => recordDirect(store, tag, action, p.opts.key!, p.args[0], p.opts.source!, p.opts.note, p.opts.link),
 });
 const toggle = (enabled: boolean): Command => ({
 	help: enabled ? "Turn a job on; it next fires at its next cron minute or one interval from now." : "Turn a job off; it keeps its place in the list.",
 	args: ["name"],
-	run: (p) =>
-		withRulesLock(() => {
-			const jobs = readJobs();
+	run: (p, store) =>
+		withRulesLock(store, () => {
+			const jobs = readJobs(store);
 			const job = findJob(jobs, p.args[0]);
 			job.enabled = enabled;
 			job.next_fire = enabled ? stamp(nextFire(job, new Date())) : undefined;
 			if (!enabled) delete job.next_fire;
-			writeJobs(jobs);
+			writeJobs(store, jobs);
 			return `${enabled ? "enabled" : "disabled"} ${job.name}${enabled ? ` next ${job.next_fire}` : ""}`;
 		}),
 });
@@ -80,52 +82,52 @@ const COMMANDS: Record<string, Command> = {
 			note: { default: "" },
 			link: { default: "" },
 		},
-		run: (p) => p.opts.source === "agents"
-			? recordAgentRow({ source: p.opts.source, place: p.opts.place!, key: p.opts.key!, subject: p.opts.subject!, fields: p.many.field, note: p.opts.note, link: p.opts.link })
-			: addEvent({ source: p.opts.source!, place: p.opts.place!, key: p.opts.key!, subject: p.opts.subject!, fields: p.many.field, note: p.opts.note, link: p.opts.link }),
+		run: (p, store) => p.opts.source === "agents"
+			? recordAgentRow(store, { source: p.opts.source, place: p.opts.place!, key: p.opts.key!, subject: p.opts.subject!, fields: p.many.field, note: p.opts.note, link: p.opts.link })
+			: addEvent(store, { source: p.opts.source!, place: p.opts.place!, key: p.opts.key!, subject: p.opts.subject!, fields: p.many.field, note: p.opts.note, link: p.opts.link }),
 	},
 	set: {
 		help: "Edit live rows in place (state, owner, note).",
 		args: ["ids..."],
 		opts: { state: { choices: STATES }, owner: { help: "who handles it; empty clears" }, note: {} },
-		run: (p) => setRows(p.args, { state: p.opts.state, owner: p.opts.owner, note: p.opts.note }),
+		run: (p, store) => setRows(store, p.args, { state: p.opts.state, owner: p.opts.owner, note: p.opts.note }),
 	},
 	then: {
 		help: "Attach a deferred action to a live row: when the trigger happens, a `do` card says you owe it. Triggers: pr-merged:<owner/repo>#<n>, gh-run:<owner/repo>:<run-id>, agent-result:<name>, at:<YYYY-MM-DD HH:MM>.",
 		args: ["row-id", "action..."],
 		opts: { when: { required: true, help: "the trigger" } },
-		run: async (p) => {
+		run: async (p, store) => {
 			const when = p.opts.when!;
 			let baseline: { version: string } | undefined;
 			if (when.startsWith("agent-result:")) {
-				const watched = readAgents().find((a) => a.name === when.slice("agent-result:".length));
+				const watched = readAgents(store).find((a) => a.name === when.slice("agent-result:".length));
 				if (watched) {
-					const version = (await resultOf(watched)).version;
+					const version = (await resultOf(store, watched)).version;
 					if (version) baseline = { version };
 				}
 			}
-			return addThen(p.args[0], when, p.args.slice(1).join(" "), { baseline });
+			return addThen(store, p.args[0], when, p.args.slice(1).join(" "), { baseline });
 		},
 	},
 	"then check": {
 		help: "Fire the then-actions whose trigger happened, and remind a fired one once per check: 10 minutes, 1 hour, 4 hours, then every 24 hours after its last card (the scheduler runs this every minute).",
-		run: async () => (await checkThens({ gh: true })).join("\n"),
+		run: async (_p, store) => (await checkThens(store, { gh: true })).join("\n"),
 	},
 	"then-done": {
 		help: "Close one then-action (after doing it, or to cancel it).",
 		args: ["row-id", "n"],
 		opts: { note: { default: "" } },
-		run: (p) => thenDone(p.args[0], p.args[1], p.opts.note),
+		run: (p, store) => thenDone(store, p.args[0], p.args[1], p.opts.note),
 	},
 	sweep: {
 		help: "Print findings about fired thens left open for more than a day. `--apply` records each once; the default changes nothing and never closes a row.",
 		opts: { apply: { flag: true, help: "record the findings" } },
-		run: (p) => sweep(p.flags.apply),
+		run: (p, store) => sweep(store, p.flags.apply),
 	},
 	compact: {
 		help: "Print live log row counts by tag. `--apply` archives them; the default changes nothing.",
 		opts: { apply: { flag: true, help: "archive live log rows" } },
-		run: (p) => compact(p.flags.apply),
+		run: (p, store) => compact(store, p.flags.apply),
 	},
 	ask: direct("ask-wayne", "notify", "coordinator"),
 	fact: {
@@ -138,12 +140,12 @@ const COMMANDS: Record<string, Command> = {
 			note: { default: "", help: "chat, who, and time" },
 			expires: { help: "YYYY-MM-DD; omit to keep an existing expiry" },
 		},
-		run: (p) => upsertFact(p.opts.kind!, p.opts.key!, p.args[0], [p.opts.source, p.opts.note].filter(Boolean).join(" "), stamp(), p.opts.expires),
+		run: (p, store) => upsertFact(store, p.opts.kind!, p.opts.key!, p.args[0], [p.opts.source, p.opts.note].filter(Boolean).join(" "), stamp(), p.opts.expires),
 	},
 	facts: {
 		help: "Print facts.md, or the entries matching --grep.",
 		opts: { grep: { default: "" } },
-		run: (p) => listFacts(p.opts.grep),
+		run: (p, store) => listFacts(store, p.opts.grep),
 	},
 	"facts prune": {
 		help: "Move expired facts.md entries and superseded lines into facts-archive.md. `--dry-run` prints the same summary and writes nothing.",
@@ -151,12 +153,12 @@ const COMMANDS: Record<string, Command> = {
 			"dry-run": { flag: true, help: "print the summary; write nothing" },
 			today: { help: "YYYY-MM-DD compared against expires; default: local date" },
 		},
-		run: (p) => pruneFacts({ dryRun: !!p.flags["dry-run"], today: p.opts.today }),
+		run: (p, store) => pruneFacts(store, { dryRun: !!p.flags["dry-run"], today: p.opts.today }),
 	},
 	"fact-drop": {
 		help: "Remove one fact by key, or by kind:key.",
 		args: ["key"],
-		run: (p) => dropFact(p.args[0]),
+		run: (p, store) => dropFact(store, p.args[0]),
 	},
 	done: {
 		help: "Finish rows: move them from the ledger into archive.tsv. A row of a session that stopped without a new RESULT needs --verdict and --note; waiting-user keeps it live as an ask-wayne row.",
@@ -166,20 +168,20 @@ const COMMANDS: Record<string, Command> = {
 			verdict: { choices: VERDICTS, help: "for a stopped session's row: what was done about it (needs --note)" },
 			force: { flag: true, help: "also close the rows' fired, open then-actions (needs --note)" },
 		},
-		run: (p) => {
+		run: (p, store) => {
 			// Before guardDone: --force closes thens, and a refusal must change nothing.
-			const kept = guardVerdict(p.args, p.opts.verdict, p.opts.note);
+			const kept = guardVerdict(store, p.args, p.opts.verdict, p.opts.note);
 			// A row waiting-user keeps live keeps its thens too.
-			guardDone(p.args.filter((id) => !kept.includes(id)), !!p.flags.force, p.opts.note);
-			return doneRows(p.args, p.opts.note, p.opts.verdict);
+			guardDone(store, p.args.filter((id) => !kept.includes(id)), !!p.flags.force, p.opts.note);
+			return doneRows(store, p.args, p.opts.note, p.opts.verdict);
 		},
 	},
 	ls: {
 		help: "Matching live rows as TSV with a header, then one `# then …` line per open then-action.",
 		opts: { state: { many: true, choices: STATES }, owner: {}, subject: {} },
-		run: (p) => [listRows({ states: p.many.state, owner: p.opts.owner, subject: p.opts.subject }).replace(/\n$/, ""), ...openThenLines().map((l) => `# ${l}`)].join("\n") + "\n",
+		run: (p, store) => [listRows(store, { states: p.many.state, owner: p.opts.owner, subject: p.opts.subject }).replace(/\n$/, ""), ...openThenLines(store).map((l) => `# ${l}`)].join("\n") + "\n",
 	},
-	places: { help: "The places rules.yaml lists under SOURCE, one per line.", args: ["source"], run: (p) => places(p.args[0]) },
+	places: { help: "The places rules.yaml lists under SOURCE, one per line.", args: ["source"], run: (p, store) => places(store, p.args[0]) },
 	"agent add": {
 		help: "Watch the agent session running in a pane. It probes the pane first (a missing pane, or one with no agent process, is refused) and prints what it attached to: agent pid, session, phase, RESULT, and how many reporter events that session has. With --row and --then, the session's next RESULT fires that plan on the row. A second add of the same name replaces it.",
 		args: ["name"],
@@ -193,7 +195,7 @@ const COMMANDS: Record<string, Command> = {
 			goal: { default: "", help: "one line: what it was asked to do" },
 			thread: { default: "", help: "the personal-channel thread its progress goes to (a root message id); default: the thread bound to agent:<name>, else a new one" },
 		},
-		run: (p) => addAgent({ name: p.args[0], mux: p.opts.mux!, pane: p.opts.pane!, row: p.opts.row, then: p.opts.then, host: p.opts.host, result: p.opts.result, goal: p.opts.goal, thread: p.opts.thread || undefined }),
+		run: (p, store) => addAgent(store, { name: p.args[0], mux: p.opts.mux!, pane: p.opts.pane!, row: p.opts.row, then: p.opts.then, host: p.opts.host, result: p.opts.result, goal: p.opts.goal, thread: p.opts.thread || undefined }),
 	},
 	"agent close": {
 		help: "End a watch. Without --ack it probes the session, prints its state, RESULT and open thens, and closes nothing; with --ack it closes a gone session and marks a live idle one for removal once its pane is gone.",
@@ -202,9 +204,9 @@ const COMMANDS: Record<string, Command> = {
 			ack: { help: "the RESULT version the report printed (`none` for no RESULT): what you read" },
 			note: { help: "what you verified; required with --ack" },
 		},
-		run: (p) => closeAgent(p.args[0], { ack: p.opts.ack, note: p.opts.note }),
+		run: (p, store) => closeAgent(store, p.args[0], { ack: p.opts.ack, note: p.opts.note }),
 	},
-	"agent ls": { help: "Watched sessions: name, mux, host, pane, result, since, goal, phase (as last observed, plus ` closing`).", run: () => listAgents() },
+	"agent ls": { help: "Watched sessions: name, mux, host, pane, result, since, goal, phase (as last observed, plus ` closing`).", run: (_p, store) => listAgents(store) },
 	dispatch: {
 		help: "Launch a delegated session from a brief that meets _shared/task-prompt.md on tern, herdr, hc or tmux, locally or with --host; wait until its agent is up; register it with the post-done wayne-compress retro round armed on --row. --dry-run prints the commands and runs none.",
 		opts: {
@@ -223,8 +225,8 @@ const COMMANDS: Record<string, Command> = {
 			template: { default: "", help: "the task-prompt template (default: the repository's _shared/task-prompt.md)" },
 			"startup-timeout": { default: "60", help: "seconds to wait for the agent to show" },
 		},
-		run: (p) =>
-			dispatch({
+		run: (p, store) =>
+			dispatch(store, {
 				brief: p.opts.brief!,
 				name: p.opts.name!,
 				mux: p.opts.mux!,
@@ -248,7 +250,7 @@ const COMMANDS: Record<string, Command> = {
 			"digest-min": { default: "30", help: "minutes between progress digests" },
 			"no-digest": { flag: true, help: "skip the progress digest this run" },
 		},
-		run: (p) => probeAgents({ stallMin: minutes(p.opts["stall-min"]!, "--stall-min"), digestMin: minutes(p.opts["digest-min"]!, "--digest-min"), noDigest: p.flags["no-digest"] }),
+		run: (p, store) => probeAgents(store, { stallMin: minutes(p.opts["stall-min"]!, "--stall-min"), digestMin: minutes(p.opts["digest-min"]!, "--digest-min"), noDigest: p.flags["no-digest"] }),
 	},
 	"schedule add": {
 		help: "Register a job. It first fires at its next cron minute or one interval from now.",
@@ -266,7 +268,7 @@ const COMMANDS: Record<string, Command> = {
 			quiet: { flag: true, help: "a successful fire records no ledger row (only a failure does)" },
 			disabled: { flag: true, help: "register it turned off" },
 		},
-		run: (p) => {
+		run: (p, store) => {
 			const name = checkName(p.args[0]);
 			const judgePrompt = p.opts["judge-prompt"]!.trim();
 			if (p.opts.judge === "on" && !judgePrompt) throw new InboxError("--judge on needs --judge-prompt");
@@ -286,18 +288,18 @@ const COMMANDS: Record<string, Command> = {
 				if (!Number.isInteger(job.timeout) || job.timeout < 1) throw new InboxError("--timeout must be a whole number of seconds");
 			}
 			if (job.enabled) job.next_fire = stamp(nextFire(job, new Date()));
-			withRulesLock(() => {
-				const jobs = readJobs();
+			withRulesLock(store, () => {
+				const jobs = readJobs(store);
 				if (jobs.some((j) => j.name === name)) throw new InboxError(`${name} is already registered; remove it first`);
-				writeJobs([...jobs, job]);
+				writeJobs(store, [...jobs, job]);
 			});
 			return job.enabled ? `added ${name} next ${job.next_fire}` : `added ${name} (disabled)`;
 		},
 	},
 	"schedule ls": {
 		help: "Jobs: name, when, next fire, last result, action.",
-		run: () => {
-			const jobs = readJobs();
+		run: (_p, store) => {
+			const jobs = readJobs(store);
 			if (!jobs.length) return "(no scheduled jobs)";
 			return jobs
 				.map((j) => {
@@ -311,11 +313,11 @@ const COMMANDS: Record<string, Command> = {
 	"schedule rm": {
 		help: "Remove a job.",
 		args: ["name"],
-		run: (p) =>
-			withRulesLock(() => {
-				const jobs = readJobs();
+		run: (p, store) =>
+			withRulesLock(store, () => {
+				const jobs = readJobs(store);
 				findJob(jobs, p.args[0]);
-				writeJobs(jobs.filter((j) => j.name !== p.args[0]));
+				writeJobs(store, jobs.filter((j) => j.name !== p.args[0]));
 				return `removed ${p.args[0]}`;
 			}),
 	},
@@ -324,35 +326,35 @@ const COMMANDS: Record<string, Command> = {
 	"schedule run": {
 		help: "Run due shell and prompt jobs (a tool or judged job waits for the live session). --job NAME runs one now.",
 		opts: { due: { flag: true }, job: {} },
-		run: async (p) => {
+		run: async (p, store) => {
 			if (p.flags.due === (p.opts.job !== undefined)) throw new InboxError("give exactly one of --due and --job");
-			if (p.opts.job !== undefined) makeDue(p.opts.job);
-			return (await runDue({ session: false })).join("\n");
+			if (p.opts.job !== undefined) makeDue(store, p.opts.job);
+			return (await runDue(store, { session: false })).join("\n");
 		},
 	},
 	"schedule pending": {
 		help: "Due jobs: name, `session` or `timer`, widget line.",
-		run: () => dueJobs(readJobs(), new Date()).map((j) => `${j.name}\t${needsSession(j) ? "session" : "timer"}\t${widgetLines([j])[0]}`).join("\n"),
+		run: (_p, store) => dueJobs(readJobs(store), new Date()).map((j) => `${j.name}\t${needsSession(j) ? "session" : "timer"}\t${widgetLines(store, [j])[0]}`).join("\n"),
 	},
-	"schedule show": { help: "One job as JSON.", args: ["name"], run: (p) => JSON.stringify(findJob(readJobs(), p.args[0])) },
-	"schedule exec": { help: "Run a shell or prompt action and print its output. Records nothing.", args: ["name"], run: (p) => execAction(p.args[0]) },
+	"schedule show": { help: "One job as JSON.", args: ["name"], run: (p, store) => JSON.stringify(findJob(readJobs(store), p.args[0])) },
+	"schedule exec": { help: "Run a shell or prompt action and print its output. Records nothing.", args: ["name"], run: (p, store) => execAction(store, p.args[0]) },
 	"schedule finish": {
 		help: "Record one fire a session already ran, then advance the job.",
 		args: ["name"],
 		opts: { output: { required: true }, verdict: { choices: ["DISPATCHED", "FAIL", "INJECT", "SKIP"] }, summary: { default: "" }, error: { default: "" } },
-		run: (p) => finishFire(p.args[0], { output: p.opts.output!, verdict: p.opts.verdict, summary: p.opts.summary, error: p.opts.error }),
+		run: (p, store) => finishFire(store, p.args[0], { output: p.opts.output!, verdict: p.opts.verdict, summary: p.opts.summary, error: p.opts.error }),
 	},
-	"schedule widget": { help: "One line per job: name, next fire, last result.", run: () => widgetLines().join("\n") },
+	"schedule widget": { help: "One line per job: name, next fire, last result.", run: (_p, store) => widgetLines(store).join("\n") },
 	setup: {
 		help: "Make the inbox directory usable: rules.yaml from the template if missing, cursors, first fires; fail if an enabled job's tools are missing.",
-		run: () => setup(),
+		run: (_p, store) => setup(store),
 	},
 	"rules-migrate": {
 		help: "Rewrite the known old teams-digest prompt and add backfill_since. --dry-run prints the result without writing.",
 		opts: { "dry-run": { flag: true } },
-		run: (p) => {
-			if (!p.flags["dry-run"]) return migrateRules();
-			return migrateRulesText(fs.readFileSync(inboxFile("rules.yaml"), "utf8")).text;
+		run: (p, store) => {
+			if (!p.flags["dry-run"]) return migrateRules(store);
+			return migrateRulesText(fs.readFileSync(store.file("rules.yaml"), "utf8")).text;
 		},
 	},
 	"board list": {
@@ -487,19 +489,34 @@ function parse(name: string, cmd: Command, argv: string[]): Parsed {
 	return p;
 }
 
+function parseGlobalBot(argv: string[]): { bot?: string; rest: string[] } {
+	if (argv[0] === "--bot") {
+		if (argv.length < 2 || !argv[1]) throw new InboxError("Option '--bot' requires an argument.");
+		return { bot: argv[1], rest: argv.slice(2) };
+	}
+	if (argv[0]?.startsWith("--bot=")) {
+		const bot = argv[0].slice("--bot=".length);
+		if (!bot) throw new InboxError("Option '--bot' requires an argument.");
+		return { bot, rest: argv.slice(1) };
+	}
+	return { rest: argv };
+}
+
 /** Run one command line; the stdout text, or an InboxError. */
-export async function inbox(argv: string[]): Promise<string> {
-	const two = argv.slice(0, 2).join(" ");
-	const name = COMMANDS[two] ? two : argv[0];
+export async function inbox(argv: string[], store?: InboxStore): Promise<string> {
+	const { bot, rest: stripped } = parseGlobalBot(argv);
+	if (bot !== undefined && store !== undefined) throw new InboxError("--bot cannot be combined with an explicit store");
+	const two = stripped.slice(0, 2).join(" ");
+	const name = COMMANDS[two] ? two : stripped[0];
 	const cmd = name ? COMMANDS[name] : undefined;
 	if (!cmd) {
 		if (!name || name === "--help" || name === "-h") return overview();
-		throw new InboxError(`No such command '${argv.slice(0, 2).join(" ")}'.\n\n${overview()}`);
+		throw new InboxError(`No such command '${stripped.slice(0, 2).join(" ")}'.\n\n${overview()}`);
 	}
-	const rest = argv.slice(name.split(" ").length);
+	const rest = stripped.slice(name.split(" ").length);
 	const specs = cmd.opts ?? {};
 	if (rest.some((word, i) => word === "--help" && !rest.slice(0, i).includes("--") && !(i > 0 && specs[rest[i - 1].slice(2)] && !specs[rest[i - 1].slice(2)].flag))) return usage(name, cmd);
-	return cmd.run(parse(name, cmd, rest));
+	return cmd.run(parse(name, cmd, rest), store ?? cliStore({ bot }));
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -508,7 +525,7 @@ export async function main(argv: string[]): Promise<number> {
 		if (out) process.stdout.write(out.endsWith("\n") ? out : `${out}\n`);
 		return 0;
 	} catch (e) {
-		if (!(e instanceof InboxError)) throw e;
+		if (!(e instanceof InboxError || e instanceof BotConfigError || e instanceof BotNotFound)) throw e;
 		process.stderr.write(`Error: ${e.message}\n`);
 		return 1;
 	}

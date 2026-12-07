@@ -8,8 +8,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { addAgent, type AgentEntry, MUXES, readAgents } from "./agents.ts";
-import { InboxError, inboxFile, readTsv, recordDirect, STATES } from "./ledger.ts";
-import { runProbe } from "./probe.ts";
+import { InboxError, readTsv, recordDirect, STATES } from "./ledger.ts";
+import { runProbe, type Probe } from "./probe.ts";
+import type { InboxStore } from "./store.ts";
 
 export const MAX_BYTES = 4000;
 /** The UI flow's constant words, checked in the brief alongside the template's own steps and selector (see `templateRules`). */
@@ -73,8 +74,8 @@ export interface DispatchOpts {
 
 export interface DispatchDeps {
 	exec(argv: string[]): Promise<string>;
-	probe: typeof runProbe;
-	register: typeof addAgent;
+	probe(a: AgentEntry, want?: boolean, events?: boolean): Promise<Probe>;
+	register(a: { name: string; mux: string; pane: string; host?: string; result?: string; goal?: string; thread?: string; row?: string; then?: string }): Promise<string>;
 	sleep(ms: number): Promise<void>;
 	now(): number;
 }
@@ -283,17 +284,19 @@ function execArgv(argv: string[]): Promise<string> {
 	return promise;
 }
 
-const liveDeps: DispatchDeps = {
-	exec: execArgv,
-	probe: runProbe,
-	register: addAgent,
-	sleep: (ms) => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, ms);
-		return promise;
-	},
-	now: () => Date.now(),
-};
+function liveDepsFor(store: InboxStore): DispatchDeps {
+	return {
+		exec: execArgv,
+		probe: (a, want, events) => runProbe(store, a, want, events),
+		register: (a) => addAgent(store, a),
+		sleep: (ms) => {
+			const { promise, resolve } = Promise.withResolvers<void>();
+			setTimeout(resolve, ms);
+			return promise;
+		},
+		now: () => Date.now(),
+	};
+}
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -321,10 +324,10 @@ function flagProblems(o: DispatchOpts, template: string): string[] {
 }
 
 /** Refuse before any side effect: a name already watched, or a row that is not live. */
-function preflight(name: string, row: string): void {
-	if (readAgents().some((a) => a.name === name)) throw new InboxError(`${name} is already watched: close it first (inbox agent close ${name})`);
+function preflight(store: InboxStore, name: string, row: string): void {
+	if (readAgents(store).some((a) => a.name === name)) throw new InboxError(`${name} is already watched: close it first (inbox agent close ${name})`);
 	if (row !== "auto") {
-		const live = readTsv(inboxFile("ledger.tsv")).some((r) => r.id === row && STATES.includes(r.state));
+		const live = readTsv(store.file("ledger.tsv")).some((r) => r.id === row && STATES.includes(r.state));
 		if (!live) throw new InboxError(`row ${row} is not a live ledger row (inbox ls)`);
 	}
 }
@@ -373,7 +376,7 @@ async function waitForAgent(entry: AgentEntry, timeoutS: number, deps: DispatchD
 }
 
 /** Validate, then stage, launch, wait for the agent and register it. `--dry-run` prints the same commands and runs none. */
-export async function dispatch(o: DispatchOpts, deps: DispatchDeps = liveDeps): Promise<string> {
+export async function dispatch(store: InboxStore, o: DispatchOpts, deps: DispatchDeps = liveDepsFor(store)): Promise<string> {
 	const template = o.template ?? DEFAULT_TEMPLATE;
 	const flagErrors = flagProblems(o, template);
 	const briefText = readText(o.brief, "brief");
@@ -394,7 +397,7 @@ export async function dispatch(o: DispatchOpts, deps: DispatchDeps = liveDeps): 
 	const windowPlan = o.window === undefined ? [] : [["tern", "move", PANE_SLOT, "window", o.window, "--json"], ["tern", "kill", "session", name]];
 	const startupS = o.startupTimeout ?? DEFAULT_STARTUP_S;
 	const registerLine = (pane: string) => manualRegister({ name, mux: o.mux, pane, host, result: o.result, goal, row, then });
-	preflight(name, row);
+	preflight(store, name, row);
 
 	if (o.dryRun)
 		return [
@@ -407,7 +410,7 @@ export async function dispatch(o: DispatchOpts, deps: DispatchDeps = liveDeps): 
 
 	await deps.exec(onHost(host, staging));
 	const autoRow = row === "auto";
-	if (autoRow) row = recordDirect("dispatch", "do", `${name}:${Date.now()}`, goal, "dispatch", o.brief).split(" ")[1]!;
+	if (autoRow) row = recordDirect(store, "dispatch", "do", `${name}:${Date.now()}`, goal, "dispatch", o.brief).split(" ")[1]!;
 	let pane = "";
 	const recovery = (p: string) => [`kill the pane if it is stuck: ${killCommand(o.mux, name, p, host)}`, `register it once an agent runs there: ${registerLine(p)}`];
 	let report: string;

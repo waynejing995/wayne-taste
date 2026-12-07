@@ -17,6 +17,9 @@ mkdirSync(process.env.WAYNE_INBOX_DIR);
 // `inbox agent add` and `inbox agent close` probe the pane: a fake `tern` (probe.sh looks in $HOME/.local/bin first)
 // whose blocks hold an agent process until `panes.close` ends them.
 process.env.HOME = join(tmp, "home");
+process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
+mkdirSync(join(process.env.WAYNE_BOTS_DIR, "wayne"), { recursive: true });
+writeFileSync(join(process.env.WAYNE_BOTS_DIR, "wayne", "bot.yaml"), `id: 00000000-0000-4000-8000-000000000001\nname: "Wayne"\ninbox: ${JSON.stringify(process.env.WAYNE_INBOX_DIR)}\nenabled: true\n`);
 const panes = fakePanes(process.env.HOME);
 globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
@@ -47,9 +50,11 @@ async function check(label, fn) {
 const call = async (name, params, signal) => (await tools.get(name).execute("t", params, signal, undefined, {})).content[0].text;
 const fails = (name, params) => call(name, params).then((t) => `succeeded: ${t}`, (e) => e.message);
 const { readAgents } = await jiti.import("../cli/agents.ts");
-const { readTsv, inboxFile } = await jiti.import("../cli/ledger.ts");
-const ledger = () => readTsv(inboxFile("ledger.tsv")).map((r) => [r.id, r.state, r.owner]);
-const names = () => readAgents().map((a) => a.name).sort();
+const { readTsv } = await jiti.import("../cli/ledger.ts");
+const { openStore } = await jiti.import("../cli/store.ts");
+const store = openStore(process.env.WAYNE_INBOX_DIR);
+const ledger = () => readTsv(store.file("ledger.tsv")).map((r) => [r.id, r.state, r.owner]);
+const names = () => readAgents(store).map((a) => a.name).sort();
 
 await check("omp registers every inbox tool", () =>
 	deepStrictEqual([...tools.keys()].sort(), [
@@ -147,7 +152,7 @@ await check("set and done with the id --help are errors and change no row", asyn
 
 await check("ask and then take text that looks like a flag as text", async () => {
 	deepStrictEqual(await call("inbox_ask", { text: "--help", key: "t3" }), "notify 3 ask-wayne");
-	deepStrictEqual(readTsv(inboxFile("ledger.tsv")).find((r) => r.id === "3")?.subject, "--help");
+	deepStrictEqual(readTsv(store.file("ledger.tsv")).find((r) => r.id === "3")?.subject, "--help");
 	match(await call("inbox_then", { row: "3", when: "at:2099-01-01 00:00", action: "--help" }), /^then 3\.1 waits/);
 });
 
@@ -162,7 +167,7 @@ await check("a writing call cancelled while it waits on the lock still completes
 	await new Promise((r) => setTimeout(r, 300));
 	rmSync(lock);
 	deepStrictEqual(await asked, "notify 4 ask-wayne");
-	ok(readTsv(inboxFile("ledger.tsv")).some((r) => r.key === "ask-wayne:t4"), "the row was recorded");
+	ok(readTsv(store.file("ledger.tsv")).some((r) => r.key === "ask-wayne:t4"), "the row was recorded");
 });
 
 await check("a call cancelled before it spawns writes nothing", async () => {
@@ -175,7 +180,7 @@ await check("a call cancelled before it spawns writes nothing", async () => {
 });
 
 const { readFacts } = await jiti.import("../cli/facts.ts");
-const fact = (key) => readFacts().find((f) => f.key === key);
+const fact = (key) => readFacts(store).find((f) => f.key === key);
 
 await check("fact with the text --help records a fact", async () => {
 	await call("inbox_fact", { text: "--help", key: "f9", kind: "info" });

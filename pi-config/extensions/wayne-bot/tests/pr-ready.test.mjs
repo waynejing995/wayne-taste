@@ -429,5 +429,11 @@ await check("watch-prs skips check runs and merges from before the cursor", () =
 	});
 });
 
+await check("pr-ready.sh with one argument exits 2 printing usage", () => {
+	const r = spawnSync(readyScript, ["o/r"], { encoding: "utf8" });
+	equal(r.status, 2);
+	match(r.stderr, /usage: pr-ready\.sh <owner\/repo> <pr>/);
+});
+
 console.log(failed === 0 ? "all green" : `${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

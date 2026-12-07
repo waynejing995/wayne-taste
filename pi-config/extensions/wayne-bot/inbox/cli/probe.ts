@@ -55,8 +55,9 @@ async function loadDigestSurface() {
 	}
 }
 import { runProcess } from "./jobs.ts";
-import { inboxFile, InboxError, readRulesFile, readTsv } from "./ledger.ts";
+import { InboxError, readRulesFile, readTsv } from "./ledger.ts";
 import { readObserved, updateObserved, type Observed, type Phase } from "./observed.ts";
+import type { InboxStore } from "./store.ts";
 import { checkThens } from "./thens.ts";
 
 export interface Probe {
@@ -120,7 +121,7 @@ const SEND_TIMEOUT_MS = 120_000;
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** Run probe.sh where the pane lives. A failed ssh is an error, not a dead pane. `want` asks for the text tail, `events` for the session's reporter event count. */
-export async function runProbe(a: AgentEntry, want = false, events = false): Promise<Probe> {
+export async function runProbe(store: InboxStore, a: AgentEntry, want = false, events = false): Promise<Probe> {
 	const host = a.host || "local";
 	const local = host === "local";
 	const result = local ? (a.result ?? "").replace(/^~(?=\/|$)/, os.homedir()) : (a.result ?? "");
@@ -131,7 +132,7 @@ export async function runProbe(a: AgentEntry, want = false, events = false): Pro
 			? ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, `bash -c ${quote(SCRIPT)} probe ${args.map(quote).join(" ")}`]
 			: null;
 	if (!argv) throw new InboxError(`bad ssh host: ${host}`);
-	const out = await runProcess(argv, PROBE_TIMEOUT_S, `probe on ${host}`);
+	const out = await runProcess(store, argv, PROBE_TIMEOUT_S, `probe on ${host}`);
 	const line = out.split("\n").at(-1) ?? "";
 	if (!line.startsWith("{")) throw new InboxError(`probe on ${host} printed no JSON: ${out.slice(0, 200)}`);
 	const probe = JSON.parse(line) as Probe;
@@ -159,9 +160,9 @@ export interface ResultOf {
 }
 
 /** The newest RESULT*.md of a watch, read where the pane lives. All empty/0 when `result` is unset or no file exists. mux `none` touches no pane. */
-export async function resultOf(a: { host?: string; result?: string }): Promise<ResultOf> {
+export async function resultOf(store: InboxStore, a: { host?: string; result?: string }): Promise<ResultOf> {
 	if (!a.result) return { version: "", status: "", open: "", file: "", mtime: 0, retro: false };
-	const p = await runProbe({ name: "", mux: "none", pane: "", host: a.host || "local", result: a.result }, false);
+	const p = await runProbe(store, { name: "", mux: "none", pane: "", host: a.host || "local", result: a.result }, false);
 	return { version: p.rhash ?? "", status: p.rstatus ?? "", open: p.ropen_text ?? "", file: p.rfile ?? "", mtime: p.rmtime || 0, retro: p.rretro ?? false };
 }
 
@@ -307,8 +308,8 @@ export function teamsSender(send: TeamsSend): DigestSender {
 }
 
 /** The personal channel the digest routes to, when `rules.yaml` watches one: its team and channel ids, else undefined. */
-export function personalChannel(): { teamId: string; channelId: string } | undefined {
-	const watch = readRulesFile().teams_watch as { channels?: { channel?: string; team_id?: string; channel_id?: string; mode?: string }[] } | undefined;
+export function personalChannel(store: InboxStore): { teamId: string; channelId: string } | undefined {
+	const watch = readRulesFile(store).teams_watch as { channels?: { channel?: string; team_id?: string; channel_id?: string; mode?: string }[] } | undefined;
 	const c = watch?.channels?.find((w) => w.mode === "personal");
 	if (!c) return undefined;
 	if (!c.team_id || !c.channel_id) throw new InboxError(`rules.yaml teams_watch: the personal channel "${c.channel}" needs team_id and channel_id`);
@@ -338,7 +339,7 @@ export function threadSubject(name: string): string {
 }
 
 /** The Teams core, behind its own send. The footer names the inbox as the sending agent. */
-export async function coreSender(): Promise<DigestSender> {
+export async function coreSender(store: InboxStore): Promise<DigestSender> {
 	// Imported only when a digest is due: the core pulls in MSAL and the Graph client, which every other `inbox`
 	// command (each a fresh process) would otherwise load for nothing.
 	const { createTeams, setAgentHarness } = await loadDigestSurface();
@@ -347,7 +348,7 @@ export async function coreSender(): Promise<DigestSender> {
 		registerTool: () => {},
 		exec: async (command, args, options) => {
 			try {
-				return { code: 0, stdout: await runProcess([command, ...args], Math.ceil((options.timeout ?? 150_000) / 1000), command, options.cwd), stderr: "" };
+				return { code: 0, stdout: await runProcess(store, [command, ...args], Math.ceil((options.timeout ?? 150_000) / 1000), command, options.cwd), stderr: "" };
 			} catch (e) {
 				return { code: 1, stdout: "", stderr: e instanceof Error ? e.message : String(e) };
 			}
@@ -383,8 +384,8 @@ async function within<T>(what: string, send: () => Promise<T>): Promise<T> {
 }
 
 /** The digest to the self-chat: the progress card, else (logged) the same digest as plain text. */
-async function postDigest(digest: string, rows: AgentRow[], sender: DigestSender | undefined, log: (line: string) => void): Promise<string> {
-	const to = sender ?? (await coreSender());
+async function postDigest(store: InboxStore, digest: string, rows: AgentRow[], sender: DigestSender | undefined, log: (line: string) => void): Promise<string> {
+	const to = sender ?? (await coreSender(store));
 	try {
 		return await within("Teams card send", () => to.card({ title: digest.split("\n")[0]!, agents: rows }));
 	} catch (e) {
@@ -402,6 +403,7 @@ async function postDigest(digest: string, rows: AgentRow[], sender: DigestSender
  * unrecorded, so the next due run owes them again; the others are unaffected.
  */
 async function sendToThreads(
+	store: InboxStore,
 	fresh: [string, Entry][],
 	channel: { teamId: string; channelId: string },
 	sender: DigestSender | undefined,
@@ -423,7 +425,7 @@ async function sendToThreads(
 	}
 	let to: DigestSender;
 	try {
-		to = sender ?? (await coreSender());
+		to = sender ?? (await coreSender(store));
 	} catch (e) {
 		fail("progress digest not sent", e);
 		return new Set();
@@ -442,7 +444,7 @@ async function sendToThreads(
 			return new Set();
 		}
 	}
-	const agents = readAgents();
+	const agents = readAgents(store);
 	const cursorThreads = cursor.threads ?? {};
 	const sent = new Set<string>();
 	const byThread = new Map<string, [string, Entry][]>();
@@ -534,7 +536,7 @@ export function agentOf(p: Probe): Observed["agent"] {
  * One probe against the watch's record: the record as it is after this probe, and the events the change owes.
  * `prev` undefined is a first observation: it owes nothing but a RESULT version nobody reported.
  */
-function observe(a: AgentEntry, prev: Observed | undefined, p: Probe, stallS: number): { next: Observed; events: Event[] } {
+function observe(store: InboxStore, a: AgentEntry, prev: Observed | undefined, p: Probe, stallS: number): { next: Observed; events: Event[] } {
 	const now = p.now;
 	const phase = phaseOf(p);
 	const next: Observed = { ...prev, phase, at: now * 1000, by: "probe" };
@@ -553,7 +555,7 @@ function observe(a: AgentEntry, prev: Observed | undefined, p: Probe, stallS: nu
 	if (agent) next.agent = agent;
 	const version = p.rhash ?? "";
 	const settled = phase !== "working" || (!p.session && !p.state);
-	if (p.rstatus && version && settled && !legacyReported(a.name, p.rmtime)) {
+	if (p.rstatus && version && settled && !legacyReported(store, a.name, p.rmtime)) {
 		const file = p.rfile && p.rfile !== (a.result ?? "") ? ` File: ${p.rfile}.` : "";
 		const open = p.ropen_text ? ` Open: ${p.ropen_text}.` : "";
 		events.push({ key: `result:${version}`, event: "result", state: p.rstatus, note: `RESULT status: ${p.rstatus}${p.rretro ? " (retro)" : ""}.${open}${file}`, link: p.rfile || a.result || "" });
@@ -595,9 +597,9 @@ function observe(a: AgentEntry, prev: Observed | undefined, p: Probe, stallS: nu
 }
 
 /** Stall and turn-end rows carry the session, so the same second of another session of the name is another row. */
-function record(a: AgentEntry, session: string, e: Event): string {
+function record(store: InboxStore, a: AgentEntry, session: string, e: Event): string {
 	const own = (e.event === "stalled" || e.event === "idle") && session ? `${session}:` : "";
-	return recordAgentRow({
+	return recordAgentRow(store, {
 		source: "agents",
 		place: a.name,
 		key: `agents:${a.name}:${own}${e.key}`,
@@ -609,8 +611,8 @@ function record(a: AgentEntry, session: string, e: Event): string {
 }
 
 /** A row of this quiet spell exists under a key an older build made (`agents:<name>:<launch id>:stalled:<n>`): a deploy does not report the stall again. */
-function stallShown(name: string, key: string): boolean {
-	return [...readTsv(inboxFile("ledger.tsv")), ...readTsv(inboxFile("archive.tsv"))].some((row) => row.key.startsWith(`agents:${name}:`) && row.key.endsWith(`:${key}`));
+function stallShown(store: InboxStore, name: string, key: string): boolean {
+	return [...readTsv(store.file("ledger.tsv")), ...readTsv(store.file("archive.tsv"))].some((row) => row.key.startsWith(`agents:${name}:`) && row.key.endsWith(`:${key}`));
 }
 
 /**
@@ -618,19 +620,19 @@ function stallShown(name: string, key: string): boolean {
  * coordinator still running an older build) already reported this turn end. The tag finds a row whose note a
  * verdict rewrote; the note finds it under rules that tag it otherwise.
  */
-function turnEndShown(name: string, active: number): boolean {
-	return [...readTsv(inboxFile("ledger.tsv")), ...readTsv(inboxFile("archive.tsv"))].some((row) =>
+function turnEndShown(store: InboxStore, name: string, active: number): boolean {
+	return [...readTsv(store.file("ledger.tsv")), ...readTsv(store.file("archive.tsv"))].some((row) =>
 		row.source === "agents" && row.key.startsWith(`agents:${name}:`) && (row.tag === "agent-no-result" || row.note.startsWith("turn ended with no ")) && minuteAtLeast(row.first_seen, active));
 }
 
 /** One probe pass over every watched session. Returns the log lines; throws when anything failed. */
-export async function probeAgents(o: ProbeOptions): Promise<string> {
+export async function probeAgents(store: InboxStore, o: ProbeOptions): Promise<string> {
 	if (!o.noDigest && !o.sender) await loadDigestSurface();
-	const probe = o.probe ?? runProbe;
+	const probe = o.probe ?? ((a, want) => runProbe(store, a, want));
 	const out: string[] = [];
 	const log = o.log ?? ((l: string) => out.push(l));
-	const agents = readAgents();
-	const before = readObserved();
+	const agents = readAgents(store);
+	const before = readObserved(store);
 	const now = Math.floor((o.now ?? Date.now)() / 1000);
 	const last = before.digest?.at;
 	const digestDue = !o.noDigest && (last === undefined || now - last >= o.digestMin * 60);
@@ -662,20 +664,20 @@ export async function probeAgents(o: ProbeOptions): Promise<string> {
 		try {
 			// The record changes and its rows are written under the record's lock, and the record is saved only when
 			// every row was: a failed row is owed again on the next pass, and the tailer cannot report the same change.
-			const seen = await updateObserved((state) => {
+			const seen = await updateObserved(store, (state) => {
 				const prev = state.watches[a.name];
 				// An event newer than this probe already told what happened since.
 				if (prev && prev.at > p.now * 1000) return { made: [], recorded: false, active: prev.active };
-				const { next, events } = observe(a, prev, p, o.stallMin * 60);
+				const { next, events } = observe(store, a, prev, p, o.stallMin * 60);
 				const made: string[] = [];
 				let recorded = false;
 				let resultNew = false;
 				if (prev?.phase === "asking" && next.phase !== "asking") {
-					const ids = resolveAsks(a.name);
+					const ids = resolveAsks(store, a.name);
 					if (ids.length) made.push(`${a.name}: ask resolved -> archived ${ids.join(" ")}`);
 				}
 				const add = (e: Event) => {
-					const reply = record(a, next.agent?.session ?? "", e);
+					const reply = record(store, a, next.agent?.session ?? "", e);
 					if (/^(do|notify) /.test(reply)) {
 						recorded = true;
 						if (e.event === "result") resultNew = true;
@@ -684,7 +686,7 @@ export async function probeAgents(o: ProbeOptions): Promise<string> {
 				};
 				// An acknowledged close owes nothing but a RESULT version it has not reported yet.
 				const owed = (a.closing ? events.filter((e) => e.event === "result") : events)
-					.filter((e) => !(e.event === "ask" && askShown(a.name)) && !(e.event === "idle" && turnEndShown(a.name, next.active ?? 0)) && !(e.event === "stalled" && stallShown(a.name, e.key)));
+					.filter((e) => !(e.event === "ask" && askShown(store, a.name)) && !(e.event === "idle" && turnEndShown(store, a.name, next.active ?? 0)) && !(e.event === "stalled" && stallShown(store, a.name, e.key)));
 				for (const e of owed.filter((event) => event.event !== "idle")) add(e);
 				if (!resultNew) for (const e of owed.filter((event) => event.event === "idle")) add(e);
 				state.watches[a.name] = next;
@@ -697,12 +699,12 @@ export async function probeAgents(o: ProbeOptions): Promise<string> {
 					fail(`${a.name}: digest line`, e);
 				}
 			}
-			if (a.closing && phaseOf(p) === "gone" && removeClosed(a)) seen.made.push(`${a.name}: closed, pane gone -> watch removed`);
+			if (a.closing && phaseOf(p) === "gone" && removeClosed(store, a)) seen.made.push(`${a.name}: closed, pane gone -> watch removed`);
 			for (const line of seen.made) log(line);
 			if (seen.recorded) {
 				// The probe child runs this build. A coordinator that has not restarted runs an older then checker, which
 				// would not fire on a version row, so the then is checked here, in this process.
-				for (const line of await checkThens()) log(line);
+				for (const line of await checkThens(store)) log(line);
 			}
 		} catch (e) {
 			fail(a.name, e);
@@ -713,7 +715,7 @@ export async function probeAgents(o: ProbeOptions): Promise<string> {
 	let personal: { teamId: string; channelId: string } | undefined;
 	let routingFailed = false;
 	try {
-		personal = digestDue && fresh.length ? personalChannel() : undefined;
+		personal = digestDue && fresh.length ? personalChannel(store) : undefined;
 	} catch (e) {
 		// A malformed teams_watch block is a routing failure, not a reason to fall back to the self-chat digest: the
 		// run fails below, the state cleanup still runs, and the next due run owes the sessions again.
@@ -723,9 +725,9 @@ export async function probeAgents(o: ProbeOptions): Promise<string> {
 	}
 	if (personal || routingFailed) {
 		// Per-thread delivery: each session's receipt is recorded alone, so a failed thread is owed again on its own.
-		const sentNames = personal ? await sendToThreads(fresh, personal, o.sender, log, fail) : new Set<string>();
-		await updateObserved((state) => {
-			const watched = new Set(readAgents().map((a) => a.name));
+		const sentNames = personal ? await sendToThreads(store, fresh, personal, o.sender, log, fail) : new Set<string>();
+		await updateObserved(store, (state) => {
+			const watched = new Set(readAgents(store).map((a) => a.name));
 			for (const name of Object.keys(state.watches)) if (!watched.has(name)) delete state.watches[name];
 			if (sentNames.size) state.digest = { at: now };
 			for (const [name, e] of fresh) if (sentNames.has(name) && state.watches[name]) state.watches[name].digested = unchanged(e);
@@ -740,15 +742,15 @@ export async function probeAgents(o: ProbeOptions): Promise<string> {
 	} else if (digestDue && fresh.length) {
 		const digest = `agent progress ${hhmm(now)} \u00b7 ${fresh.length} changed\n${fresh.map(([, e]) => e.line).join("\n")}`;
 		try {
-			log(`progress digest: ${await postDigest(digest, fresh.map(([, e]) => e.row), o.sender, log)}`);
+			log(`progress digest: ${await postDigest(store, digest, fresh.map(([, e]) => e.row), o.sender, log)}`);
 			sent = true;
 		} catch (e) {
 			fail("progress digest not sent", e);
 		}
 	}
-	await updateObserved((state) => {
+	await updateObserved(store, (state) => {
 		// A record of a name that is no longer watched is dropped here; the list is read again, for an add made meanwhile.
-		const watched = new Set(readAgents().map((a) => a.name));
+		const watched = new Set(readAgents(store).map((a) => a.name));
 		for (const name of Object.keys(state.watches)) if (!watched.has(name)) delete state.watches[name];
 		if (!sent) return;
 		state.digest = { at: now };

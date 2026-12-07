@@ -4,9 +4,10 @@
  */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { addEvent, clean, finishRows, InboxError, inboxFile, readTsv, stamp, supersedeSession, withLedger, withLock, withRulesLock, type AddEvent, type Row } from "./ledger.ts";
+import { addEvent, clean, finishRows, InboxError, readTsv, stamp, supersedeSession, withLedger, withLock, withRulesLock, type AddEvent, type Row } from "./ledger.ts";
 import { agentOf, phaseOf, runProbe, type Probe } from "./probe.ts";
 import { readObserved, updateObserved, type Observed } from "./observed.ts";
+import type { InboxStore } from "./store.ts";
 import { addThen, readThens, thenDone } from "./thens.ts";
 import { AGENT_LIST, readList, writeList } from "./lists.ts";
 
@@ -28,12 +29,12 @@ export interface AgentEntry {
 }
 
 /** The list as it is in rules.yaml. Never rewrites it. */
-export function readAgents(): AgentEntry[] {
-	return readList(AGENT_LIST) as unknown as AgentEntry[];
+export function readAgents(store: InboxStore): AgentEntry[] {
+	return readList(store, AGENT_LIST) as unknown as AgentEntry[];
 }
 
-export function writeAgents(agents: AgentEntry[]): void {
-	writeList(AGENT_LIST, agents as unknown as Record<string, unknown>[]);
+export function writeAgents(store: InboxStore, agents: AgentEntry[]): void {
+	writeList(store, AGENT_LIST, agents as unknown as Record<string, unknown>[]);
 }
 
 /**
@@ -45,8 +46,9 @@ export function writeAgents(agents: AgentEntry[]): void {
  * A new plan closes the name's previous unfired ones; an add without one leaves them armed.
  */
 export async function addAgent(
+	store: InboxStore,
 	a: { name: string; mux: string; pane: string; host?: string; result?: string; goal?: string; thread?: string; row?: string; then?: string },
-	probe: (a: AgentEntry, want: boolean, events: boolean) => Promise<Probe> = runProbe,
+	probe: (a: AgentEntry, want: boolean, events: boolean) => Promise<Probe> = (entry, want, events) => runProbe(store, entry, want, events),
 ): Promise<string> {
 	if (!MUXES.includes(a.mux)) throw new InboxError(`--mux must be one of ${MUXES.join(", ")}`);
 	if ((a.row === undefined) !== (a.then === undefined)) throw new InboxError("--row and --then go together: the plan is armed on the row the session works for");
@@ -65,23 +67,23 @@ export async function addAgent(
 	const phase = phaseOf(p);
 	// Under the rules lock, so the plan is armed only for the entry that is written, and a racing add of the same
 	// name cannot cancel a plan it did not replace.
-	const { plan, old } = withRulesLock(() => {
-		const agents = readAgents();
+	const { plan, old } = withRulesLock(store, () => {
+		const agents = readAgents(store);
 		const old = agents.find((e) => e.name === a.name);
-		const write = () => writeAgents([...agents.filter((e) => e.name !== a.name), entry]);
+		const write = () => writeAgents(store, [...agents.filter((e) => e.name !== a.name), entry]);
 		if (a.row === undefined) {
 			write();
 			return { plan: "no plan armed", old };
 		}
 		// The entry and its plan change together: see addThen's `commit`.
-		const plan = addThen(a.row, `agent-result:${a.name}`, a.then!, { baseline: p.rhash ? { version: p.rhash } : undefined, replace: true }, () => {
+		const plan = addThen(store, a.row, `agent-result:${a.name}`, a.then!, { baseline: p.rhash ? { version: p.rhash } : undefined, replace: true }, () => {
 			write();
-			return () => writeAgents(agents);
+			return () => writeAgents(store, agents);
 		});
 		return { plan, old };
 	});
 	// After the rules lock is released: the tailer takes the record's lock first and the rules lock inside it.
-	await updateObserved((state) => {
+	await updateObserved(store, (state) => {
 		const prev = state.watches[a.name];
 		// The session the name already watched: its record goes on, so what changed since the last look is still
 		// reported. Any other session starts as a first observation. A mux that names no agent process (herdr, hc)
@@ -103,14 +105,14 @@ export async function addAgent(
 }
 
 /** The session of watch `name` runs in another pane of its mux now: its entry follows it. Every other field stays, also ones this build does not know. */
-export function followPane(name: string, pane: string): void {
-	withRulesLock(() => {
-		const agents = readAgents();
+export function followPane(store: InboxStore, name: string, pane: string): void {
+	withRulesLock(store, () => {
+		const agents = readAgents(store);
 		const entry = agents.find((a) => a.name === name);
 		// Closed while the event was read: there is no entry to move.
 		if (!entry) return;
 		entry.pane = pane;
-		writeAgents(agents);
+		writeAgents(store, agents);
 	});
 }
 
@@ -120,15 +122,20 @@ export function followPane(name: string, pane: string): void {
  * error. With `ack` (the RESULT version the caller read, `none` for no RESULT) and a note, a gone session's entry is
  * removed and a live idle one is marked `closing` until its pane is gone.
  */
-export async function closeAgent(name: string, o: { ack?: string; note?: string }, probe: (a: AgentEntry) => Promise<Probe> = runProbe): Promise<string> {
+export async function closeAgent(
+	store: InboxStore,
+	name: string,
+	o: { ack?: string; note?: string },
+	probe: (a: AgentEntry) => Promise<Probe> = (entry) => runProbe(store, entry),
+): Promise<string> {
 	const note = clean(o.note);
 	if (o.ack !== undefined && !note) throw new InboxError("--ack needs --note saying what you verified");
-	const entry = readAgents().find((a) => a.name === name);
+	const entry = readAgents(store).find((a) => a.name === name);
 	if (!entry) throw new InboxError(`not watched: ${name}`);
 	const p = await probe(entry);
 	const phase = phaseOf(p);
 	const version = p.rhash || "none";
-	const thens = readThens().filter((t) => t.when === `agent-result:${name}` && !t.done);
+	const thens = readThens(store).filter((t) => t.when === `agent-result:${name}` && !t.done);
 	const report = [
 		`${name}: ${p.alive ? "alive" : "gone"}, phase ${phase}, idle ${p.smtime ? Math.floor(Math.max(0, p.now - p.smtime) / 60) : "?"} min, ${entry.mux} pane ${entry.pane} on ${entry.host || "local"}`,
 		`RESULT ${p.rfile || "none"}, version ${version}`,
@@ -145,29 +152,29 @@ export async function closeAgent(name: string, o: { ack?: string; note?: string 
 		throw refuse(`${name} is ${phase}: ${phase === "asking" ? "answer its question" : "let its turn end"} before closing. Not closed.`);
 	const fired = thens.find((t) => t.fired);
 	if (fired) throw refuse(`then ${fired.row}.${fired.n} fired and is open: do it and run \`inbox then-done ${fired.row} ${fired.n}\` first. Not closed.`);
-	for (const t of thens) thenDone(t.row, String(t.n), `watch closed: ${note}`);
-	return withRulesLock(() => {
-		const agents = readList(AGENT_LIST) as unknown as AgentEntry[];
+	for (const t of thens) thenDone(store, t.row, String(t.n), `watch closed: ${note}`);
+	return withRulesLock(store, () => {
+		const agents = readList(store, AGENT_LIST) as unknown as AgentEntry[];
 		// Same name and `since`: a re-add while the pane was probed is a new registration, which this close never saw.
 		const current = agents.find((a) => a.name === name && a.since === entry.since);
 		if (!current) throw new InboxError(`${name} was registered again while it was probed: run \`inbox agent close ${name}\` again`);
 		if (phase === "gone") {
-			writeAgents(agents.filter((a) => a !== current));
+			writeAgents(store, agents.filter((a) => a !== current));
 			return `closed ${name}`;
 		}
 		current.closing = { at: stamp(), ack: version, note };
-		writeAgents(agents);
+		writeAgents(store, agents);
 		return `closing ${name}: acknowledged; kill the pane now, the probe removes the watch when it is gone`;
 	});
 }
 
 /** The probe saw an acknowledged session's pane gone: drop that registration (same name and `since`). False when it was replaced meanwhile. */
-export function removeClosed(entry: AgentEntry): boolean {
-	return withRulesLock(() => {
-		const agents = readList(AGENT_LIST) as unknown as AgentEntry[];
+export function removeClosed(store: InboxStore, entry: AgentEntry): boolean {
+	return withRulesLock(store, () => {
+		const agents = readList(store, AGENT_LIST) as unknown as AgentEntry[];
 		const kept = agents.filter((a) => !(a.name === entry.name && a.since === entry.since && a.closing));
 		if (kept.length === agents.length) return false;
-		writeAgents(kept);
+		writeAgents(store, kept);
 		return true;
 	});
 }
@@ -214,10 +221,10 @@ export function minuteAtLeast(stampText: string, mtime: number): boolean {
  * `inbox done --note` rewrites notes. Old keys are `agents:<name>:<launch id>:<session>:<seq>`,
  * `agents:<name>:<launch id>:result:<stat>` and `agents:<name>:result:<epoch>`; a version key is not one of them.
  */
-export function legacyReported(name: string, mtime: number): boolean {
+export function legacyReported(store: InboxStore, name: string, mtime: number): boolean {
 	if (!mtime) return false;
 	const prefix = `agents:${name}:`;
-	const rows = [...readTsv(inboxFile("ledger.tsv")), ...readTsv(inboxFile("archive.tsv"))];
+	const rows = [...readTsv(store.file("ledger.tsv")), ...readTsv(store.file("archive.tsv"))];
 	return rows.some((row) => row.source === "agents" && row.tag === "agent-result" && row.key.startsWith(prefix) && !VERSION_KEY.test(row.key) && minuteAtLeast(row.first_seen, mtime));
 }
 
@@ -236,21 +243,21 @@ function lastOutputOf(note: string): string {
  * read. That previous row may be live or closed (`--verdict nothing-pending` rewrites its note), so what it said is
  * kept in `cursors/agent-said.json`, not read back from the ledger.
  */
-export function recordAgentRow(ev: AddEvent): string {
+export function recordAgentRow(store: InboxStore, ev: AddEvent): string {
 	const said = ev.fields?.includes("event=idle") ? lastOutputOf(ev.note ?? "") : "";
-	if (!said) return record(ev);
+	if (!said) return record(store, ev);
 	// `agents:<name>:<session>:idle:<n>`; a probe of a pane with no session file makes `agents:<name>:idle:<n>`. A
 	// coordinator still running the older tailer sends `agents:<name>:<launch id>:<session>:<seq>`.
 	const parts = ev.key.split(":");
 	const session = parts.length < 5 ? "" : parts[3] === "idle" ? parts[2]! : parts[3]!;
 	const hash = createHash("sha256").update(said).digest("hex").slice(0, 16);
-	const file = inboxFile("cursors", "agent-said.json");
+	const file = store.file("cursors", "agent-said.json");
 	return withLock(`${file}.lock`, 2000, () => {
 		const all = (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}) as Record<string, { session?: string; said: string }>;
 		const prev = all[ev.place];
 		// An entry an older build wrote names no session: what it said is compared alone, so a deploy repeats no row.
 		if (prev && (prev.session ?? session) === session && prev.said === hash) return `skip repeat: same last output as the previous no-result row of ${ev.place}`;
-		const out = record(ev);
+		const out = record(store, ev);
 		if (/^(do|notify) /.test(out)) {
 			all[ev.place] = { session, said: hash };
 			const tmp = `${file}.tmp`;
@@ -261,11 +268,11 @@ export function recordAgentRow(ev: AddEvent): string {
 	});
 }
 
-function record(ev: AddEvent): string {
-	const out = addEvent(ev);
+function record(store: InboxStore, ev: AddEvent): string {
+	const out = addEvent(store, ev);
 	const made = /^(do|notify) (\d+) /.exec(out);
 	if (!made) return out;
-	supersedeSession(ev.place, made[2]!, readThens().filter((t) => t.fired && !t.done).map((t) => t.row));
+	supersedeSession(store, ev.place, made[2]!, readThens(store).filter((t) => t.fired && !t.done).map((t) => t.row));
 	return out;
 }
 
@@ -277,25 +284,25 @@ function isAsk(row: Row, name: string): boolean {
 }
 
 /** A live row already shows the session's ask. */
-export function askShown(name: string): boolean {
-	return readTsv(inboxFile("ledger.tsv")).some((row) => isAsk(row, name));
+export function askShown(store: InboxStore, name: string): boolean {
+	return readTsv(store.file("ledger.tsv")).some((row) => isAsk(row, name));
 }
 
 /** The session stopped asking: its live, unclaimed ask rows are archived. Returns their ids. */
-export function resolveAsks(name: string): string[] {
-	return withLedger((rows, save) => {
+export function resolveAsks(store: InboxStore, name: string): string[] {
+	return withLedger(store, (rows, save) => {
 		const asks = rows.filter((row) => isAsk(row, name));
 		const ids = asks.map((row) => row.id);
 		for (const row of asks) row.note = clean(`${row.note} [ask resolved in the session]`);
-		if (ids.length) finishRows(rows, ids, undefined, save);
+		if (ids.length) finishRows(store, rows, ids, undefined, save);
 		return ids;
 	});
 }
 
 /** One tab-separated line per session: name, mux, host, pane, result, since, goal, phase (plus ` closing`). */
-export function listAgents(): string {
-	const watches = readObserved().watches;
-	return readAgents()
+export function listAgents(store: InboxStore): string {
+	const watches = readObserved(store).watches;
+	return readAgents(store)
 		.map((a) => [a.name, a.mux, a.host, a.pane, a.result, a.since, a.goal, `${watches[a.name]?.phase ?? ""}${a.closing ? " closing" : ""}`.trim()].map((v) => String(v ?? "")).join("\t"))
 		.join("\n");
 }

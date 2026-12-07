@@ -8,7 +8,8 @@
  */
 import * as fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { InboxError, inboxFile } from "./ledger.ts";
+import { InboxError } from "./ledger.ts";
+import type { InboxStore } from "./store.ts";
 
 export type Phase = "working" | "asking" | "idle" | "gone";
 
@@ -39,10 +40,10 @@ const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 40_000;
 
 /** The records as they are now. A missing file is no observation yet. */
-export function readObserved(): ObservedFile {
+export function readObserved(store: InboxStore): ObservedFile {
 	let text: string;
 	try {
-		text = fs.readFileSync(inboxFile("cursors", "agents.json"), "utf8");
+		text = fs.readFileSync(store.file("cursors", "agents.json"), "utf8");
 	} catch (e) {
 		if ((e as NodeJS.ErrnoException).code === "ENOENT") return { watches: {} };
 		throw e;
@@ -55,10 +56,10 @@ export function readObserved(): ObservedFile {
  * One read-modify-write of the records under their lock. `change` edits the file object in place and may record
  * the rows the change owes: when it throws, nothing is saved, so the same change is seen (and owed) again.
  */
-export async function updateObserved<T>(change: (state: ObservedFile) => T | Promise<T>): Promise<T> {
-	const file = inboxFile("cursors", "agents.json");
+export async function updateObserved<T>(store: InboxStore, change: (state: ObservedFile) => T | Promise<T>): Promise<T> {
+	const file = store.file("cursors", "agents.json");
 	const lock = `${file}.lock`;
-	fs.mkdirSync(inboxFile("cursors"), { recursive: true });
+	fs.mkdirSync(store.file("cursors"), { recursive: true });
 	const deadline = Date.now() + LOCK_WAIT_MS;
 	for (;;) {
 		try {
@@ -74,7 +75,7 @@ export async function updateObserved<T>(change: (state: ObservedFile) => T | Pro
 		}
 	}
 	try {
-		const state = readObserved();
+		const state = readObserved(store);
 		const out = await change(state);
 		const tmp = `${file}.${process.pid}.tmp`;
 		fs.writeFileSync(tmp, `${JSON.stringify(state, null, 1)}\n`);

@@ -6,9 +6,9 @@
  * quote doubled; cells never hold a tab or a newline (`clean`). Writes go to a temp file renamed over the target.
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import YAML from "yaml";
+import type { InboxStore } from "./store.ts";
 
 /** A usage or data error: the CLI prints `Error: <message>` and exits 1. */
 export class InboxError extends Error {}
@@ -25,14 +25,6 @@ export const ledgerLockWaitMs = () => Number(process.env.INBOX_LOCK_WAIT_MS ?? L
 export type Row = Record<string, string>;
 type Rule = { action: string; tag?: string; owner?: string; when?: Record<string, unknown> };
 type Rules = Record<string, Record<string, Rule[]>>;
-
-export function inboxDir(): string {
-	return process.env.WAYNE_INBOX_DIR ?? path.join(os.homedir(), ".wayne", "inbox");
-}
-
-export function inboxFile(...parts: string[]): string {
-	return path.join(inboxDir(), ...parts);
-}
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -53,8 +45,8 @@ export function parseYaml(text: string): unknown {
 }
 
 /** The whole of rules.yaml; {} when it does not exist yet. */
-export function readRulesFile(): Record<string, unknown> {
-	const file = inboxFile("rules.yaml");
+export function readRulesFile(store: InboxStore): Record<string, unknown> {
+	const file = store.file("rules.yaml");
 	if (!fs.existsSync(file)) return {};
 	const data = parseYaml(fs.readFileSync(file, "utf8")) ?? {};
 	if (typeof data !== "object" || Array.isArray(data)) throw new InboxError(`${file}: top level must be a mapping`);
@@ -68,8 +60,8 @@ const pyList = (items: string[]) => `[${items.map((i) => `'${i}'`).join(", ")}]`
  * rules.yaml checked: source -> place -> ordered rules. A bad file stops the run, because classifying with half
  * a rule set silently drops events.
  */
-export function loadRules(): Rules {
-	const file = inboxFile("rules.yaml");
+export function loadRules(store: InboxStore): Rules {
+	const file = store.file("rules.yaml");
 	if (!fs.existsSync(file)) throw new InboxError(`no rules file at ${file}`);
 	const data = parseYaml(fs.readFileSync(file, "utf8")) ?? {};
 	if (!isMap(data) || Object.keys(data).length === 0) throw new InboxError(`${file}: top level must map source -> place -> rules`);
@@ -181,26 +173,26 @@ export function withLock<T>(lock: string, waitMs: number, fn: () => T): T {
 
 
 /** The rules.yaml lock: the same file the Teams watch list takes, so one writer edits rules.yaml at a time. */
-export function withRulesLock<T>(fn: () => T): T {
-	return withLock(inboxFile("rules.yaml.lock"), 2000, fn);
+export function withRulesLock<T>(store: InboxStore, fn: () => T): T {
+	return withLock(store.file("rules.yaml.lock"), 2000, fn);
 }
 
 /** ledger.tsv's rows under the ledger lock. `save` writes them back. Waits past the stale age, so a dead holder never blocks. */
-export function withLedger<T>(fn: (rows: Row[], save: (rows: Row[]) => void) => T): T {
-	return withLock(inboxFile("ledger.tsv.lock"), ledgerLockWaitMs(), () => {
-		const file = inboxFile("ledger.tsv");
+export function withLedger<T>(store: InboxStore, fn: (rows: Row[], save: (rows: Row[]) => void) => T): T {
+	return withLock(store.file("ledger.tsv.lock"), ledgerLockWaitMs(), () => {
+		const file = store.file("ledger.tsv");
 		return fn(readTsv(file), (rows) => writeTsv(file, rows));
 	});
 }
 
 /** Finish selected ledger rows under the caller's existing ledger lock. */
-export function finishRows(rows: Row[], ids: string[], note: string | undefined, save: (rows: Row[]) => void): void {
+export function finishRows(store: InboxStore, rows: Row[], ids: string[], note: string | undefined, save: (rows: Row[]) => void): void {
 	const finished = rows.filter((row) => ids.includes(row.id));
 	for (const row of finished) {
 		row.state = "done";
 		if (note !== undefined) row.note = clean(note);
 	}
-	const archive = inboxFile("archive.tsv");
+	const archive = store.file("archive.tsv");
 	writeTsv(archive, [...readTsv(archive), ...finished]);
 	save(rows.filter((row) => !ids.includes(row.id)));
 }
@@ -212,11 +204,11 @@ export function finishRows(rows: Row[], ids: string[], note: string | undefined,
  * or ended row must not take its card away. With no cursor, nothing delivers, and nothing is kept for it. The archived note keeps
  * what it said plus who replaced it.
  */
-export function supersedeSession(place: string, keep: string, skip: string[]): string[] {
+export function supersedeSession(store: InboxStore, place: string, keep: string, skip: string[]): string[] {
 	const prefix = `agents:${place}:`;
-	const cursorFile = inboxFile("cursors", "session-push.id");
+	const cursorFile = store.file("cursors", "session-push.id");
 	const delivered = fs.existsSync(cursorFile) ? Number(fs.readFileSync(cursorFile, "utf8").trim()) : Infinity;
-	return withLedger((rows, save) => {
+	return withLedger(store, (rows, save) => {
 		// An ask-wayne row is Wayne's question about the session (`done --verdict waiting-user`): it stays until answered.
 		const gone = rows.filter((row) => row.source === "agents" && row.tag !== "ask-wayne" && row.key.startsWith(prefix) && row.state === "open" && row.id !== keep && !skip.includes(row.id)
 			&& !(row.key.startsWith(`${prefix}result:`) && Number(row.id) > delivered));
@@ -225,7 +217,7 @@ export function supersedeSession(place: string, keep: string, skip: string[]): s
 			row.note = clean(`${row.note} [superseded by #${keep}]`);
 		}
 		if (gone.length) {
-			const archive = inboxFile("archive.tsv");
+			const archive = store.file("archive.tsv");
 			writeTsv(archive, [...readTsv(archive), ...gone]);
 			const ids = new Set(gone.map((row) => row.id));
 			save(rows.filter((row) => !ids.has(row.id)));
@@ -234,28 +226,28 @@ export function supersedeSession(place: string, keep: string, skip: string[]): s
 	});
 }
 /** Adds one row unless its key is already live or archived. Returns `seen <id>` or the new id. */
-function insert(row: Omit<Row, "id">): { id: string; seen: boolean; tag: string } {
-	return withLedger((rows, save) => {
+function insert(store: InboxStore, row: Omit<Row, "id">): { id: string; seen: boolean; tag: string } {
+	return withLedger(store, (rows, save) => {
 		// A finished row stays remembered in the archive, or the next scan would record it again.
-		const archive = readTsv(inboxFile("archive.tsv"));
+		const archive = readTsv(store.file("archive.tsv"));
 		const all = [...rows, ...archive];
 		const old = all.find((r) => r.key === row.key);
 		if (old) return { id: old.id, seen: true, tag: old.tag };
 		const id = String(all.reduce((max, r) => Math.max(max, Number(r.id)), 0) + 1);
-		if (row.action === "log") writeTsv(inboxFile("archive.tsv"), [...archive, { id, ...row, state: "done" }]);
+		if (row.action === "log") writeTsv(store.file("archive.tsv"), [...archive, { id, ...row, state: "done" }]);
 		else save([...rows, { id, ...row }]);
 		return { id, seen: false, tag: row.tag };
 	});
 }
 
 /** Preview or archive legacy live log rows under the ledger lock. */
-export function compact(apply: boolean): string {
-	return withLedger((rows, save) => {
+export function compact(store: InboxStore, apply: boolean): string {
+	return withLedger(store, (rows, save) => {
 		const logs = rows.filter((row) => row.action === "log");
 		const counts = new Map<string, number>();
 		for (const row of logs) counts.set(row.tag, (counts.get(row.tag) ?? 0) + 1);
 		const lines = [`ledger: ${rows.length} live rows -> ${rows.length - logs.length}`, ...Array.from(counts, ([tag, count]) => `${tag}: ${count}`)];
-		if (apply && logs.length) finishRows(rows, logs.map((row) => row.id), undefined, save);
+		if (apply && logs.length) finishRows(store, rows, logs.map((row) => row.id), undefined, save);
 		return lines.join("\n");
 	});
 }
@@ -271,17 +263,17 @@ export interface AddEvent {
 }
 
 /** Classify one event. `<action> <id> <tag>` when recorded, `seen <id> <tag>` when its key is known, `skip <reason>` when not recorded. */
-export function addEvent(ev: AddEvent): string {
+export function addEvent(store: InboxStore, ev: AddEvent): string {
 	const fields: Record<string, string> = {};
 	for (const item of ev.fields ?? []) {
 		const at = item.indexOf("=");
 		if (at < 0) throw new InboxError(`--field needs k=v, got '${item}'`);
 		fields[item.slice(0, at)] = item.slice(at + 1);
 	}
-	const rule = firstMatch(loadRules(), ev.source, ev.place, fields);
+	const rule = firstMatch(loadRules(store), ev.source, ev.place, fields);
 	if (!rule) return "skip unmatched";
 	if (rule.action === "ignore") return "skip ignore";
-	const got = insert({
+	const got = insert(store, {
 		key: clean(ev.key),
 		subject: clean(ev.subject),
 		first_seen: stamp(),
@@ -297,8 +289,8 @@ export function addEvent(ev: AddEvent): string {
 }
 
 /** One row without rules: the caller already knows what it is. Same key dedup as `addEvent`; the key gets a `<tag>:` prefix. */
-export function recordDirect(tag: string, action: string, key: string, subject: string, source: string, note = "", link = "", owner = "wayne"): string {
-	const got = insert({
+export function recordDirect(store: InboxStore, tag: string, action: string, key: string, subject: string, source: string, note = "", link = "", owner = "wayne"): string {
+	const got = insert(store, {
 		key: `${tag}:${clean(key)}`,
 		subject: clean(subject),
 		first_seen: stamp(),
@@ -314,10 +306,10 @@ export function recordDirect(tag: string, action: string, key: string, subject: 
 }
 
 /** Edit live rows in place. */
-export function setRows(ids: string[], change: { state?: string; owner?: string; note?: string }): string {
+export function setRows(store: InboxStore, ids: string[], change: { state?: string; owner?: string; note?: string }): string {
 	if (change.state === undefined && change.owner === undefined && change.note === undefined)
 		throw new InboxError("nothing to set: give --state, --owner or --note");
-	withLedger((rows, save) => {
+	withLedger(store, (rows, save) => {
 		const missing = ids.filter((id) => !rows.some((r) => r.id === id));
 		if (missing.length) throw new InboxError(`no such id: ${missing.join(", ")}`);
 		for (const row of rows.filter((r) => ids.includes(r.id))) {
@@ -359,8 +351,8 @@ function verdictIds(rows: Row[], ids: string[], verdict: string | undefined, not
  * Called by `done` before anything changes (`--force` closes thens first): refuse a stopped session's row without
  * a verdict. Returns the ids `waiting-user` keeps live, which `done` therefore does not finish.
  */
-export function guardVerdict(ids: string[], verdict: string | undefined, note: string | undefined): string[] {
-	const need = verdictIds(readTsv(inboxFile("ledger.tsv")), ids, verdict, note);
+export function guardVerdict(store: InboxStore, ids: string[], verdict: string | undefined, note: string | undefined): string[] {
+	const need = verdictIds(readTsv(store.file("ledger.tsv")), ids, verdict, note);
 	return verdict === "waiting-user" ? need : [];
 }
 
@@ -368,8 +360,8 @@ export function guardVerdict(ids: string[], verdict: string | undefined, note: s
  * Move finished rows out of the ledger into archive.tsv. A row that needs a verdict is archived with the verdict
  * in its note, or, for `waiting-user`, stays live as Wayne's question.
  */
-export function doneRows(ids: string[], note?: string, verdict?: string): string {
-	return withLedger((rows, save) => {
+export function doneRows(store: InboxStore, ids: string[], note?: string, verdict?: string): string {
+	return withLedger(store, (rows, save) => {
 		const missing = ids.filter((id) => !rows.some((r) => r.id === id));
 		if (missing.length) throw new InboxError(`no such live id: ${missing.join(", ")}`);
 		const need = verdictIds(rows, ids, verdict, note);
@@ -384,7 +376,7 @@ export function doneRows(ids: string[], note?: string, verdict?: string): string
 		for (const row of rows.filter((r) => kept.includes(r.id)))
 			Object.assign(row, { tag: "ask-wayne", action: "notify", owner: "wayne", state: "open", note: clean(`[waiting-user] ${clean(note)} | was: ${row.note}`) });
 		// Archive first: a crash between the two writes leaves a row in both, never in neither.
-		const archive = inboxFile("archive.tsv");
+		const archive = store.file("archive.tsv");
 		if (finished.length) writeTsv(archive, [...readTsv(archive), ...finished]);
 		save(rows.filter((r) => !finished.includes(r)));
 		return [
@@ -395,9 +387,9 @@ export function doneRows(ids: string[], note?: string, verdict?: string): string
 }
 
 /** Live rows as TSV with the header. `states` defaults to open and claimed; owner and subject are substrings. */
-export function listRows(filter: { states?: string[]; owner?: string; subject?: string } = {}): string {
+export function listRows(store: InboxStore, filter: { states?: string[]; owner?: string; subject?: string } = {}): string {
 	const states = filter.states?.length ? filter.states : STATES;
-	const rows = withLedger((rows) => rows).filter(
+	const rows = withLedger(store, (rows) => rows).filter(
 		(r) =>
 			states.includes(r.state) &&
 			(filter.owner === undefined || r.owner.includes(filter.owner)) &&
@@ -407,8 +399,8 @@ export function listRows(filter: { states?: string[]; owner?: string; subject?: 
 }
 
 /** The places rules.yaml lists under `source`, one per line. None is an error. */
-export function places(source: string): string {
-	const found = Object.keys(loadRules()[source] ?? {}).filter((p) => p !== "*");
-	if (!found.length) throw new InboxError(`${inboxFile("rules.yaml")}: no places under \`${source}\``);
+export function places(store: InboxStore, source: string): string {
+	const found = Object.keys(loadRules(store)[source] ?? {}).filter((p) => p !== "*");
+	if (!found.length) throw new InboxError(`${store.file("rules.yaml")}: no places under \`${source}\``);
 	return found.join("\n");
 }

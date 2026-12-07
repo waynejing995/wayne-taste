@@ -23,6 +23,7 @@ process.env.HOME = path.join(BOOT_ROOT, "home");
 const { addAgent, readAgents } = await import("../cli/agents.ts");
 const { InboxError } = await import("../cli/ledger.ts");
 const { probeAgents, teamsSender } = await import("../cli/probe.ts");
+const { openStore } = await import("../cli/store.ts");
 await import("../../bin/strip-types.mjs");
 const { isAgentSend, cursorPath } = await import("pi-ext-m365/teams-digest");
 
@@ -79,8 +80,10 @@ function fakeTransport(f) {
 }
 
 function makeFixture(dir) {
+	const store = openStore(dir);
 	const f = {
 		dir,
+		store,
 		now: T0,
 		/** Each watched session: its probe behaviour, and its rules.yaml row fields (e.g. `thread`, `goal`). */
 		agents: {},
@@ -100,7 +103,7 @@ function makeFixture(dir) {
 			fs.writeFileSync(path.join(dir, "rules.yaml"), YAML.stringify(rules));
 		},
 		run(sender = teamsSender(fakeTransport(f))) {
-			return probeAgents({
+			return probeAgents(store, {
 				stallMin: 30,
 				digestMin: 30,
 				now: () => f.now * 1000,
@@ -235,8 +238,8 @@ try {
 	await check("7. inbox agent add --thread persists the thread in rules.yaml", () =>
 		withFixture(async (f) => {
 			const probe = async () => ({ alive: true, agent: "omp", agent_pid: 1, session: "/s.jsonl", smtime: T0, state: "", waiting: false, text: "", rmtime: 0, rstatus: "", now: T0 });
-			await addAgent({ name: "iota", mux: "tern", pane: "9", thread: "thread-cli" }, probe);
-			strictEqual(readAgents().find((a) => a.name === "iota")?.thread, "thread-cli");
+			await addAgent(f.store, { name: "iota", mux: "tern", pane: "9", thread: "thread-cli" }, probe);
+			strictEqual(readAgents(f.store).find((a) => a.name === "iota")?.thread, "thread-cli");
 			const raw = YAML.parse(fs.readFileSync(path.join(f.dir, "rules.yaml"), "utf8"));
 			strictEqual(raw.agent_watch.find((a) => a.name === "iota").thread, "thread-cli");
 		}),
@@ -351,8 +354,8 @@ try {
 	await check("14. inbox agent add with whitespace-only --thread omits thread in rules.yaml", () =>
 		withFixture(async (f) => {
 			const probe = async () => ({ alive: true, agent: "omp", agent_pid: 1, session: "/s.jsonl", smtime: T0, state: "", waiting: false, text: "", rmtime: 0, rstatus: "", now: T0 });
-			await addAgent({ name: "tau", mux: "tern", pane: "9", thread: "   " }, probe);
-			strictEqual(readAgents().find((a) => a.name === "tau")?.thread, undefined);
+			await addAgent(f.store, { name: "tau", mux: "tern", pane: "9", thread: "   " }, probe);
+			strictEqual(readAgents(f.store).find((a) => a.name === "tau")?.thread, undefined);
 		}),
 	);
 

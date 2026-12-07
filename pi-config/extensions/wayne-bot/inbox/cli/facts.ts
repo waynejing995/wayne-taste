@@ -5,8 +5,10 @@
  * expired entries and superseded lines to facts-archive.md the same way.
  */
 import * as fs from "node:fs";
-import { clean, finishRows, inboxFile, ledgerLockWaitMs, listRows, readTsv, stamp, withLedger, withLock, type Row } from "./ledger.ts";
+import * as path from "node:path";
+import { clean, finishRows, ledgerLockWaitMs, listRows, readTsv, stamp, withLedger, withLock, type Row } from "./ledger.ts";
 import { InboxError } from "./ledger.ts";
+import type { InboxStore } from "./store.ts";
 import { guardDone } from "./thens.ts";
 
 export const FACT_KINDS = ["endpoint", "cred", "decision", "owed", "info"];
@@ -21,12 +23,12 @@ export interface Fact {
 	expires?: string;
 }
 
-function file(): string {
-	return inboxFile("facts.md");
+function file(store: InboxStore): string {
+	return store.file("facts.md");
 }
 
-function archiveFile(): string {
-	return inboxFile("facts-archive.md");
+function archiveFile(store: InboxStore): string {
+	return store.file("facts-archive.md");
 }
 
 /** A calendar date `YYYY-MM-DD` that exists in the local calendar. */
@@ -80,28 +82,29 @@ function render(facts: Fact[]): string {
 	].join("\n")).join("\n");
 }
 
-export function readFacts(): Fact[] {
-	return fs.existsSync(file()) ? parse(fs.readFileSync(file(), "utf8")) : [];
+export function readFacts(store: InboxStore): Fact[] {
+	const f = file(store);
+	return fs.existsSync(f) ? parse(fs.readFileSync(f, "utf8")) : [];
 }
 
-function readArchive(): Fact[] {
-	const path = archiveFile();
-	return fs.existsSync(path) ? parse(fs.readFileSync(path, "utf8")) : [];
+function readArchive(store: InboxStore): Fact[] {
+	const p = archiveFile(store);
+	return fs.existsSync(p) ? parse(fs.readFileSync(p, "utf8")) : [];
 }
 
-function writeFactsFile(target: string, facts: Fact[]): void {
+function writeFactsFile(store: InboxStore, target: string, facts: Fact[]): void {
 	const tmp = `${target}.tmp`;
-	fs.mkdirSync(inboxFile(), { recursive: true });
+	fs.mkdirSync(store.dir, { recursive: true });
 	fs.writeFileSync(tmp, render(facts));
 	fs.renameSync(tmp, target);
 }
 
-function saveFacts(facts: Fact[]): void {
-	writeFactsFile(file(), facts);
+function saveFacts(store: InboxStore, facts: Fact[]): void {
+	writeFactsFile(store, file(store), facts);
 }
 
-function mutate<T>(fn: (facts: Fact[]) => T): T {
-	return withLock(inboxFile("ledger.tsv.lock"), ledgerLockWaitMs(), () => fn(readFacts()));
+function mutate<T>(store: InboxStore, fn: (facts: Fact[]) => T): T {
+	return withLock(store.file("ledger.tsv.lock"), ledgerLockWaitMs(), () => fn(readFacts(store)));
 }
 
 const KEY_RE = /^[a-z0-9][a-z0-9._-]*$/;
@@ -120,36 +123,36 @@ function checkFact(kind: string, key: string, text: string, source: string): voi
 }
 
 /** Insert or replace one fact. The replaced text stays as `superseded:`. Other facts are left as stored. An upsert without `expires` keeps the old one. */
-export function upsertFact(kind: string, key: string, text: string, source: string, at = stamp(), expires?: string): string {
+export function upsertFact(store: InboxStore, kind: string, key: string, text: string, source: string, at = stamp(), expires?: string): string {
 	const cleanKind = clean(kind);
 	const cleanKey = clean(key);
 	const cleanText = clean(text);
 	const cleanSource = clean(source);
 	checkFact(cleanKind, cleanKey, cleanText, cleanSource);
 	const keptExpires = expires !== undefined ? checkDate(clean(expires), "expires") : undefined;
-	return mutate((facts) => {
+	return mutate(store, (facts) => {
 		const old = facts.find((fact) => fact.kind === cleanKind && fact.key === cleanKey);
 		const history = [...(old?.superseded ?? [])];
 		if (old && old.text !== cleanText) history.unshift(old.text);
 		const next: Fact = { kind: cleanKind, key: cleanKey, text: cleanText, source: cleanSource, since: old?.since ?? at.slice(0, 10), updated: at, superseded: history, ...(keptExpires ?? old?.expires ? { expires: keptExpires ?? old?.expires } : {}) };
-		saveFacts(old ? facts.map((fact) => fact === old ? next : fact) : [...facts, next]);
+		saveFacts(store, old ? facts.map((fact) => fact === old ? next : fact) : [...facts, next]);
 		if (old && old.text === cleanText) return `unchanged ${cleanKind}:${cleanKey}`;
 		return old ? `updated ${cleanKind}:${cleanKey}` : `added ${cleanKind}:${cleanKey}`;
 	});
 }
 
-export function listFacts(grep = ""): string {
+export function listFacts(store: InboxStore, grep = ""): string {
 	const needle = grep.toLowerCase();
-	const facts = readFacts().filter((fact) => !needle || `${fact.kind} ${fact.key} ${fact.text} ${fact.source}`.toLowerCase().includes(needle));
+	const facts = readFacts(store).filter((fact) => !needle || `${fact.kind} ${fact.key} ${fact.text} ${fact.source}`.toLowerCase().includes(needle));
 	return render(facts);
 }
 
-export function dropFact(key: string): string {
+export function dropFact(store: InboxStore, key: string): string {
 	const cleanKey = clean(key);
-	return mutate((facts) => {
+	return mutate(store, (facts) => {
 		const hits = facts.filter((fact) => fact.key === cleanKey || `${fact.kind}:${fact.key}` === cleanKey);
 		if (!hits.length) throw new InboxError(`no such fact: ${cleanKey}`);
-		saveFacts(facts.filter((fact) => !hits.includes(fact)));
+		saveFacts(store, facts.filter((fact) => !hits.includes(fact)));
 		return `dropped ${hits.map((fact) => `${fact.kind}:${fact.key}`).join(" ")}`;
 	});
 }
@@ -187,10 +190,11 @@ function countFileLines(text: string): number {
 }
 
 /** Move expired entries and live superseded lines into facts-archive.md. `--dry-run` writes nothing. */
-export function pruneFacts(opts: { dryRun?: boolean; today?: string } = {}): string {
+export function pruneFacts(store: InboxStore, opts: { dryRun?: boolean; today?: string } = {}): string {
 	const today = checkDate(opts.today ?? stamp().slice(0, 10), "today");
-	return withLock(inboxFile("ledger.tsv.lock"), ledgerLockWaitMs(), () => {
-		const original = fs.existsSync(file()) ? fs.readFileSync(file(), "utf8") : "";
+	return withLock(store.file("ledger.tsv.lock"), ledgerLockWaitMs(), () => {
+		const f = file(store);
+		const original = fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "";
 		const facts = original ? parse(original) : [];
 		const expired = facts.filter((fact) => fact.expires && fact.expires < today);
 		const live = facts.filter((fact) => !expired.includes(fact));
@@ -204,8 +208,8 @@ export function pruneFacts(opts: { dryRun?: boolean; today?: string } = {}): str
 			...expired.map((fact) => ({ ...fact, superseded: [...fact.superseded] })),
 			...live.filter((fact) => fact.superseded.length).map((fact) => ({ kind: fact.kind, key: fact.key, text: "", source: fact.source, since: fact.since, updated: fact.updated, superseded: [...fact.superseded], expires: fact.expires })),
 		];
-		writeFactsFile(archiveFile(), mergeArchive(readArchive(), intoArchive));
-		writeFactsFile(file(), remaining);
+		writeFactsFile(store, archiveFile(store), mergeArchive(readArchive(store), intoArchive));
+		writeFactsFile(store, f, remaining);
 		return summary;
 	});
 }
@@ -251,18 +255,19 @@ export function refusals(facts: Row[]): { id: string; reason: string }[] {
  * not read back (a bad key, text that parses as metadata) is refused: not written, not archived, left open as it is,
  * and named in `refused`; the person reading `refused` rewrites or drops it.
  */
-export function migrateFacts(rows = listRows({ states: ["open", "claimed"] }).split("\n").slice(1).filter(Boolean).map((line) => Object.fromEntries(line.split("\t").map((cell, i) => [["id", "key", "subject", "first_seen", "source", "tag", "action", "state", "owner", "note", "link"][i], cell])) as Row)): Migration {
-	return withLedger((liveRows, save) => {
-		const plan = planMigration(rows);
-		saveFacts(plan.facts);
-		guardDone(plan.closed, false, undefined);
-		finishRows(liveRows, plan.closed, "moved to facts.md", save);
+export function migrateFacts(store: InboxStore, rows?: Row[]): Migration {
+	const targetRows = rows ?? listRows(store, { states: ["open", "claimed"] }).split("\n").slice(1).filter(Boolean).map((line) => Object.fromEntries(line.split("\t").map((cell, i) => [["id", "key", "subject", "first_seen", "source", "tag", "action", "state", "owner", "note", "link"][i], cell])) as Row);
+	return withLedger(store, (liveRows, save) => {
+		const plan = planMigration(store, targetRows);
+		saveFacts(store, plan.facts);
+		guardDone(store, plan.closed, false, undefined);
+		finishRows(store, liveRows, plan.closed, "moved to facts.md", save);
 		return { written: plan.written, closed: plan.closed, refused: plan.refused };
 	});
 }
 
 /** What migrateFacts would do, without writing: the same refusal pass, facts and counts. `--dry-run` prints it. */
-export function planMigration(rows: Row[]): Migration & { facts: Fact[] } {
+export function planMigration(store: InboxStore, rows: Row[]): Migration & { facts: Fact[] } {
 	const facts = rows.filter((row) => row.tag === "teams-fact" && row.state !== "done");
 	const refused = refusals(facts);
 	const skip = new Set(refused.map((r) => r.id));
@@ -272,7 +277,7 @@ export function planMigration(rows: Row[]): Migration & { facts: Fact[] } {
 		const old = newest.get(key);
 		if (!old || row.first_seen > old.first_seen || (row.first_seen === old.first_seen && Number(row.id) > Number(old.id))) newest.set(key, row);
 	}
-	const next = [...readFacts()];
+	const next = [...readFacts(store)];
 	let written = 0;
 	for (const row of newest.values()) {
 		const key = factKey(row);
@@ -289,7 +294,7 @@ export function planMigration(rows: Row[]): Migration & { facts: Fact[] } {
 	return { facts: next, written, closed: facts.map((row) => row.id).filter((id) => !skip.has(id)), refused };
 }
 /** Read rows directly for the migration script, including a copied inbox directory. */
-export function migrateFile(dir = inboxFile()): Migration {
-	const rows = readTsv(`${dir}/ledger.tsv`).filter((row) => row.tag === "teams-fact");
-	return migrateFacts(rows);
+export function migrateFile(store: InboxStore): Migration {
+	const rows = readTsv(store.file("ledger.tsv")).filter((row) => row.tag === "teams-fact");
+	return migrateFacts(store, rows);
 }

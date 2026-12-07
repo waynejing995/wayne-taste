@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import YAML from "yaml";
 import { AgentTailer, readEntries } from "../agents.ts";
 import { readAgents } from "../cli/agents.ts";
+import { openStore } from "../cli/store.ts";
 
 
 let failed = 0;
@@ -16,14 +17,16 @@ async function check(label, fn) {
 		console.log(`PASS ${label}`);
 	} catch (e) {
 		failed++;
-		console.log(`FAIL ${label}\n${e.stack}`);
+		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
 	}
 }
 
-function fixture(extra = {}) {
+function fixture(home, extra = {}) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-agents-"));
+	const store = openStore(dir);
 	const rules = path.join(dir, "rules.yaml");
-	const file = path.join(dir, "agent-events.jsonl");
+	const file = path.join(home, ".wayne", "inbox", "agent-events.jsonl");
+	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const cursor = path.join(dir, "cursors", "agent-events.json");
 	const rows = new Map();
 	const calls = [];
@@ -48,7 +51,7 @@ function fixture(extra = {}) {
 		rows.set(key, [...args]);
 		return `do ${rows.size} tag`;
 	};
-	const opts = { dir, inbox, now: () => clock, warn: (message) => warnings.push(message), onChange: () => { changeCount += 1; changes.emit("change"); }, ...extra };
+	const opts = { store, inbox, now: () => clock, warn: (message) => warnings.push(message), onChange: () => { changeCount += 1; changes.emit("change"); }, ...extra };
 	let tailer = new AgentTailer(opts);
 	const watched = (name = "one", host = "local", since = "2026-11-09 00:00") => ({ name, host, since, mux: "tern", pane: name });
 	const event = (type, seq, overrides = {}) => ({ v: 1, ts: new Date(clock).toISOString(), name: "one", host: "localhost", pid: 17, session: "session", seq, type, ...overrides });
@@ -65,7 +68,7 @@ function fixture(extra = {}) {
 		return promise;
 	};
 	return {
-		dir, rules, file, cursor, rows, calls, warnings, changes, watched, event, append, start, restart, writeRules, waitUntil, inbox, clock, opts,
+		dir, store, home, rules, file, cursor, rows, calls, warnings, changes, watched, event, append, start, restart, writeRules, waitUntil, inbox, clock, opts,
 		get tailer() { return tailer; }, set tailer(value) { tailer = value; },
 		advance(ms) { clock += ms; },
 		/** The `since` `inbox agent add` writes now (Asia/Shanghai, to the second). */
@@ -85,10 +88,11 @@ function fixture(extra = {}) {
 }
 
 async function withFixture(fn, extra) {
-	const f = fixture(extra);
-	const saved = process.env.WAYNE_INBOX_DIR;
-	process.env.WAYNE_INBOX_DIR = f.dir;
-	try { await fn(f); } finally { if (saved === undefined) delete process.env.WAYNE_INBOX_DIR; else process.env.WAYNE_INBOX_DIR = saved; f.close(); }
+	const savedHome = process.env.HOME;
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-agents-home-"));
+	process.env.HOME = home;
+	const f = fixture(home, extra);
+	try { await fn(f); } finally { if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome; f.close(); fs.rmSync(home, { recursive: true, force: true }); }
 }
 const arg = (row, key) => row[row.indexOf(key) + 1];
 const fields = (row) => row.flatMap((item, index) => item === "--field" ? [row[index + 1]] : []);
@@ -160,7 +164,7 @@ await check("an old entry with generation, stamped, instance and push is read as
 	fs.writeFileSync(f.rules, text);
 	f.tailer.start();
 	await f.tailer.poke();
-	deepStrictEqual(readAgents().map((a) => [a.name, a.generation, a.stamped, a.push]), [["one", "launch-0001", true, true], ["bare", undefined, undefined, undefined]]);
+	deepStrictEqual(readAgents(f.store).map((a) => [a.name, a.generation, a.stamped, a.push]), [["one", "launch-0001", true, true], ["bare", undefined, undefined, undefined]]);
 	// A reporter of an older clone still stamps a launch id on its events: it is not read.
 	f.append(f.event("result", 1, { generation: "another-launch", text: "finished", result: { status: "done", path: "/answer", version: "0000000000000001", retro: false } }));
 	f.append(f.event("idle", 2, { generation: "another-launch", text: "and again" }));
@@ -667,7 +671,7 @@ await check("real ssh child reconnects from the advanced byte offset", () => wit
 		process.env.AGENT_TEST_FIXTURE = data;
 		process.env.AGENT_TEST_LOG = log;
 		f.tailer.stop();
-		f.tailer = new AgentTailer({ dir: f.dir, inbox: f.inbox, now: () => f.clock, backoffMs: 25, warn: (message) => f.warnings.push(message), onChange: () => f.changes.emit("change") });
+		f.tailer = new AgentTailer({ store: f.store, inbox: f.inbox, now: () => f.clock, backoffMs: 25, warn: (message) => f.warnings.push(message), onChange: () => f.changes.emit("change") });
 		await f.start([f.watched("one", "fakehost")]);
 		await f.waitUntil(() => fs.existsSync(log) && fs.readFileSync(log, "utf8").trim().split("\n").length >= 2 && f.tailer.status().includes("link down"));
 		const offsets = fs.readFileSync(log, "utf8").trim().split("\n").map(Number);

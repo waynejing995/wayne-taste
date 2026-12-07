@@ -6,14 +6,15 @@
  *
  * Keys: `sweep:then-overdue:<row>.<n>:<date>` (fired, still open, older than 24 h).
  */
-import { inboxFile, readTsv, recordDirect, stamp } from "./ledger.ts";
+import { readTsv, recordDirect, stamp } from "./ledger.ts";
+import type { InboxStore } from "./store.ts";
 import { readThens } from "./thens.ts";
 interface Finding { key: string; subject: string; note: string }
 
 /** The findings as of `now`. Same inputs give the same keys, so a second run the same day records nothing new. */
-export function sweepFindings(now = new Date()): Finding[] {
+export function sweepFindings(store: InboxStore, now = new Date()): Finding[] {
 	const out: Finding[] = [];
-	for (const t of readThens()) {
+	for (const t of readThens(store)) {
 		if (t.done || !t.fired || now.getTime() - Date.parse(t.fired.replace(" ", "T")) <= 24 * 60 * 60_000) continue;
 		const id = `${t.row}.${t.n}`;
 		out.push({ key: `then-overdue:${id}:${stamp(now).slice(0, 10)}`, subject: `then ${id} overdue`, note: `Fired ${t.fired}, still open: ${t.action}` });
@@ -21,10 +22,10 @@ export function sweepFindings(now = new Date()): Finding[] {
 	return out;
 }
 
-export function sweep(apply: boolean, now = new Date()): string {
-	const seen = new Set([...readTsv(inboxFile("ledger.tsv")), ...readTsv(inboxFile("archive.tsv"))].map((r) => r.key));
+export function sweep(store: InboxStore, apply: boolean, now = new Date()): string {
+	const seen = new Set([...readTsv(store.file("ledger.tsv")), ...readTsv(store.file("archive.tsv"))].map((r) => r.key));
 	const lines: string[] = [];
-	for (const f of sweepFindings(now)) {
+	for (const f of sweepFindings(store, now)) {
 		const key = `sweep:${f.key}`;
 		if (seen.has(key)) {
 			lines.push(`seen ${key}`);
@@ -34,7 +35,7 @@ export function sweep(apply: boolean, now = new Date()): string {
 			lines.push(`would ${key} ${f.subject}`);
 			continue;
 		}
-		lines.push(recordDirect("sweep", "do", f.key, f.subject, "sweep", f.note, "", "coordinator"));
+		lines.push(recordDirect(store, "sweep", "do", f.key, f.subject, "sweep", f.note, "", "coordinator"));
 	}
 	return lines.join("\n");
 }

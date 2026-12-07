@@ -8,9 +8,12 @@
  * `inbox rules-migrate` is the way to run this; it honours WAYNE_INBOX_DIR.
  */
 import * as fs from "node:fs";
-import { stamp, parseYaml, withRulesLock, inboxFile } from "./ledger.ts";
+import * as os from "node:os";
+import * as path from "node:path";
+import { stamp, parseYaml, withRulesLock } from "./ledger.ts";
 import { readJobs, writeJobs, type Job } from "./jobs.ts";
 import { TEMPLATE } from "./setup.ts";
+import { openStore, type InboxStore } from "./store.ts";
 
 /** Seven days back, as the local `YYYY-MM-DD HH:MM` stamp rules.yaml holds. */
 export function defaultBackfill(now = new Date()): string {
@@ -29,11 +32,11 @@ function watchedChats(text: string): boolean {
 	return text.includes("teams_watch.chats") || text.includes("watched chats") || text.includes("watched Teams chats");
 }
 
-export function migrateRules(now = new Date()): string {
-	return withRulesLock(() => {
-		const file = inboxFile("rules.yaml");
+export function migrateRules(store: InboxStore, now = new Date()): string {
+	return withRulesLock(store, () => {
+		const file = store.file("rules.yaml");
 		if (!fs.existsSync(file)) return "no rules.yaml";
-		const jobs = readJobs();
+		const jobs = readJobs(store);
 		const job = jobs.find((item) => item.name === "teams-digest");
 		const fresh = templateDigest();
 		const text = job?.action.kind === "prompt" || job?.action.kind === "digest" ? job.action.text : "";
@@ -44,24 +47,20 @@ export function migrateRules(now = new Date()): string {
 		job.tools = fresh.tools;
 		const stamped = job as Job & { backfill_since?: string };
 		if (watchedChats(text) && !text.includes("{{receipt}}")) stamped.backfill_since ??= defaultBackfill(now);
-		writeJobs(jobs);
+		writeJobs(store, jobs);
 		return stamped.backfill_since ? `migrated teams-digest; backfill_since ${stamped.backfill_since}` : "migrated teams-digest";
 	});
 }
 
 /** What `rules-migrate --dry-run` prints: the file as `migrateRules` would write it, without writing. */
 export function migrateRulesText(text: string, now = new Date()): { text: string; changed: boolean } {
-	const dir = fs.mkdtempSync(new URL(`file://${process.env.TMPDIR ?? "/tmp"}/`).pathname + "inbox-migrate-");
-	const rules = `${dir}/rules.yaml`;
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-migrate-"));
+	const rules = path.join(dir, "rules.yaml");
 	fs.writeFileSync(rules, text);
-	const saved = process.env.WAYNE_INBOX_DIR;
-	process.env.WAYNE_INBOX_DIR = dir;
 	try {
-		const result = migrateRules(now);
+		const result = migrateRules(openStore(dir), now);
 		return { text: fs.readFileSync(rules, "utf8"), changed: result !== "rules.yaml already current" && result !== "no rules.yaml" };
 	} finally {
-		if (saved === undefined) delete process.env.WAYNE_INBOX_DIR;
-		else process.env.WAYNE_INBOX_DIR = saved;
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 }

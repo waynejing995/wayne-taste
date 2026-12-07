@@ -23,6 +23,7 @@ const { sweep } = await jiti.import("../cli/sweep.ts");
 const { closeAgent, killGuard, readAgents, writeAgents } = await jiti.import("../cli/agents.ts");
 const { readTsv } = await jiti.import("../cli/ledger.ts");
 const { parseStamp } = await jiti.import("../cli/jobs.ts");
+const { openStore } = await jiti.import("../cli/store.ts");
 const { AgentTailer } = await jiti.import("../agents.ts");
 
 const RULES = `github:
@@ -38,9 +39,11 @@ agents:
 
 let failed = 0;
 let home;
+let store;
 async function check(label, fn) {
 	home = mkdtempSync(join(tmpdir(), "inbox-thens-"));
 	process.env.WAYNE_INBOX_DIR = home;
+	store = openStore(home);
 	writeFileSync(join(home, "rules.yaml"), RULES);
 	try {
 		await fn();
@@ -63,12 +66,12 @@ await check("a merged PR fires one do card quoting the action verbatim", async (
 	const id = await row();
 	strictEqual(await inbox(["then", id, "--when", "pr-merged:acme/app#12", "--", "deploy", "app", "to", "staging"]), `then ${id}.1 waits for pr-merged:acme/app#12`);
 	await merged(12);
-	const lines = await checkThens({ now: T0 });
+	const lines = await checkThens(store, { now: T0 });
 	strictEqual(lines.length, 1, lines.join("\n"));
 	const [card] = thenRows();
 	deepStrictEqual([card.action, card.state, card.owner], ["do", "open", "coordinator"]);
 	ok(card.note.startsWith("Trigger pr-merged:acme/app#12 happened; you owe: deploy app to staging"), card.note);
-	deepStrictEqual(await checkThens({ now: plus(1) }), [], "fired once, not again on the next check");
+	deepStrictEqual(await checkThens(store, { now: plus(1) }), [], "fired once, not again on the next check");
 	strictEqual(thenRows().length, 1);
 });
 
@@ -77,11 +80,11 @@ await check("an agent's RESULT row added after the then fires it; an older one d
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "the registration's own plan"]);
 	const result = (seq) => inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${String(seq).padStart(16, "0")}`, "--subject", "agent fixer", "--note", "RESULT status: done. Last output: ok", "--field", "event=result"]);
 	await result(1);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	await inbox(["then", id, "--when", "agent-result:fixer", "--", "verify the fix and report"]);
-	deepStrictEqual(await checkThens({ now: T0 }), [], "the RESULT from before the then is not its trigger");
+	deepStrictEqual(await checkThens(store, { now: T0 }), [], "the RESULT from before the then is not its trigger");
 	await result(2);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	ok(thenRows().some((r) => r.note.includes("you owe: verify the fix and report [RESULT")), thenRows().map((r) => r.note).join("\n"));
 });
 
@@ -91,7 +94,7 @@ await check("agent add arms its plan on the row: the next RESULT fires it and th
 	const id = await row();
 	ok((await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "expect PR open; reply Wayne; close row"])).endsWith(`then ${id}.1 waits for agent-result:fixer`));
 	await inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${"1".repeat(16)}`, "--subject", "agent fixer", "--note", "RESULT status: done", "--field", "event=result"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	ok(thenRows()[0].note.includes("you owe: expect PR open; reply Wayne; close row"), thenRows()[0].note);
 	await rejects(inbox(["done", id]), /open then-actions/);
 });
@@ -100,9 +103,9 @@ await check("after a re-add with a new plan, the next RESULT fires the new plan 
 	const id = await row();
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "old plan"]);
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:2", "--row", id, "--then", "new plan"]);
-	deepStrictEqual(readThens().map((t) => [t.action, t.note]), [["old plan", "replaced by a new plan"], ["new plan", undefined]]);
+	deepStrictEqual(readThens(store).map((t) => [t.action, t.note]), [["old plan", "replaced by a new plan"], ["new plan", undefined]]);
 	await inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${"2".repeat(16)}`, "--subject", "agent fixer", "--note", "RESULT status: done", "--field", "event=result"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	deepStrictEqual(thenRows().length, 1);
 	ok(thenRows()[0].note.includes("you owe: new plan [RESULT status: done (row #"), thenRows()[0].note);
 });
@@ -111,28 +114,30 @@ await check("agent add without a plan is a watch with no then; --row and --then 
 	const id = await row();
 	await rejects(inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id]), /--row and --then go together/);
 	await rejects(inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--then", "plan"]), /--row and --then go together/);
-	deepStrictEqual([readAgents(), readThens()], [[], []], "a refusal writes nothing");
+	deepStrictEqual([readAgents(store), readThens(store)], [[], []], "a refusal writes nothing");
 	ok((await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1"])).endsWith("\nno plan armed"));
-	deepStrictEqual([readAgents().map((a) => a.name), readThens()], [["fixer"], []]);
+	deepStrictEqual([readAgents(store).map((a) => a.name), readThens(store)], [["fixer"], []]);
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "the plan"]);
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:2"]);
-	deepStrictEqual([readAgents().map((a) => a.pane), readThens().filter((t) => !t.done).map((t) => t.action)], [["s:2"], ["the plan"]]);
+	deepStrictEqual([readAgents(store).map((a) => a.pane), readThens(store).filter((t) => !t.done).map((t) => t.action)], [["s:2"], ["the plan"]]);
 });
 
 await check("the watched session's RESULT event fires the plan and leaves the watch; another session under the name fires nothing", async () => {
 	const id = await row();
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "the plan"]);
-	const tailer = new AgentTailer({ dir: home, inbox, warn: () => {} });
+	const tailer = new AgentTailer({ store, inbox, warn: () => {} });
 	const event = (session, pid, seq) => JSON.stringify({ v: 1, ts: new Date(Date.now() + 5000 + seq).toISOString(), name: "fixer", pid, session, seq, type: "result", text: "done", result: { status: "done", path: "/r", version: String(seq).padStart(16, "0"), retro: false } });
 	// `agent add` bound the watch to the pane's agent process (this one): its event binds the session.
-	writeFileSync(join(home, "agent-events.jsonl"), `${event("mine", process.pid, 1)}\n${event("another", 2, 2)}\n`);
+	const eventsDir = join(process.env.HOME, ".wayne", "inbox");
+	mkdirSync(eventsDir, { recursive: true });
+	writeFileSync(join(eventsDir, "agent-events.jsonl"), `${event("mine", process.pid, 1)}\n${event("another", 2, 2)}\n`);
 	tailer.start();
 	await tailer.poke();
 	tailer.stop();
 	deepStrictEqual(rows().filter((r) => r.source === "agents").map((r) => r.key), [`agents:fixer:result:${"1".padStart(16, "0")}`]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	ok(thenRows()[0].note.includes("you owe: the plan [RESULT"), thenRows()[0].note);
-	deepStrictEqual(readAgents().map((a) => a.name), ["fixer"], "a done RESULT leaves the watch");
+	deepStrictEqual(readAgents(store).map((a) => a.name), ["fixer"], "a done RESULT leaves the watch");
 });
 
 await check("adding the same agent again cancels its previous unfired plan", async () => {
@@ -156,7 +161,7 @@ const message = (promise) => promise.then((out) => `succeeded: ${out}`, (e) => e
 
 await check("agent close without --ack refuses and prints liveness, phase, RESULT, version and open thens", async () => {
 	const id = await watchFixer();
-	const said = await message(closeAgent("fixer", {}, pane(withResult)));
+	const said = await message(closeAgent(store, "fixer", {}, pane(withResult)));
 	strictEqual(said, [
 		"fixer: alive, phase idle, idle 5 min, tmux pane s:1 on local",
 		`RESULT /runs/RESULT-r2.md, version ${HASH}`,
@@ -166,13 +171,13 @@ await check("agent close without --ack refuses and prints liveness, phase, RESUL
 		`open thens: ${id}.1 waits for agent-result:fixer: report it`,
 		`Not closed. Read the RESULT at its source, then: inbox agent close fixer --ack ${HASH} --note <what you verified>`,
 	].join("\n"));
-	deepStrictEqual(readAgents().map((a) => [a.name, a.closing]), [["fixer", undefined]]);
-	ok(readThens().every((t) => !t.done), "the plan stays armed");
+	deepStrictEqual(readAgents(store).map((a) => [a.name, a.closing]), [["fixer", undefined]]);
+	ok(readThens(store).every((t) => !t.done), "the plan stays armed");
 });
 
 await check("agent close of a session with no RESULT reports none and an unknown idle time", async () => {
 	await watchFixer();
-	const said = await message(closeAgent("fixer", {}, pane({ alive: false, session: "", smtime: 0, waiting: false })));
+	const said = await message(closeAgent(store, "fixer", {}, pane({ alive: false, session: "", smtime: 0, waiting: false })));
 	ok(said.startsWith("fixer: gone, phase gone, idle ? min, tmux pane s:1 on local\nRESULT none, version none\n  status: -\n  open: -\n  verified: -\n"), said);
 	ok(said.endsWith("inbox agent close fixer --ack none --note <what you verified>"), said);
 });
@@ -183,52 +188,52 @@ await check("agent close of an unwatched name is refused through the CLI", async
 
 await check("agent close --ack needs --note", async () => {
 	await watchFixer();
-	match(await message(closeAgent("fixer", { ack: "none" }, pane())), /--ack needs --note/);
-	strictEqual(readAgents()[0].closing, undefined);
+	match(await message(closeAgent(store, "fixer", { ack: "none" }, pane())), /--ack needs --note/);
+	strictEqual(readAgents(store)[0].closing, undefined);
 });
 
 await check("agent close --ack with a stale version refuses", async () => {
 	await watchFixer();
-	const said = await message(closeAgent("fixer", { ack: "b".repeat(16), note: "read it" }, pane(withResult)));
+	const said = await message(closeAgent(store, "fixer", { ack: "b".repeat(16), note: "read it" }, pane(withResult)));
 	ok(said.startsWith(`--ack ${"b".repeat(16)} is not the current RESULT version ${HASH}`), said);
 	ok(said.includes("  status: done"), said);
-	match(await message(closeAgent("fixer", { ack: "none", note: "read it" }, pane(withResult))), /^--ack none is not the current RESULT version/);
-	deepStrictEqual(readAgents().map((a) => [a.name, a.closing]), [["fixer", undefined]]);
+	match(await message(closeAgent(store, "fixer", { ack: "none", note: "read it" }, pane(withResult))), /^--ack none is not the current RESULT version/);
+	deepStrictEqual(readAgents(store).map((a) => [a.name, a.closing]), [["fixer", undefined]]);
 });
 
 await check("agent close --ack refuses a working and an asking session", async () => {
 	await watchFixer();
-	match(await message(closeAgent("fixer", { ack: "none", note: "n" }, pane({ waiting: false }))), /^fixer is working/);
-	match(await message(closeAgent("fixer", { ack: "none", note: "n" }, pane({ state: "blocked" }))), /^fixer is asking/);
-	deepStrictEqual(readAgents().map((a) => [a.name, a.closing]), [["fixer", undefined]]);
-	ok(readThens().every((t) => !t.done), "the plan stays armed");
+	match(await message(closeAgent(store, "fixer", { ack: "none", note: "n" }, pane({ waiting: false }))), /^fixer is working/);
+	match(await message(closeAgent(store, "fixer", { ack: "none", note: "n" }, pane({ state: "blocked" }))), /^fixer is asking/);
+	deepStrictEqual(readAgents(store).map((a) => [a.name, a.closing]), [["fixer", undefined]]);
+	ok(readThens(store).every((t) => !t.done), "the plan stays armed");
 });
 
 await check("agent close --ack refuses while a fired then of the watch is open", async () => {
 	const id = await watchFixer();
 	await inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${HASH}`, "--subject", "agent fixer", "--note", "RESULT status: done.", "--field", "event=result"]);
-	await checkThens({ now: T0 });
-	const said = await message(closeAgent("fixer", { ack: HASH, note: "read it" }, pane(withResult)));
+	await checkThens(store, { now: T0 });
+	const said = await message(closeAgent(store, "fixer", { ack: HASH, note: "read it" }, pane(withResult)));
 	ok(said.startsWith(`then ${id}.1 fired and is open`), said);
 	ok(said.includes(`open thens: ${id}.1 FIRED `), said);
-	deepStrictEqual(readAgents().map((a) => [a.name, a.closing]), [["fixer", undefined]]);
+	deepStrictEqual(readAgents(store).map((a) => [a.name, a.closing]), [["fixer", undefined]]);
 });
 
 await check("agent close --ack of an idle session marks it closing, keeps it listed and closes its unfired plan", async () => {
 	await watchFixer();
-	strictEqual(await closeAgent("fixer", { ack: HASH, note: "read RESULT-r2, tests pass" }, pane(withResult)),
+	strictEqual(await closeAgent(store, "fixer", { ack: HASH, note: "read RESULT-r2, tests pass" }, pane(withResult)),
 		"closing fixer: acknowledged; kill the pane now, the probe removes the watch when it is gone");
-	const [entry] = readAgents();
+	const [entry] = readAgents(store);
 	deepStrictEqual([entry.name, entry.closing.ack, entry.closing.note], ["fixer", HASH, "read RESULT-r2, tests pass"]);
 	ok((await inbox(["agent", "ls"])).startsWith("fixer\t"));
-	deepStrictEqual(readThens().map((t) => [!!t.done, t.note]), [[true, "watch closed: read RESULT-r2, tests pass"]]);
+	deepStrictEqual(readThens(store).map((t) => [!!t.done, t.note]), [[true, "watch closed: read RESULT-r2, tests pass"]]);
 });
 
 await check("agent close --ack of a gone session removes the watch", async () => {
 	await watchFixer();
 	await inbox(["agent", "add", "other", "--mux", "tmux", "--pane", "o:1", "--row", await row(), "--then", "t"]);
-	strictEqual(await closeAgent("fixer", { ack: "none", note: "pane exited, nothing written" }, pane({ alive: false, session: "", smtime: 0, waiting: false })), "closed fixer");
-	deepStrictEqual(readAgents().map((a) => a.name), ["other"]);
+	strictEqual(await closeAgent(store, "fixer", { ack: "none", note: "pane exited, nothing written" }, pane({ alive: false, session: "", smtime: 0, waiting: false })), "closed fixer");
+	deepStrictEqual(readAgents(store).map((a) => a.name), ["other"]);
 });
 
 await check("killGuard blocks tern, tmux and herdr kills of a watched pane by id and by name, also inside ssh", () => {
@@ -266,15 +271,15 @@ await check("killGuard lets an acknowledged, an unwatched and another mux's pane
 await check("agent add leaves the other entries as an older build wrote them, and a re-add of a name keeps their old fields out", async () => {
 	const id = await row();
 	await inbox(["agent", "add", "legacy", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "old"]);
-	const old = { ...readAgents()[0], generation: "launch-0001", stamped: true, instance: "first-add", migratedGeneration: "legacy", push: true };
-	writeAgents([old]);
+	const old = { ...readAgents(store)[0], generation: "launch-0001", stamped: true, instance: "first-add", migratedGeneration: "legacy", push: true };
+	writeAgents(store, [old]);
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:2", "--row", id, "--then", "new", "--goal", "g"]);
-	deepStrictEqual(readAgents()[0], old, "an entry this add did not create is written back whole");
-	deepStrictEqual(Object.keys(readAgents()[1]), ["name", "mux", "host", "pane", "goal", "since"]);
+	deepStrictEqual(readAgents(store)[0], old, "an entry this add did not create is written back whole");
+	deepStrictEqual(Object.keys(readAgents(store)[1]), ["name", "mux", "host", "pane", "goal", "since"]);
 	strictEqual(await inbox(["agent", "ls"]).then((out) => out.split("\n").length), 2);
-	deepStrictEqual(readAgents()[0], old, "`agent ls` rewrites nothing");
+	deepStrictEqual(readAgents(store)[0], old, "`agent ls` rewrites nothing");
 	await inbox(["agent", "add", "legacy", "--mux", "tmux", "--pane", "s:3"]);
-	deepStrictEqual(readAgents().map((a) => [a.name, Object.keys(a)]), [["fixer", ["name", "mux", "host", "pane", "goal", "since"]], ["legacy", ["name", "mux", "host", "pane", "since"]]]);
+	deepStrictEqual(readAgents(store).map((a) => [a.name, Object.keys(a)]), [["fixer", ["name", "mux", "host", "pane", "goal", "since"]], ["legacy", ["name", "mux", "host", "pane", "since"]]]);
 });
 
 await check("adding the same agent on another row cancels its old unfired plan", async () => {
@@ -296,8 +301,8 @@ await check("at: fires at its minute; gh-run asks gh and fires when the run comp
 	process.env.PATH = `${bin}:${path}`;
 	try {
 		await inbox(["then", id, "--when", "gh-run:acme/app:991", "--", "rerun the flaky job"]);
-		deepStrictEqual(await checkThens({ now: plus(29) }), [], "gh-run is only asked on the minute tick (gh: true); at: not yet due");
-		const lines = await checkThens({ now: plus(30), gh: true });
+		deepStrictEqual(await checkThens(store, { now: plus(29) }), [], "gh-run is only asked on the minute tick (gh: true); at: not yet due");
+		const lines = await checkThens(store, { now: plus(30), gh: true });
 		strictEqual(lines.length, 2, lines.join("\n"));
 	} finally {
 		process.env.PATH = path;
@@ -311,12 +316,12 @@ await check("a fired then is reminded at 10 minutes, 1 hour and 4 hours, then da
 	const id = await row();
 	await inbox(["then", id, "--when", "at:2026-11-11 10:00", "--", "send the summary"]);
 	await inbox(["then", id, "--when", "at:2026-11-11 10:00", "--", "close the ticket"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	await inbox(["then-done", id, "2"]);
 	let n = 0;
 	for (const at of [10, 60, 240, 240 + 1440]) {
-		deepStrictEqual(await checkThens({ now: plus(at - 1) }), [], `no reminder before ${at} minutes`);
-		const lines = await checkThens({ now: plus(at) });
+		deepStrictEqual(await checkThens(store, { now: plus(at - 1) }), [], `no reminder before ${at} minutes`);
+		const lines = await checkThens(store, { now: plus(at) });
 		strictEqual(lines.length, 1, lines.join("\n"));
 		ok(lines[0].startsWith(`reminded ${id}.1`), lines[0]);
 		const reminders = thenRows().filter((r) => r.note.startsWith("Reminder "));
@@ -328,23 +333,23 @@ await check("a fired then is reminded at 10 minutes, 1 hour and 4 hours, then da
 await check("done refuses while a fired then is open; --force needs a note and closes it", async () => {
 	const id = await row();
 	await inbox(["then", id, "--when", "at:2026-11-11 10:00", "--", "tell the team"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	await rejects(() => inbox(["done", id]), /open then-actions: .*tell the team/);
 	await rejects(() => inbox(["done", id, "--force"]), /--force needs --note/);
 	strictEqual(await inbox(["done", id, "--force", "--note", "team already knew"]), `done ${id}`);
-	ok(readThens()[0].note === "forced: team already knew" && readThens()[0].done);
+	ok(readThens(store)[0].note === "forced: team already knew" && readThens(store)[0].done);
 });
 
 await check("an unfired trigger makes no card, and done of its row is allowed (the then stays armed)", async () => {
 	const id = await row();
 	await inbox(["then", id, "--when", "pr-merged:acme/app#77", "--", "tag the release"]);
 	await merged(78);
-	deepStrictEqual(await checkThens({ now: T0 }), []);
+	deepStrictEqual(await checkThens(store, { now: T0 }), []);
 	strictEqual(thenRows().length, 0);
 	ok((await inbox(["ls"])).includes(`# then ${id}.1 waits for pr-merged:acme/app#77: tag the release`));
 	strictEqual(await inbox(["done", id]), `done ${id}`);
 	await merged(77);
-	strictEqual((await checkThens({ now: T0 })).length, 1, "fires after the row is done");
+	strictEqual((await checkThens(store, { now: T0 })).length, 1, "fires after the row is done");
 });
 
 await check("then rejects a bad trigger and a row that is not live", async () => {
@@ -358,7 +363,7 @@ await check("a busy rules lock fails agent add before its plan is armed", async 
 	const id = await row();
 	writeFileSync(join(home, "rules.yaml.lock"), "");
 	await rejects(() => inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "plan"]), /held by another writer/);
-	deepStrictEqual(readThens(), [], "no plan armed for a registration that was not written");
+	deepStrictEqual(readThens(store), [], "no plan armed for a registration that was not written");
 });
 
 await check("a plain agent-result then needs the watch and is closed when a new plan replaces it", async () => {
@@ -367,50 +372,50 @@ await check("a plain agent-result then needs the watch and is closed when a new 
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "plan one"]);
 	await inbox(["then", id, "--when", "agent-result:fixer", "--", "verify the fix by hand"]);
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "plan two"]);
-	const open = readThens().filter((t) => !t.done).map((t) => t.action);
+	const open = readThens(store).filter((t) => !t.done).map((t) => t.action);
 	deepStrictEqual(open, ["plan two"]);
 });
 
 await check("a failed rules write rolls the plan back: the old watch keeps its plan", async () => {
 	const id = await row();
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "plan one"]);
-	const before = readThens();
-	const watched = readAgents();
+	const before = readThens(store);
+	const watched = readAgents(store);
 	mkdirSync(join(home, `rules.yaml.${process.pid}.tmp`));
 	await rejects(() => inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:2", "--row", id, "--then", "plan two"]));
 	rmSync(join(home, `rules.yaml.${process.pid}.tmp`), { recursive: true });
-	deepStrictEqual(readAgents(), watched, "the old registration stays");
-	deepStrictEqual(readThens(), before, "its plan is still armed and no new plan was left behind");
+	deepStrictEqual(readAgents(store), watched, "the old registration stays");
+	deepStrictEqual(readThens(store), before, "its plan is still armed and no new plan was left behind");
 });
 
 await check("a failed plan save puts the old registration back", async () => {
 	const id = await row();
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "plan one"]);
-	const before = readThens();
-	const watched = readAgents();
+	const before = readThens(store);
+	const watched = readAgents(store);
 	mkdirSync(join(home, "thens.json.tmp"));
 	await rejects(() => inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:2", "--row", id, "--then", "plan two"]));
 	rmSync(join(home, "thens.json.tmp"), { recursive: true });
-	deepStrictEqual(readAgents(), watched, "the old registration is back");
-	deepStrictEqual(readThens(), before, "the plans are unchanged");
+	deepStrictEqual(readAgents(store), watched, "the old registration is back");
+	deepStrictEqual(readThens(store), before, "the plans are unchanged");
 });
 
 await check("sweep reports an overdue then, once", async () => {
 	const id = await row();
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "check the answer"]);
 	await inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${"9".repeat(16)}`, "--subject", "agent fixer", "--note", "RESULT status: done", "--field", "event=result"]);
-	await checkThens({ now: T0 });
-	const overdue = await sweep(false, plus(25 * 60));
+	await checkThens(store, { now: T0 });
+	const overdue = await sweep(store, false, plus(25 * 60));
 	ok(overdue.includes(`would sweep:then-overdue:${id}.1:2026-11-12`), overdue);
-	const applied = await sweep(true, plus(25 * 60));
+	const applied = await sweep(store, true, plus(25 * 60));
 	ok(applied.includes("sweep"), applied);
-	strictEqual(await sweep(true, plus(25 * 60)), `seen sweep:then-overdue:${id}.1:2026-11-12`);
+	strictEqual(await sweep(store, true, plus(25 * 60)), `seen sweep:then-overdue:${id}.1:2026-11-12`);
 	await inbox(["then-done", id, "1"]);
-	strictEqual(readAgents().length, 1, "closing the then leaves the watch");
+	strictEqual(readAgents(store).length, 1, "closing the then leaves the watch");
 	// An unfired then of a name that is no longer watched is no finding: `agent close` closes a watch's thens itself.
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "check again"]);
-	writeAgents([]);
-	strictEqual(await sweep(false, T0), "");
+	writeAgents(store, []);
+	strictEqual(await sweep(store, false, T0), "");
 });
 
 await check("closing the last open then of a watch leaves the watch in rules.yaml", async () => {
@@ -418,17 +423,17 @@ await check("closing the last open then of a watch leaves the watch in rules.yam
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "round 1 plan"]);
 	await inbox(["then", id, "--when", "agent-result:fixer", "--", "round 2 plan"]);
 	await inbox(["then-done", id, "1"]);
-	strictEqual(readAgents().length, 1, "another open then of the watch keeps it");
+	strictEqual(readAgents(store).length, 1, "another open then of the watch keeps it");
 	strictEqual(await inbox(["then-done", id, "2"]), `then-done ${id}.2 (cancelled before it fired); watch fixer stays`);
-	strictEqual(readAgents().length, 1, "the last open then does not remove the watch");
-	strictEqual(readAgents()[0].name, "fixer");
+	strictEqual(readAgents(store).length, 1, "the last open then does not remove the watch");
+	strictEqual(readAgents(store)[0].name, "fixer");
 });
 await check("reminders: one per check after a long gap, and the previous card is archived", async () => {
 	const id = await row();
 	await inbox(["then", id, "--when", "at:2026-11-11 10:00", "--", "send the summary"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	const [fired] = thenRows();
-	const gap = await checkThens({ now: plus(10 + 50 + 180 + 1440) });
+	const gap = await checkThens(store, { now: plus(10 + 50 + 180 + 1440) });
 	strictEqual(gap.length, 1, gap.join("\n"));
 	ok(gap[0].startsWith(`reminded ${id}.1`), gap[0]);
 	const live = thenRows();
@@ -436,14 +441,14 @@ await check("reminders: one per check after a long gap, and the previous card is
 	ok(live[0].note.startsWith("Reminder 1:"), live[0].note);
 	const archive = readTsv(join(home, "archive.tsv"));
 	ok(archive.some((r) => r.id === fired.id && r.note.includes(`superseded by #${live[0].id}`)), archive.map((r) => r.note).join("\n"));
-	const next = await checkThens({ now: plus(10 + 50 + 180 + 1440 + 9) });
+	const next = await checkThens(store, { now: plus(10 + 50 + 180 + 1440 + 9) });
 	deepStrictEqual(next, [], "the next reminder waits a full gap from the last card");
 });
 
 await check("done on a then card is refused and names then-done", async () => {
 	const id = await row();
 	await inbox(["then", id, "--when", "at:2026-11-11 10:00", "--", "tell the team"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	const [card] = thenRows();
 	await rejects(() => inbox(["done", card.id]), new RegExp("#" + card.id + " is the card of then " + id + "\\.1: close it with `inbox then-done " + id + " 1`"));
 	await rejects(() => inbox(["done", card.id, "--force", "--note", "skip it"]), new RegExp("#" + card.id + " is the card of then " + id + "\\.1"));
@@ -453,7 +458,7 @@ await check("done on a then card is refused and names then-done", async () => {
 await check("then-done archives its card", async () => {
 	const id = await row();
 	await inbox(["then", id, "--when", "at:2026-11-11 10:00", "--", "tell the team"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	const [card] = thenRows();
 	strictEqual(await inbox(["then-done", id, "1", "--note", "told them"]), `then-done ${id}.1`);
 	const archive = readTsv(join(home, "archive.tsv"));
@@ -465,7 +470,7 @@ await check("an agents row that is the parent row of a fired, open then is not s
 	const result = async (n) => (await inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${String(n).repeat(16)}`, "--subject", "agent fixer", "--note", "RESULT status: partial", "--field", "event=result"])).split(" ")[1];
 	const parent = await result(1);
 	await inbox(["then", parent, "--when", "at:2026-11-11 10:00", "--", "answer the open question"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	const plain = await result(2);
 	const newest = await result(3);
 	deepStrictEqual(rows().filter((r) => r.source === "agents").map((r) => r.id), [parent, newest], "the parent of the fired then stays; the plain row is superseded");
@@ -476,29 +481,29 @@ await check("a then armed on an existing RESULT does not fire on that version an
 	const id = await row();
 	const baseline = "e".repeat(16);
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "the next result", "--result", "/tmp/RESULT.md"]);
-	const stored = readThens();
+	const stored = readThens(store);
 	stored.find((t) => t.action === "the next result").baseline = { version: baseline };
 	writeFileSync(join(home, "thens.json"), `${JSON.stringify(stored, null, 2)}\n`);
 	const same = () => inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${baseline}`, "--subject", "agent fixer", "--note", "RESULT status: done", "--field", "event=result"]);
 	await same();
-	deepStrictEqual(await checkThens({ now: T0 }), [], "the version it was armed on is not the trigger");
+	deepStrictEqual(await checkThens(store, { now: T0 }), [], "the version it was armed on is not the trigger");
 	const next = "f".repeat(16);
 	await inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${next}`, "--subject", "agent fixer", "--note", "RESULT status: done", "--field", "event=result"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	ok(thenRows().some((r) => r.note.includes("you owe: the next result")), thenRows().map((r) => r.note).join("\n"));
 });
 
 await check("an old then with generation and a stat-format baseline fires on a new version row, and keeps its generation", async () => {
 	const id = await row();
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "old plan"]);
-	const stored = readThens();
+	const stored = readThens(store);
 	Object.assign(stored[0], { generation: "launch-0001", baseline: { version: "1793973600.000000000 1793973600.000000000", said: "done:" } });
 	writeFileSync(join(home, "thens.json"), `${JSON.stringify(stored, null, 2)}\n`);
-	deepStrictEqual(await checkThens({ now: T0 }), [], "nothing reported yet");
+	deepStrictEqual(await checkThens(store, { now: T0 }), [], "nothing reported yet");
 	await inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${"1".repeat(16)}`, "--subject", "agent fixer", "--note", "RESULT status: partial", "--field", "event=result"]);
-	await checkThens({ now: T0 });
+	await checkThens(store, { now: T0 });
 	ok(thenRows().some((r) => r.note.includes("you owe: old plan")), thenRows().map((r) => r.note).join("\n"));
-	strictEqual(readThens()[0].generation, "launch-0001", "a rewrite of thens.json keeps the field it does not read");
+	strictEqual(readThens(store)[0].generation, "launch-0001", "a rewrite of thens.json keeps the field it does not read");
 });
 
 await check("concurrent agent add and then-done in two processes: neither times out, state stays consistent", async () => {
@@ -521,8 +526,8 @@ await check("concurrent agent add and then-done in two processes: neither times 
 		strictEqual(add.code, 0, add.out);
 		ok(done.code === 0 || /already done|no then/.test(done.out), done.out);
 	}
-	const open = readThens().filter((t) => !t.done).map((t) => t.when);
-	const watched = readAgents().map((a) => a.name).sort();
+	const open = readThens(store).filter((t) => !t.done).map((t) => t.when);
+	const watched = readAgents(store).map((a) => a.name).sort();
 	ok(open.every((w) => watched.includes(w.slice("agent-result:".length))), "every open then has a watch");
 	ok(watched.includes("fixer"), "closing the then leaves fixer watched");
 });

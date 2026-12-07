@@ -14,6 +14,7 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../cli/main.ts");
 const { recordAgentRow } = await jiti.import("../cli/agents.ts");
 const { needsVerdict, readTsv } = await jiti.import("../cli/ledger.ts");
+const { openStore } = await jiti.import("../cli/store.ts");
 
 const RULES = `agents:
   "*":
@@ -36,9 +37,11 @@ const RULES = `agents:
 
 let failed = 0;
 let home;
+let store;
 async function check(label, fn) {
 	home = mkdtempSync(join(tmpdir(), "inbox-verdict-"));
 	process.env.WAYNE_INBOX_DIR = home;
+	store = openStore(home);
 	writeFileSync(join(home, "rules.yaml"), RULES);
 	try {
 		await fn();
@@ -53,7 +56,7 @@ const live = () => readTsv(join(home, "ledger.tsv"));
 const archived = () => readTsv(join(home, "archive.tsv"));
 /** One agent row as the probe or the tailer records it; returns its id. */
 const agentRow = (event, key, note = "last said: which branch?") =>
-	recordAgentRow({ source: "agents", place: "n", key, subject: `n ${event}`, fields: [`event=${event}`], note }).split(" ")[1];
+	recordAgentRow(store, { source: "agents", place: "n", key, subject: `n ${event}`, fields: [`event=${event}`], note }).split(" ")[1];
 const REFUSAL = /stopped without a new RESULT\. Read what the session last said \(the row note\), record what it waits on, then: inbox done <id> --verdict advanced --note "<what you sent into the session>" \| --verdict waiting-user --note "<the question for Wayne>" \| --verdict nothing-pending --note "<why nothing is owed>"$/;
 
 for (const [label, event, key, tag] of [
@@ -137,7 +140,7 @@ await check("a non-agent row closes without a verdict, also beside one that need
 });
 
 const idleRow = (key, said, goal = "") =>
-	recordAgentRow({ source: "agents", place: "n", key, subject: "n idle", fields: ["event=idle", "state=no-result"], note: `turn ended with no new RESULT. Last output: ${said}${goal ? `. Goal: ${goal}` : ""}` });
+	recordAgentRow(store, { source: "agents", place: "n", key, subject: "n idle", fields: ["event=idle", "state=no-result"], note: `turn ended with no new RESULT. Last output: ${said}${goal ? `. Goal: ${goal}` : ""}` });
 
 await check("two turn ends with the same last output make one no-result row, also after nothing-pending closed it", async () => {
 	const first = idleRow("agents:n:s1:idle:100", "waiting on I5", "wave 4");

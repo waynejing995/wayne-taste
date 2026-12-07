@@ -1,39 +1,38 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { openStore } from "../inbox/cli/store.ts";
 
 const root = mkdtempSync(join(tmpdir(), "wayne-bot-board-cli-"));
-const inboxDir = join(root, "inbox");
-mkdirSync(inboxDir, { recursive: true });
-writeFileSync(join(inboxDir, "rules.yaml"), "schedule: []\n");
-process.env.HOME = root;
-process.env.WAYNE_INBOX_DIR = inboxDir;
+const inboxRoot = join(root, "inbox");
+mkdirSync(inboxRoot, { recursive: true });
+writeFileSync(join(inboxRoot, "rules.yaml"), "schedule: []\n");
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-const { inbox } = await import("../inbox/cli/main.ts");
+const pkg = resolve(fileURLToPath(import.meta.url), "..", "..");
+const env = { ...process.env, HOME: root, ...openStore(inboxRoot).env() };
+
+function inbox(args: string[]) {
+	return spawnSync(join(pkg, "bin", "inbox"), args, { encoding: "utf8", env });
+}
 
 describe("inbox board CLI", () => {
-	test("inbox board --help and missing board config return clean messages/errors", async () => {
-		const help = await inbox(["board", "list", "--help"]);
-		expect(help).toContain("Usage: inbox board list");
-		let caught: unknown;
-		try {
-			await inbox(["board", "list"]);
-		} catch (e) {
-			caught = e;
-		}
-		expect(caught).toBeInstanceOf(Error);
-		expect((caught as Error).message).toContain("No personal channel with a board config found");
+	test("inbox board --help and missing board config return clean messages/errors", () => {
+		const help = inbox(["board", "list", "--help"]);
+		expect(help.status).toBe(0);
+		expect(help.stdout).toContain("Usage: inbox board list");
+
+		const missing = inbox(["board", "list"]);
+		expect(missing.status).toBe(1);
+		expect(missing.stderr).toContain("No personal channel with a board config found");
+
 		for (const argv of [["board", "upsert", "   ", "--status", "waiting"], ["board", "done", ""]]) {
-			let emptyErr: unknown;
-			try {
-				await inbox(argv);
-			} catch (e) {
-				emptyErr = e;
-			}
-			expect(emptyErr).toBeInstanceOf(Error);
-			expect((emptyErr as Error).message).toBe("thread-id must not be empty");
+			const empty = inbox(argv);
+			expect(empty.status).toBe(1);
+			expect(empty.stderr).toContain("thread-id must not be empty");
 		}
 	});
 });

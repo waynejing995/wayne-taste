@@ -13,15 +13,18 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../cli/main.ts");
 const { readFacts } = await jiti.import("../cli/facts.ts");
 const { readTsv, stamp, withLock } = await jiti.import("../cli/ledger.ts");
+const { openStore } = await jiti.import("../cli/store.ts");
 const { addThen } = await jiti.import("../cli/thens.ts");
 
 let failed = 0;
+let store;
 function fileLines(text) {
 	if (!text) return 0;
 	return text.endsWith("\n") ? text.slice(0, -1).split("\n").length : text.split("\n").length;
 }
 async function check(label, fn) {
 	process.env.WAYNE_INBOX_DIR = mkdtempSync(join(tmpdir(), "inbox-facts-"));
+	store = openStore(process.env.WAYNE_INBOX_DIR);
 	try {
 		await fn();
 		console.log(`PASS ${label}`);
@@ -34,7 +37,7 @@ async function check(label, fn) {
 await check("upsert replaces one key and keeps superseded text", async () => {
 	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--note", "Ops Ada 11-13 09:00", "--", "Deploy after 18:00"]), "added decision:deploy-window");
 	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--note", "Ops Ada 11-13 10:00", "--", "Deploy after 19:00"]), "updated decision:deploy-window");
-	const [fact] = readFacts();
+	const [fact] = readFacts(store);
 	strictEqual(fact.text, "Deploy after 19:00");
 	strictEqual(fact.superseded.join("|"), "Deploy after 18:00");
 	strictEqual(fact.since, stamp().slice(0, 10));
@@ -82,7 +85,7 @@ await check("migration is idempotent and keeps the newest repeated key", async (
 	strictEqual(once.status, 0, once.stderr);
 	const twice = spawnSync(process.execPath, ["--experimental-strip-types", root.pathname, "--dir", process.env.WAYNE_INBOX_DIR], { encoding: "utf8" });
 	strictEqual(twice.status, 0, twice.stderr);
-	const facts = readFacts();
+	const facts = readFacts(store);
 	strictEqual(facts.length, 1);
 	strictEqual(facts[0].text, "Release window is 19:00");
 	strictEqual(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).length, 0);
@@ -96,8 +99,8 @@ await check("migration does not replace a newer existing fact", async () => {
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n1\tteams-fact:release-window\tRelease window is 18:00\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\t\tOps Ada\t\n`);
 	const { migrateFacts } = await jiti.import("../cli/facts.ts");
 	const { readTsv } = await jiti.import("../cli/ledger.ts");
-	migrateFacts(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
-	strictEqual(readFacts().find((fact) => fact.key === "release-window").text, "Release window is 20:00");
+	migrateFacts(store, readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
+	strictEqual(readFacts(store).find((fact) => fact.key === "release-window").text, "Release window is 20:00");
 });
 
 await check("migration leaves a fact it does not write as stored", async () => {
@@ -106,8 +109,8 @@ await check("migration leaves a fact it does not write as stored", async () => {
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n1\tteams-fact:other\tdeploys need a ticket\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\t\tOps Ada\t\n`);
 	const { migrateFacts } = await jiti.import("../cli/facts.ts");
 	const { readTsv } = await jiti.import("../cli/ledger.ts");
-	migrateFacts(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
-	const host = readFacts().find((fact) => fact.key === "build-host");
+	migrateFacts(store, readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
+	const host = readFacts(store).find((fact) => fact.key === "build-host");
 	strictEqual(host?.text, "release host is build-01");
 	strictEqual(host?.superseded.join("|"), "password: hunter2", "another fact's text is never rewritten");
 });
@@ -120,8 +123,8 @@ await check("migration refuses a row it cannot store and leaves it open", async 
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n4\tteams-fact:release]host\trelease host is build-01\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\t\tOps Ada\t\n5\tteams-fact:meta-text\tsource: the vendor docs\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\t\tOps Ada\t\n6\tteams-fact:good-one\tdeploys need a ticket\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\t\tOps Ada\t\n`);
 	const { migrateFacts } = await jiti.import("../cli/facts.ts");
 	const { readTsv } = await jiti.import("../cli/ledger.ts");
-	const result = migrateFacts(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
-	strictEqual(readFacts().map((fact) => fact.key).join(","), "good-one", "facts.md stays readable and holds only the good row");
+	const result = migrateFacts(store, readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
+	strictEqual(readFacts(store).map((fact) => fact.key).join(","), "good-one", "facts.md stays readable and holds only the good row");
 	const open = readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).map((row) => row.id).sort().join(",");
 	strictEqual(open, "4,5", "rows it could not store stay open");
 	strictEqual(result.refused.map((r) => r.id).sort().join(","), "4,5");
@@ -132,9 +135,9 @@ await check("migration keeps a recorded legacy kind", async () => {
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n1\tteams-fact:release-host\t[endpoint:release-host] release host\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\t\tOps Ada\t\n`);
 	const { migrateFacts } = await jiti.import("../cli/facts.ts");
 	const { readTsv } = await jiti.import("../cli/ledger.ts");
-	migrateFacts(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
-	strictEqual(readFacts()[0].kind, "endpoint");
-	strictEqual(readFacts()[0].source, "digest Ops Ada 2026-11-13 09:00");
+	migrateFacts(store, readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
+	strictEqual(readFacts(store)[0].kind, "endpoint");
+	strictEqual(readFacts(store)[0].source, "digest Ops Ada 2026-11-13 09:00");
 
 });
 
@@ -185,9 +188,9 @@ await check("malformed keys and metadata-shaped text are rejected or round-trip"
 			failed = true;
 		}
 		if (failed) continue;
-		const stored = readFacts().find((fact) => fact.kind === kind && fact.key === key);
+		const stored = readFacts(store).find((fact) => fact.kind === kind && fact.key === key);
 		ok(stored && stored.text === text.replace(/[\t\r\n]+/g, " ").trim() && stored.source === source.replace(/[\t\r\n]+/g, " ").trim(), `${kind}:${key} did not round-trip`);
-		readFacts();
+		readFacts(store);
 	}
 });
 
@@ -195,7 +198,7 @@ await check("malformed keys and metadata-shaped text are rejected or round-trip"
 await check("an identical fact refreshes its source without history", async () => {
 	await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--source", "Ops Ada", "--", "Deploy after 18:00"]);
 	strictEqual(await inbox(["fact", "--kind", "decision", "--key", "deploy-window", "--source", "Ops Bo", "--", "Deploy after 18:00"]), "unchanged decision:deploy-window");
-	const [fact] = readFacts();
+	const [fact] = readFacts(store);
 	strictEqual(fact.source, "Ops Bo");
 	strictEqual(fact.superseded.length, 0);
 });
@@ -210,18 +213,18 @@ await check("migration keeps a newer same-day fact and one kind", async () => {
 	writeText(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n${row}\n`);
 	const { migrateFacts } = await jiti.import("../cli/facts.ts");
 	const { readTsv } = await jiti.import("../cli/ledger.ts");
-	migrateFacts(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
-	strictEqual(readFacts()[0].text, "Release after 19:00");
-	strictEqual(readFacts()[0].superseded.length, 0);
+	migrateFacts(store, readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
+	strictEqual(readFacts(store)[0].text, "Release after 19:00");
+	strictEqual(readFacts(store)[0].superseded.length, 0);
 	writeText(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n${row}\n9\tteams-fact:release-window\t[info:release-window] older mapping\t2026-11-13 08:00\tdigest\tteams-fact\tlog\topen\twayne\t\t\n`);
-	migrateFacts(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
-	strictEqual(readFacts().map((fact) => `${fact.kind}:${fact.key}`).join(","), "decision:release-window");
+	migrateFacts(store, readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")));
+	strictEqual(readFacts(store).map((fact) => `${fact.kind}:${fact.key}`).join(","), "decision:release-window");
 	const before = readFileSync(facts, "utf8");
 	const lock = join(process.env.WAYNE_INBOX_DIR, "ledger.tsv.lock");
 	mkdirSync(lock);
 	utimesSync(lock, new Date(), new Date());
 	process.env.INBOX_LOCK_WAIT_MS = "0";
-	try { migrateFacts(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"))); ok(false, "migration ignored the held lock"); }
+	try { migrateFacts(store, readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"))); ok(false, "migration ignored the held lock"); }
 	catch (error) { ok(error instanceof Error && /held by another writer/.test(error.message), error instanceof Error ? error.message : error); }
 	finally { delete process.env.INBOX_LOCK_WAIT_MS; }
 	rmSync(lock, { recursive: true });
@@ -231,13 +234,13 @@ await check("migration keeps a newer same-day fact and one kind", async () => {
 await check("migration refuses a row whose fired then is still open", async () => {
 	const header = "id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink";
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n7\tteams-fact:release-window\tRelease after 19:00\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\twayne\t\t\n`);
-	addThen("7", "at:2099-01-01 00:00", "tell the team", undefined);
+	addThen(store, "7", "at:2099-01-01 00:00", "tell the team", undefined);
 	const { readThens } = await jiti.import("../cli/thens.ts");
-	const [armed] = readThens();
+	const [armed] = readThens(store);
 	armed.fired = "2026-11-13 09:10";
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "thens.json"), JSON.stringify([armed]));
 	const { migrateFacts } = await jiti.import("../cli/facts.ts");
-	try { migrateFacts(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"))); ok(false, "migration archived a row with an open then"); }
+	try { migrateFacts(store, readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"))); ok(false, "migration archived a row with an open then"); }
 	catch (error) { ok(error instanceof Error && /open then-actions/.test(error.message), error instanceof Error ? error.message : error); }
 	strictEqual(readTsv(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv")).map((row) => row.id).join(","), "7");
 });
@@ -292,7 +295,7 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 	strictEqual(out, expected);
 	ok(fileLines(before) > fileLines(after), "padded input is counted before prune, not the normalized render");
 
-	const live = readFacts();
+	const live = readFacts(store);
 	strictEqual(live.map((fact) => `${fact.kind}:${fact.key}`).join(","), "decision:window,info:plain");
 	strictEqual(live[0].text, "Deploy after 20:00");
 	strictEqual(live[0].expires, "2026-12-31");
@@ -332,7 +335,7 @@ await check("prune moves expired facts and superseded lines to facts-archive.md"
 	ok(windowBlock.includes("superseded: Deploy after 18:00"));
 	ok(windowBlock.indexOf("Deploy after 20:00") < windowBlock.indexOf("Deploy after 19:00"));
 	ok(windowBlock.indexOf("Deploy after 19:00") < windowBlock.indexOf("Deploy after 18:00"));
-	strictEqual(readFacts().find((fact) => fact.key === "window").expires, "2026-12-31");
+	strictEqual(readFacts(store).find((fact) => fact.key === "window").expires, "2026-12-31");
 
 	const factsFinal = afterMerge;
 	const archiveFinal = archiveMerged;
@@ -347,13 +350,13 @@ await check("a bad --expires value is refused", async () => {
 	const bad = /(?:expires|today) must be (?:YYYY-MM-DD|a real date)/;
 	await rejects(() => inbox(["fact", "--kind", "info", "--key", "bad", "--expires", "2026-13-40", "--", "nope"]), bad);
 	await rejects(() => inbox(["fact", "--kind", "info", "--key", "bad", "--expires", "never", "--", "nope"]), bad);
-	strictEqual(readFacts().length, 0);
+	strictEqual(readFacts(store).length, 0);
 });
 
 await check("upsert without expires keeps an existing expires", async () => {
 	strictEqual(await inbox(["fact", "--kind", "info", "--key", "ttl", "--expires", "2026-12-31", "--", "v1"]), "added info:ttl");
 	strictEqual(await inbox(["fact", "--kind", "info", "--key", "ttl", "--", "v2"]), "updated info:ttl");
-	const [fact] = readFacts();
+	const [fact] = readFacts(store);
 	strictEqual(fact.text, "v2");
 	strictEqual(fact.expires, "2026-12-31");
 	strictEqual(fact.superseded.join("|"), "v1");
@@ -383,7 +386,7 @@ await check("prune keeps a repeated superseded line when history cycles", async 
 	ok(block, archive);
 	const lines = block.split("\n").filter((line) => line.startsWith("superseded: ")).map((line) => line.slice(12));
 	deepStrictEqual(lines, ["B", "A"]);
-	const live = readFacts().find((fact) => fact.key === "cycle");
+	const live = readFacts(store).find((fact) => fact.key === "cycle");
 	strictEqual(live.text, "A");
 	strictEqual(live.superseded.length, 0);
 });
@@ -427,7 +430,7 @@ await check("prune of an expired fact replaces a history-only archive heading wh
 	ok(block.includes("expires: 2026-06-01"));
 	deepStrictEqual(block.split("\n").filter((line) => line.startsWith("superseded: ")).map((line) => line.slice(12)), ["live v1"]);
 	ok(!block.includes("live v2"));
-	strictEqual(readFacts().length, 0);
+	strictEqual(readFacts(store).length, 0);
 });
 
 await check("prune of a re-expired fact keeps the previous archived text", async () => {
@@ -465,7 +468,7 @@ await check("prune of a re-expired fact keeps the previous archived text", async
 	ok(/^info:again]\n\nsecond body\n/.test(block), block);
 	deepStrictEqual(block.split("\n").filter((line) => line.startsWith("superseded: ")).map((line) => line.slice(12)), ["first body"]);
 	ok(block.includes("source: two"));
-	strictEqual(readFacts().length, 0);
+	strictEqual(readFacts(store).length, 0);
 });
 
 if (failed) process.exit(1);
