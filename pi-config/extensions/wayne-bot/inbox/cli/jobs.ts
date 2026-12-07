@@ -288,8 +288,7 @@ export function dueJobs(jobs: Job[], at: Date): DueChoice[] {
  */
 export function prepareFire(store: InboxStore, name: string, expected: string | undefined, choice: "run" | "missed" | "advance", at: Date): string | undefined {
 	const now = minute(at);
-	let missed: { slot: string; owner: string } | undefined;
-	const fire = withRulesLock(store, () => {
+	return withRulesLock(store, () => {
 		const jobs = readJobs(store);
 		const job = jobs.find((j) => j.name === name);
 		if (!job || job.enabled === false || job.next_fire !== expected) return undefined;
@@ -301,8 +300,8 @@ export function prepareFire(store: InboxStore, name: string, expected: string | 
 			return fireId(job);
 		}
 		if (choice === "missed") {
-			const slot = job.cron ? latestCronMatch(String(job.cron), now) : parseStamp(String(job.next_fire));
-			missed = { slot: stamp(slot), owner: job.owner || "wayne" };
+			const slot = stamp(job.cron ? latestCronMatch(String(job.cron), now) : parseStamp(String(job.next_fire)));
+			recordDirect(store, "schedule", "log", `${name}:missed:${slot}`, `missed ${slot}`, "schedule", "", "", job.owner || "wayne");
 			job.next_fire = stamp(nextFire(job, now));
 			writeJobs(store, jobs);
 			return undefined;
@@ -311,10 +310,6 @@ export function prepareFire(store: InboxStore, name: string, expected: string | 
 		writeJobs(store, jobs);
 		return undefined;
 	});
-	if (missed) {
-		recordDirect(store, "schedule", "log", `${name}:missed:${missed.slot}`, `missed ${missed.slot}`, "schedule", "", "", missed.owner);
-	}
-	return fire;
 }
 
 export function period(job: Job, fireAt: Date): number {

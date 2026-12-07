@@ -3,7 +3,7 @@
  *
  *   node tests/catchup.test.mjs
  */
-import { deepStrictEqual, ok, rejects, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -139,6 +139,26 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 	strictEqual(missedRows.length, 1);
 	strictEqual(missedRows[0].action, "log");
 	strictEqual(missedRows[0].subject, "missed 2026-11-10 10:00");
+
+	// 3b. Failure writing the missed log row keeps next_fire unadvanced so a retry records it
+	const prevWait = process.env.INBOX_LOCK_WAIT_MS;
+	process.env.INBOX_LOCK_WAIT_MS = "50";
+	try {
+		jobs.writeJobs(store, [
+			{ name: "late-retry", enabled: true, cron: "0 10 * * *", next_fire: "2026-11-10 10:00", action: { kind: "shell", argv: ["true"] } },
+		]);
+		writeFileSync(join(dir, "ledger.tsv.lock"), "");
+		throws(() => jobs.prepareFire(store, "late-retry", "2026-11-10 10:00", "missed", at("2026-11-10 14:00")), /held by another writer/);
+		strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-10 10:00");
+		rmSync(join(dir, "ledger.tsv.lock"), { force: true });
+		strictEqual(jobs.prepareFire(store, "late-retry", "2026-11-10 10:00", "missed", at("2026-11-10 14:00")), undefined);
+		strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-11 10:00");
+		strictEqual(archived(dir).filter((r) => r.key === "schedule:late-retry:missed:2026-11-10 10:00").length, 1);
+	} finally {
+		if (prevWait === undefined) delete process.env.INBOX_LOCK_WAIT_MS;
+		else process.env.INBOX_LOCK_WAIT_MS = prevWait;
+		rmSync(join(dir, "ledger.tsv.lock"), { force: true });
+	}
 
 	// 4. catch_up: skip -> advance only, no run, no row
 	const skipRowsBefore = archived(dir).length;
