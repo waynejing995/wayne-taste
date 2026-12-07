@@ -33,7 +33,7 @@ const jiti = createJiti(import.meta.url, {
 	},
 	interopDefault: true,
 });
-const extension = await jiti.import("../index.ts", { default: true });
+const extension = await jiti.import("../../index.ts", { default: true });
 const tools = new Map();
 extension({ registerTool: (t) => tools.set(t.name, t), registerCommand: () => {}, on: () => {} });
 

@@ -1,0 +1,140 @@
+/**
+ * `/bot` slash command: `/bot`, `/bot ls`, `/bot run <job>`.
+ */
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { statusCard } from "../inbox/card.ts";
+import { makeDue, readJobs, widgetLines } from "../inbox/cli/jobs.ts";
+import { readTsv, type Row } from "../inbox/cli/ledger.ts";
+import { openStore } from "../inbox/cli/store.ts";
+import { openThenLines } from "../inbox/cli/thens.ts";
+import { bot as botCli } from "./cli.ts";
+import type { Heartbeat } from "./heartbeat.ts";
+import { BotConfigError, defaultBotSlug, findBot, listBots, type BotProfile } from "./registry.ts";
+
+export interface HomeCommandSeam {
+	homeBot?(): BotProfile | undefined;
+	homeOwner?(): string | undefined;
+	syncHome?(ctx: ExtensionContext): unknown;
+}
+
+const SUBCOMMANDS = ["ls", "run"];
+
+function formatBotStatus(heartbeat: Heartbeat, home?: HomeCommandSeam): { head: string; openRows: Row[] } {
+	const hosted = heartbeat.hostedDetails();
+	const diag = heartbeat.diagnostics();
+	const lines: string[] = [];
+
+	const currentHome = home?.homeBot?.();
+	const homeOwner = home?.homeOwner?.();
+	if (currentHome) lines.push(`Home bot: ${currentHome.slug} (${currentHome.inbox})`);
+	else if (homeOwner) lines.push(`Home bot: none (held by ${homeOwner})`);
+	else lines.push("Home bot: none");
+
+	lines.push(diag.gap ? `Last gap: ${diag.gap.kind} ${diag.gap.seconds}s at ${diag.gap.at.toISOString()}` : "Last gap: none");
+	if (diag.homeError) lines.push(`⚠ home: ${diag.homeError}`);
+
+	if (hosted.length === 0) {
+		lines.push("Hosted bots: none");
+	} else {
+		lines.push(`Hosted bots (${hosted.length}):`);
+		for (const { bot, host, since } of hosted) {
+			const store = host.store ?? openStore(bot.inbox);
+			const jobs = readJobs(store);
+			const jobLines = widgetLines(store, jobs);
+			const open = readTsv(store.file("ledger.tsv"));
+			const incidents = open.filter((r) => (r.key ?? "").startsWith("incident:"));
+			const waitingTurns = jobs.filter((j) => j.turn_fire);
+			const err = diag.hostErrors.get(bot.slug) ?? host.error?.();
+			lines.push(`- ${bot.slug} (pid ${process.pid}, since ${since}, ${incidents.length} open incidents)${err ? ` ⚠ ${err}` : ""}`);
+			for (const jl of jobLines) lines.push(`  job: ${jl}`);
+			for (const inc of incidents) {
+				const jobName = inc.key.slice("incident:".length);
+				const streak = jobs.find((j) => j.name === jobName)?.streak;
+				lines.push(`  incident: ${jobName}${streak ? ` streak ${streak}` : ""} since ${inc.first_seen}${inc.note ? ` — ${inc.note}` : ""}`);
+			}
+			for (const wf of waitingTurns) {
+				lines.push(`  turn_fire: ${wf.name} ${wf.turn_fire!.state} fire=${wf.turn_fire!.fire} attempts=${wf.turn_fire!.attempts}`);
+			}
+			for (const tl of openThenLines(store)) lines.push(`  ${tl}`);
+			const agentDesc = host.describeAgents?.();
+			if (agentDesc) lines.push(`  ${agentDesc.replace(/\n/g, "\n  ")}`);
+		}
+	}
+
+	if (diag.owners.size > 0) {
+		lines.push("Other hosts:");
+		for (const [slug, owner] of diag.owners) lines.push(`- ${slug}: ${owner}`);
+	}
+
+	// Surface broken profiles (from live registry scan as well as heartbeat diagnostics).
+	const broken = listBots().filter((b): b is BotConfigError => b instanceof BotConfigError);
+	if (broken.length > 0) {
+		lines.push("Broken profiles:");
+		for (const b of broken) lines.push(`- ${b.message}`);
+	}
+
+	let defaultOpen: Row[] = [];
+	try {
+		const target = currentHome ?? findBot(defaultBotSlug());
+		defaultOpen = readTsv(openStore(target.inbox).file("ledger.tsv")).filter((r) => r.state === "open" || r.state === "claimed");
+	} catch (e) {
+		lines.push(`Default bot (${defaultBotSlug()}): ${e instanceof Error ? e.message : String(e)}`);
+	}
+
+	return { head: lines.join("\n"), openRows: defaultOpen };
+}
+
+export function registerBotCommand(pi: ExtensionAPI, heartbeat: Heartbeat, home?: HomeCommandSeam): void {
+	pi.registerCommand("bot", {
+		description: "Bots: /bot (status), /bot ls (all profiles), /bot run <job> (run job now)",
+		getArgumentCompletions: (prefix: string) => {
+			if (prefix.startsWith("run ")) {
+				const jobPrefix = prefix.slice(4);
+				try {
+					const bot = home?.homeBot?.() ?? findBot(defaultBotSlug());
+					const jobs = readJobs(openStore(bot.inbox))
+						.filter((j) => j.name.startsWith(jobPrefix))
+						.map((j) => ({ value: `run ${j.name}`, label: `run ${j.name}` }));
+					return jobs.length > 0 ? jobs : null;
+				} catch {
+					return null;
+				}
+			}
+			const items = SUBCOMMANDS.filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s }));
+			return items.length > 0 ? items : null;
+		},
+		handler: async (args, ctx) => {
+			const trimmed = args.trim();
+			const here = ctx as unknown as ExtensionContext;
+			try {
+				if (home?.syncHome) home.syncHome(here);
+				if (!trimmed || trimmed === "status") {
+					const { head, openRows } = formatBotStatus(heartbeat, home);
+					pi.sendMessage({ customType: "inbox-status", content: statusCard(head, openRows), display: true, details: {} }, { triggerTurn: false });
+					return;
+				}
+				if (trimmed === "ls") {
+					const out = await botCli(["ls"]);
+					pi.sendMessage({ customType: "inbox-status", content: out, display: true, details: {} }, { triggerTurn: false });
+					return;
+				}
+				if (trimmed === "run" || trimmed.startsWith("run ")) {
+					const jobName = trimmed.slice(3).trim();
+					if (!jobName) {
+						ctx.ui.notify("Usage: /bot run <job>", "error");
+						return;
+					}
+					const target = home?.homeBot?.() ?? findBot(defaultBotSlug());
+					const store = openStore(target.inbox);
+					makeDue(store, jobName);
+					heartbeat.tick("command");
+					ctx.ui.notify(`Triggered ${jobName} on ${target.slug}.`, "info");
+					return;
+				}
+				ctx.ui.notify(`Unknown: /bot ${trimmed}. Use /bot, /bot ls, or /bot run <job>.`, "error");
+			} catch (e) {
+				ctx.ui.notify(`Bot: ${e instanceof Error ? e.message : String(e)}`, "error");
+			}
+		},
+	});
+}

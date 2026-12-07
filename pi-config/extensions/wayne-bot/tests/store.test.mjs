@@ -8,18 +8,56 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { createJiti } from "./host.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import fc from "fast-check";
+import { createJiti, PI } from "./host.mjs";
+
+const req = createRequire(import.meta.url);
+const cjsFs = req("node:fs");
+let activeWriteSpy = null;
+for (const fn of ["writeFileSync", "appendFileSync"]) {
+	const orig = cjsFs[fn];
+	cjsFs[fn] = function (file, ...rest) {
+		if (activeWriteSpy) activeWriteSpy(fn, String(file));
+		return orig.call(this, file, ...rest);
+	};
+}
+{
+	const origRename = cjsFs.renameSync;
+	cjsFs.renameSync = function (oldPath, newPath) {
+		if (activeWriteSpy) activeWriteSpy("renameSync", String(newPath), String(oldPath));
+		return origRename.call(this, oldPath, newPath);
+	};
+}
+{
+	const origCopy = cjsFs.copyFileSync;
+	cjsFs.copyFileSync = function (src, dest, ...rest) {
+		if (activeWriteSpy) activeWriteSpy("copyFileSync", String(dest));
+		return origCopy.call(this, src, dest, ...rest);
+	};
+}
+syncBuiltinESMExports();
 
 const WAYNE_BOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BIN_DIR = join(WAYNE_BOT, "bin");
-const jiti = createJiti(import.meta.url, { interopDefault: true });
+const jiti = createJiti(import.meta.url, {
+	alias: {
+		"@earendil-works/pi-coding-agent": `${PI}/dist/index.js`,
+		"@earendil-works/pi-ai": `${PI}/node_modules/@earendil-works/pi-ai/dist/compat.js`,
+		typebox: `${PI}/node_modules/typebox/build/index.mjs`,
+	},
+	interopDefault: true,
+});
 
 const { cliStore, openStore } = await jiti.import("../inbox/cli/store.ts");
-const { readJobs, runDue, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
+const { readJobs, runDue, settle, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
 const { InboxError, readTsv, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
+const { checkThens } = await jiti.import("../inbox/cli/thens.ts");
 const { AgentTailer } = await jiti.import("../inbox/agents.ts");
 const { BotNotFound, createBot } = await jiti.import("../bots/registry.ts");
+const { createHost } = await jiti.import("../bots/host.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -372,6 +410,160 @@ try {
 		ok(lsB.stdout.includes("Task for Beta") && !lsB.stdout.includes("Task for Alpha"), lsB.stdout);
 		void botA;
 		void botB;
+	});
+
+	await check("U31: Invariant 7 — two bots with same job name & thens across >=20 interleaved ticks never cross-write", async () => {
+		const botAls = new AsyncLocalStorage();
+		let runSeq = 0;
+		await fc.assert(
+			fc.asyncProperty(
+				fc.array(
+					fc.record({
+						bot: fc.constantFrom("a", "b"),
+						op: fc.constantFrom("hostTick", "runDue", "checkThens", "settleProbe", "delay"),
+					}),
+					{ minLength: 6, maxLength: 14 },
+				),
+				async (steps) => {
+					const seq = ++runSeq;
+					const botsDir = join(tmp, `u31-${seq}`);
+					const botA = createBot("alpha", { name: "Alpha" }, botsDir);
+					const botB = createBot("beta", { name: "Beta" }, botsDir);
+					const storeA = openStore(botA.inbox);
+					const storeB = openStore(botB.inbox);
+
+					const min0 = parseStamp("2026-11-10 12:00");
+					const min1 = parseStamp("2026-11-10 12:01");
+					const min2 = parseStamp("2026-11-10 12:02");
+					const failFlagA = join(botA.inbox, "fail.flag");
+					const failFlagB = join(botB.inbox, "fail.flag");
+					const startLogA = join(botA.inbox, "starts.log");
+					const startLogB = join(botB.inbox, "starts.log");
+
+					const makeProbe = (tag, flag, slog) => ({
+						name: "probe",
+						enabled: true,
+						every: 1,
+						next_fire: "2026-11-10 12:00",
+						action: {
+							kind: "shell",
+							argv: [
+								"node",
+								"-e",
+								`const fs=require('fs');fs.appendFileSync(${JSON.stringify(slog)}, Date.now()+'\\n');if(fs.existsSync(${JSON.stringify(flag)})){console.error('ERR-${tag}');process.exit(1);}console.log('OK-${tag}');`,
+							],
+						},
+					});
+					writeJobs(storeA, [makeProbe(`A-${seq}`, failFlagA, startLogA)]);
+					writeJobs(storeB, [makeProbe(`B-${seq}`, failFlagB, startLogB)]);
+
+					// Arm one at: then per bot firing in the same minute
+					recordDirect(storeA, "ask-wayne", "notify", `seed-a-${seq}`, `SEED-A-${seq}`, "test");
+					recordDirect(storeB, "ask-wayne", "notify", `seed-b-${seq}`, `SEED-B-${seq}`, "test");
+					writeFileSync(
+						storeA.file("thens.json"),
+						JSON.stringify([{ row: "1", n: 1, when: "at:2026-11-10 12:00", action: `THEN-A-${seq}`, added: "2026-11-10 11:00", after: 1 }]),
+					);
+					writeFileSync(
+						storeB.file("thens.json"),
+						JSON.stringify([{ row: "1", n: 1, when: "at:2026-11-10 12:00", action: `THEN-B-${seq}`, added: "2026-11-10 11:00", after: 1 }]),
+					);
+
+					const observed = { A: new Set(), B: new Set() };
+					const tracked = /(?:^|\/)(ledger\.tsv|archive\.tsv|rules\.yaml|thens\.json|cursors\/[^/]+)(?:\.\d+\.tmp|\.tmp)?$/;
+					activeWriteSpy = (_op, targetPath) => {
+						if (!targetPath.startsWith(`${botsDir}/`)) return;
+						const m = tracked.exec(targetPath);
+						if (!m) return;
+						const owner = botAls.getStore();
+						ok(owner === "A" || owner === "B", `unattributed fs write to ${targetPath}`);
+						const expectedDir = owner === "A" ? botA.inbox : botB.inbox;
+						ok(targetPath.startsWith(`${expectedDir}/`), `cross-bot write! owner=${owner} wrote ${targetPath} (expected under ${expectedDir})`);
+						observed[owner].add(m[1].startsWith("cursors/") ? "cursors" : m[1]);
+					};
+
+					const ctxA = botAls.run("A", () => createHost(botA, { getCtx: () => undefined }));
+					const ctxB = botAls.run("B", () => createHost(botB, { getCtx: () => undefined }));
+					const inFlight = [];
+					try {
+						// Tick 1 (12:00, failing): both probe jobs start in the same tick and open incident rows
+						writeFileSync(failFlagA, "1");
+						writeFileSync(failFlagB, "1");
+						botAls.run("A", () => ctxA.tick(min0, undefined));
+						botAls.run("B", () => ctxB.tick(min0, undefined));
+						await Promise.all([ctxA.idle(), ctxB.idle()]);
+
+						ok(existsSync(startLogA) && existsSync(startLogB), "both probe jobs started in the same tick");
+						ok(readJobs(storeA)[0]?.streak >= 1 && readJobs(storeB)[0]?.streak >= 1, "both probe jobs recorded initial failure");
+
+						// Tick 2 (12:01, succeeding) + generated interleavings across min1 and min2
+						rmSync(failFlagA, { force: true });
+						rmSync(failFlagB, { force: true });
+						botAls.run("A", () => ctxA.tick(min1, undefined));
+						botAls.run("B", () => ctxB.tick(min1, undefined));
+
+						let tickFlip = false;
+						for (const step of steps) {
+							const who = step.bot === "a" ? "A" : "B";
+							const s = who === "A" ? storeA : storeB;
+							const h = who === "A" ? ctxA : ctxB;
+							const tag = `${who}-${seq}`;
+							const at = tickFlip ? min2 : min1;
+							tickFlip = !tickFlip;
+
+							if (step.op === "hostTick") {
+								botAls.run(who, () => h.tick(at, undefined));
+							} else if (step.op === "runDue") {
+								inFlight.push(botAls.run(who, () => runDue(s, { session: false }, at)));
+							} else if (step.op === "checkThens") {
+								inFlight.push(botAls.run(who, () => checkThens(s, { gh: false })));
+							} else if (step.op === "settleProbe") {
+								const cur = readJobs(s)[0];
+								if (cur?.next_fire) {
+									const fire = cur.next_fire.replace(" ", "T").replaceAll(":", "");
+									botAls.run(who, () =>
+										settle(s, "probe", fire, at, {
+											action: "notify",
+											status: "ok",
+											detail: `OK-${tag}`,
+											text: `OK-${tag}`,
+										}),
+									);
+								}
+							} else {
+								await new Promise((r) => setTimeout(r, 15));
+							}
+						}
+
+						// Ensure both bots finish any in-flight tick work, then run a clean succeeding min2 pass
+						await Promise.allSettled(inFlight);
+						await Promise.all([ctxA.idle(), ctxB.idle()]);
+						rmSync(failFlagA, { force: true });
+						rmSync(failFlagB, { force: true });
+						await Promise.allSettled([
+							botAls.run("A", () => runDue(storeA, { session: false }, min2)),
+							botAls.run("B", () => runDue(storeB, { session: false }, min2)),
+							botAls.run("A", () => checkThens(storeA, { gh: false })),
+							botAls.run("B", () => checkThens(storeB, { gh: false })),
+						]);
+						await Promise.all([ctxA.idle(), ctxB.idle()]);
+
+						for (const who of ["A", "B"]) {
+							for (const cat of ["ledger.tsv", "archive.tsv", "rules.yaml", "thens.json", "cursors"]) {
+								ok(observed[who].has(cat), `bot ${who} missing fs write spy observation for ${cat}; saw ${[...observed[who]].join(",")}`);
+							}
+						}
+						ok(readTsv(storeA.file("archive.tsv")).some((r) => r.key === "incident:probe"), "bot A closed incident:probe to archive");
+						ok(readTsv(storeB.file("archive.tsv")).some((r) => r.key === "incident:probe"), "bot B closed incident:probe to archive");
+					} finally {
+						ctxA.close();
+						ctxB.close();
+						activeWriteSpy = null;
+					}
+				},
+			),
+			{ numRuns: 20 },
+		);
 	});
 } finally {
 	restoreEnv();

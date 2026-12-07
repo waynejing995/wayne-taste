@@ -4,20 +4,28 @@
  *   node inbox/tests/jobs.test.mjs
  */
 import { deepStrictEqual, ok, rejects, strictEqual } from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createJiti } from "../../tests/host.mjs";
+import { createJiti, PI } from "../../tests/host.mjs";
 import YAML from "yaml";
 
-const jiti = createJiti(import.meta.url, { interopDefault: true });
+const jiti = createJiti(import.meta.url, {
+	alias: {
+		"@earendil-works/pi-coding-agent": `${PI}/dist/index.js`,
+		"@earendil-works/pi-ai": `${PI}/node_modules/@earendil-works/pi-ai/dist/compat.js`,
+		typebox: `${PI}/node_modules/typebox/build/index.mjs`,
+	},
+	interopDefault: true,
+});
 const { inbox } = await jiti.import("../cli/main.ts");
 const jobs = await jiti.import("../cli/jobs.ts");
 const { readTsv, stamp } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { receiptInstructions } = await jiti.import("../cli/digest.ts");
+const { createHost } = await jiti.import("../../bots/host.ts");
 
 // A prompt job's agent: prints its prompt, so the job's output is the prompt text.
 const bin = mkdtempSync(join(tmpdir(), "inbox-agent-"));
@@ -638,6 +646,65 @@ await check("setup fills an empty inbox from the template and keeps an existing 
 await check("setup fails loud naming a missing tool", async () => {
 	await run("schedule", "add", "ghost", "--every", "1", "--kind", "shell", "--action", '["no-such-program-xyz"]');
 	await rejects(() => run("setup"), /ghost: no-such-program-xyz is not on PATH/);
+});
+
+await check("U30: BotHost.tick and concurrent bin/inbox schedule run --due claim once; stale settle writes nothing", async () => {
+	// Avoid crossing a minute boundary mid-race between BotHost.tick(now) and child `schedule run --due`.
+	if (new Date().getSeconds() >= 57) await new Promise((r) => setTimeout(r, 4000));
+	const runsLog = join(home, "race-runs.log");
+	const dueAt = stamp(new Date());
+	jobs.writeJobs(store, [
+		{
+			name: "race",
+			enabled: true,
+			every: 1,
+			next_fire: dueAt,
+			action: {
+				kind: "shell",
+				argv: ["node", "-e", `const fs=require('fs');fs.appendFileSync(${JSON.stringify(runsLog)}, process.pid+'\\n');setTimeout(()=>{}, 250);`],
+			},
+		},
+	]);
+
+	const host = createHost(
+		{ id: "u30", slug: "u30", name: "U30", home, inbox: home, enabled: true },
+		{ getCtx: () => undefined },
+	);
+	try {
+		const child = spawn(join(jobs.BIN_DIR, "inbox"), ["schedule", "run", "--due"], {
+			env: { ...process.env, WAYNE_INBOX_DIR: home },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		const childExit = new Promise((resolveExit, rejectExit) => {
+			let err = "";
+			child.stderr.on("data", (d) => (err += d.toString()));
+			child.on("exit", (code) => (code === 0 ? resolveExit() : rejectExit(new Error(`child exit ${code}: ${err}`))));
+		});
+		host.tick(new Date(), undefined);
+		await childExit;
+
+		const waitEnd = Date.now() + 5000;
+		while (jobs.readJobs(store)[0].fires !== 1 && Date.now() < waitEnd) {
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		await new Promise((r) => setTimeout(r, 100));
+
+		const lines = existsSync(runsLog) ? readFileSync(runsLog, "utf8").trim().split("\n").filter(Boolean) : [];
+		strictEqual(lines.length, 1, `expected exactly 1 execution, got ${lines.length}`);
+		strictEqual(rows().length, 1);
+
+		// A settle() with an outdated fire returns skipped and writes nothing
+		const ledgerBefore = readFileSync(join(home, "ledger.tsv"), "utf8");
+		const rulesBefore = readFileSync(join(home, "rules.yaml"), "utf8");
+		strictEqual(
+			jobs.settle(store, "race", "2020-01-01T0000", new Date(), { action: "notify", status: "ok", detail: "late", text: "late" }),
+			"skipped: fire moved",
+		);
+		strictEqual(readFileSync(join(home, "ledger.tsv"), "utf8"), ledgerBefore);
+		strictEqual(readFileSync(join(home, "rules.yaml"), "utf8"), rulesBefore);
+	} finally {
+		host.close();
+	}
 });
 
 console.log(failed === 0 ? "all green" : `${failed} failed`);

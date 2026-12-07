@@ -13,6 +13,8 @@ import { createJiti } from "./host.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { BotConfigError, BotNotFound, createBot, defaultBotSlug, findBot, leaseIds, listBots } = await jiti.import("../bots/registry.ts");
+const { bot: botCli } = await jiti.import("../bots/cli.ts");
+const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -124,6 +126,81 @@ try {
 		const b = { id: "2", slug: "b", name: "B", home: join(root, "b"), inbox: "/x/inbox", enabled: true };
 		deepStrictEqual(leaseIds(a), leaseIds(b));
 		deepStrictEqual(leaseIds(a), { heartbeat: "wayne-inbox-schedule:/x/inbox", home: "wayne-inbox:/x/inbox" });
+	});
+
+	await check("U6: broken bot.yaml variants isolate only broken bot; Heartbeat ticks wayne/two and handles disable/enable", async () => {
+		const u6Root = join(tmp, "u6-bots");
+		const origBotsDir = process.env.WAYNE_BOTS_DIR;
+		process.env.WAYNE_BOTS_DIR = u6Root;
+		try {
+			createBot("wayne", { name: "Wayne" }, u6Root);
+			createBot("two", { name: "Two" }, u6Root);
+			const brokenFile = join(u6Root, "broken", "bot.yaml");
+			mkdirSync(dirname(brokenFile), { recursive: true });
+
+			const variants = [
+				"name: [unterminated\n",
+				"name: Broken\n",
+				"id: b-1\n",
+				"id: 123\nname: Broken\n",
+				"id: b-1\nname: [Broken]\n",
+			];
+			for (const yamlText of variants) {
+				writeFileSync(brokenFile, yamlText);
+				const entries = listBots(u6Root);
+				const slugs = entries.filter((e) => !(e instanceof BotConfigError)).map((e) => e.slug);
+				const errs = entries.filter((e) => e instanceof BotConfigError);
+				deepStrictEqual(slugs, ["two", "wayne"]);
+				strictEqual(errs.length, 1);
+				strictEqual(errs[0].file, brokenFile);
+				ok(errs[0].message.includes("broken/bot.yaml"), errs[0].message);
+			}
+
+			const ticked = [];
+			const closed = [];
+			const statuses = [];
+			const hb = new Heartbeat({
+				bots: () => listBots(u6Root),
+				claim: async () => ({ close: () => {} }),
+				host: (b) => ({
+					bot: b,
+					tick() {
+						ticked.push(b.slug);
+					},
+					close() {
+						closed.push(b.slug);
+					},
+				}),
+				now: () => ({ wall: 1_700_000_000_000, mono: 10_000 }),
+				status: (line) => statuses.push(line),
+			});
+
+			hb.tick("timer");
+			await new Promise((r) => setTimeout(r, 30));
+			ok(ticked.includes("wayne") && ticked.includes("two") && !ticked.includes("broken"), ticked.join(","));
+			ok(statuses.at(-1)?.includes("broken/bot.yaml"), statuses.at(-1));
+
+			// Disable two -> tick closes two's host
+			await botCli(["disable", "two"]);
+			ticked.length = 0;
+			hb.tick("timer");
+			ok(closed.includes("two"), closed.join(","));
+			deepStrictEqual(hb.hosted().map((h) => h.bot), ["wayne"]);
+			deepStrictEqual(ticked, ["wayne"]);
+
+			// Enable two -> tick re-hosts and ticks two
+			await botCli(["enable", "two"]);
+			ticked.length = 0;
+			hb.tick("timer");
+			await new Promise((r) => setTimeout(r, 30));
+			ok(hb.hosted().some((h) => h.bot === "two"), JSON.stringify(hb.hosted()));
+			ok(ticked.includes("two"), ticked.join(","));
+
+			hb.stop();
+		} finally {
+			if (origBotsDir === undefined) delete process.env.WAYNE_BOTS_DIR;
+			else process.env.WAYNE_BOTS_DIR = origBotsDir;
+		}
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
