@@ -88,7 +88,8 @@ await check("a quiet job writes no row on success and one on failure", async () 
 	jobs.writeJobs(store, all);
 	ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:05")))[0].startsWith("fail hush"));
 	strictEqual(rows().length, 1);
-	ok(rows()[0].subject.endsWith("FAILED"));
+	strictEqual(rows()[0].key, "incident:hush");
+	strictEqual(rows()[0].subject, "hush failing");
 	strictEqual(jobs.readJobs(store)[0].last_ok, "2026-11-10 12:00", "a failure does not move last_ok");
 });
 
@@ -137,12 +138,13 @@ await check("judge INJECT can summarize", async () => {
 	ok(rows()[0].note.startsWith("host b is full"));
 });
 
-await check("a failed shell records a FAILED row", async () => {
+await check("a failed shell records an incident row", async () => {
 	await run("schedule", "add", "bad", "--every", "1", "--kind", "shell", "--action", '["false"]');
 	dueAt("2026-11-10 12:00");
 	ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0].startsWith("fail bad"));
 	strictEqual(jobs.readJobs(store)[0].last.status, "fail");
-	ok(rows()[0].subject.endsWith("FAILED"));
+	strictEqual(rows()[0].key, "incident:bad");
+	strictEqual(rows()[0].subject, "bad failing");
 });
 
 await check("a prompt job runs the agent with {{since}} filled and keeps the owner", async () => {
@@ -482,7 +484,8 @@ await check("a quiet job's FAIL verdict writes a notify row and keeps last_ok", 
 	strictEqual(jobs.readJobs(store)[0].last_ok, "2026-11-10 08:00", "a failed fire must not move {{since}} past its window");
 	strictEqual(rows().length, 1);
 	strictEqual(rows()[0].action, "notify");
-	ok(rows()[0].subject.endsWith("FAILED"));
+	strictEqual(rows()[0].key, "incident:hushfail");
+	strictEqual(rows()[0].subject, "hushfail failing");
 });
 
 await check("a disabled job never fires; enable gives it a next fire", async () => {

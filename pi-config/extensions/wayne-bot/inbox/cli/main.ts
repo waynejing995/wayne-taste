@@ -265,6 +265,8 @@ const COMMANDS: Record<string, Command> = {
 			"judge-prompt": { default: "", help: "what the small model should treat as worth a card" },
 			timeout: { help: "seconds a shell or prompt run may take (default 60 / 600)" },
 			tools: { help: "prompt jobs: comma-separated tools the headless agent may use" },
+			"catch-up": { choices: ["one", "skip"], help: "cron only: run the latest missed slot once (default) or skip" },
+			"catch-up-window": { help: "cron only: max minutes late to still run a missed slot (default 120)" },
 			quiet: { flag: true, help: "a successful fire records no ledger row (only a failure does)" },
 			disabled: { flag: true, help: "register it turned off" },
 		},
@@ -277,6 +279,16 @@ const COMMANDS: Record<string, Command> = {
 			const job: Job = { name, action: parseAction(p.opts.kind!, p.opts.action!), enabled: !p.flags.disabled, owner: p.opts.owner, judge: p.opts.judge, fires: 0 };
 			if (p.opts.cron !== undefined) job.cron = p.opts.cron;
 			else job.every = every;
+			if (p.opts["catch-up"] !== undefined) {
+				if (p.opts.cron === undefined) throw new InboxError("--catch-up applies to cron jobs only");
+				job.catch_up = p.opts["catch-up"] as "one" | "skip";
+			}
+			if (p.opts["catch-up-window"] !== undefined) {
+				if (p.opts.cron === undefined) throw new InboxError("--catch-up-window applies to cron jobs only");
+				const w = Number(p.opts["catch-up-window"]);
+				if (!Number.isInteger(w) || w < 1) throw new InboxError("--catch-up-window must be a whole number of minutes");
+				job.catch_up_window = w;
+			}
 			if (p.opts.judge === "on") job.judge_prompt = judgePrompt;
 			if (p.flags.quiet) job.quiet = true;
 			if (p.opts.tools !== undefined) {
@@ -296,6 +308,40 @@ const COMMANDS: Record<string, Command> = {
 			return job.enabled ? `added ${name} next ${job.next_fire}` : `added ${name} (disabled)`;
 		},
 	},
+	"schedule set": {
+		help: "Update catch-up or delivery policy on one job, keeping its runtime state.",
+		args: ["name"],
+		opts: {
+			"catch-up": { choices: ["one", "skip"], help: "cron only: run the latest missed slot once or skip" },
+			"catch-up-window": { help: "cron only: max minutes late to still run a missed slot" },
+			"deliver-within": { help: "turn only: max minutes a waiting turn waits for an idle home" },
+		},
+		run: (p, store) => {
+			if (p.opts["catch-up"] === undefined && p.opts["catch-up-window"] === undefined && p.opts["deliver-within"] === undefined)
+				throw new InboxError("nothing to set: give --catch-up, --catch-up-window or --deliver-within");
+			const windowMin = p.opts["catch-up-window"] === undefined ? undefined : Number(p.opts["catch-up-window"]);
+			if (windowMin !== undefined && (!Number.isInteger(windowMin) || windowMin < 1))
+				throw new InboxError("--catch-up-window must be a whole number of minutes");
+			const deliverMin = p.opts["deliver-within"] === undefined ? undefined : Number(p.opts["deliver-within"]);
+			if (deliverMin !== undefined && (!Number.isInteger(deliverMin) || deliverMin < 1))
+				throw new InboxError("--deliver-within must be a whole number of minutes");
+			return withRulesLock(store, () => {
+				const jobs = readJobs(store);
+				const job = findJob(jobs, p.args[0]);
+				if (p.opts["catch-up"] !== undefined) {
+					if (job.cron === undefined) throw new InboxError("--catch-up applies to cron jobs only");
+					job.catch_up = p.opts["catch-up"] as "one" | "skip";
+				}
+				if (windowMin !== undefined) {
+					if (job.cron === undefined) throw new InboxError("--catch-up-window applies to cron jobs only");
+					job.catch_up_window = windowMin;
+				}
+				if (deliverMin !== undefined) job.deliver_within = deliverMin;
+				writeJobs(store, jobs);
+				return `updated ${job.name}`;
+			});
+		},
+	},
 	"schedule ls": {
 		help: "Jobs: name, when, next fire, last result, action.",
 		run: (_p, store) => {
@@ -305,7 +351,8 @@ const COMMANDS: Record<string, Command> = {
 				.map((j) => {
 					const when = j.cron || `every ${j.every}m`;
 					const off = j.enabled === false ? "  (disabled)" : "";
-					return `${j.name}  ${when}  next ${j.next_fire || "-"}  last ${j.last?.status || "never"}  ${actionLine(j.action ?? ({} as Job["action"]))}${off}`;
+					const inc = j.streak ? `  streak ${j.streak}${j.backoff_until ? ` backoff ${j.backoff_until}` : ""}` : j.backoff_until ? `  backoff ${j.backoff_until}` : "";
+					return `${j.name}  ${when}  next ${j.next_fire || "-"}  last ${j.last?.status || "never"}  ${actionLine(j.action ?? ({} as Job["action"]))}${inc}${off}`;
 				})
 				.join("\n");
 		},
@@ -334,7 +381,7 @@ const COMMANDS: Record<string, Command> = {
 	},
 	"schedule pending": {
 		help: "Due jobs: name, `session` or `timer`, widget line.",
-		run: (_p, store) => dueJobs(readJobs(store), new Date()).map((j) => `${j.name}\t${needsSession(j) ? "session" : "timer"}\t${widgetLines(store, [j])[0]}`).join("\n"),
+		run: (_p, store) => dueJobs(readJobs(store), new Date()).filter((d) => d.fire === "run").map(({ job: j }) => `${j.name}\t${needsSession(j) ? "session" : "timer"}\t${widgetLines(store, [j])[0]}`).join("\n"),
 	},
 	"schedule show": { help: "One job as JSON.", args: ["name"], run: (p, store) => JSON.stringify(findJob(readJobs(store), p.args[0])) },
 	"schedule exec": { help: "Run a shell or prompt action and print its output. Records nothing.", args: ["name"], run: (p, store) => execAction(store, p.args[0]) },

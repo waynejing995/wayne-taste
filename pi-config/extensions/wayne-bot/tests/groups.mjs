@@ -30,6 +30,8 @@ export const groups = [
 	{ label: "e2e digest syntax", script: join(root, "tests", "e2e", "digest.mjs"), args: ["--check", join(root, "tests", "e2e", "digest.mjs")], local: false },
 	{ label: "boundary", script: join(root, "tests", "boundary.test.mjs"), local: false },
 	{ label: "inbox store", script: join(root, "tests", "store.test.mjs"), local: false },
+	{ label: "incident", script: join(root, "tests", "incident.test.mjs"), local: false },
+	{ label: "catchup", script: join(root, "tests", "catchup.test.mjs"), local: false },
 ];
 
 export function runGroup({ script, isolated, runtime = process.versions.bun ? "node" : process.execPath, args, cwd }) {

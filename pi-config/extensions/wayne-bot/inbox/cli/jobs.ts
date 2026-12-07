@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
-import { InboxError, recordDirect, stamp, withRulesLock } from "./ledger.ts";
+import { clean, finishRows, InboxError, openIncident, readTsv, recordDirect, setNote, stamp, withLedger, withRulesLock } from "./ledger.ts";
 import { readList, SCHEDULE_LIST, writeList } from "./lists.ts";
 import type { InboxStore } from "./store.ts";
 
@@ -24,6 +24,15 @@ import type { InboxStore } from "./store.ts";
  * the new prompt with only {{since}} filled and advancing the boundary unchecked.
  */
 export type Action = { kind: "shell"; argv: string[] } | { kind: "prompt"; text: string } | { kind: "digest"; text: string };
+
+export interface TurnFire {
+	fire: string;
+	state: "waiting" | "running";
+	attempts: number;
+	pid?: number;
+	session?: string;
+	since: string;
+}
 
 export interface Job {
 	name: string;
@@ -45,6 +54,14 @@ export interface Job {
 	last?: { status: string; at: string; detail: string };
 	/** When the last fire that did not fail started; a prompt's `{{since}}`. */
 	last_ok?: string;
+	backfill_since?: string;
+	catch_up?: "one" | "skip";
+	catch_up_window?: number;
+	deliver_within?: number;
+	streak?: number;
+	backoff_until?: string;
+	incident_row?: string;
+	turn_fire?: TurnFire;
 }
 
 export type Verdict = { verdict: "INJECT" | "SKIP"; summary: string };
@@ -195,9 +212,123 @@ export function nextFire(job: Job, after: Date): Date {
 	throw new InboxError(`cron '${cron}' never matches`);
 }
 
-export function dueJobs(jobs: Job[], at: Date): Job[] {
-	const now = minute(at).getTime();
-	return jobs.filter((j) => j.enabled !== false && j.next_fire && parseStamp(String(j.next_fire)).getTime() <= now);
+export const DEFAULT_CATCH_UP_WINDOW = 120;
+export const MAX_BACKOFF_MIN = 60;
+
+export type DueChoice = { job: Job; fire: "run" | "missed" | "advance" };
+
+function cronDateMatches(fields: string[], when: Date): boolean {
+	const [, , day, , weekday] = fields;
+	const values = [when.getDate(), when.getMonth() + 1, when.getDay()];
+	const bounds = [[1, 31], [1, 12], [0, 7]];
+	const matched = [2, 3, 4].map(
+		(fi, idx) =>
+			cronField(fields[fi], values[idx], bounds[idx][0], bounds[idx][1]) ||
+			(fi === 4 && values[idx] === 0 && cronField(fields[fi], 7, 0, 7)),
+	);
+	if (!day.startsWith("*") && !weekday.startsWith("*")) {
+		matched[0] = matched[0] || matched[2];
+		matched[2] = true;
+	}
+	return matched.every(Boolean);
+}
+
+/** The last minute matching `cron` at or before `at`. */
+export function latestCronMatch(cron: string, at: Date): Date {
+	const fields = cron.split(/\s+/).filter(Boolean);
+	if (fields.length !== 5) throw new InboxError(`cron needs 5 fields, got '${cron}'`);
+	const cursor = minute(at);
+	const limit = cursor.getTime() - 366 * 24 * 60 * 60_000;
+	while (cursor.getTime() >= limit) {
+		if (!cronDateMatches(fields, cursor)) {
+			cursor.setHours(0, -1, 0, 0);
+			continue;
+		}
+		if (cronMatches(cron, cursor)) return cursor;
+		cursor.setMinutes(cursor.getMinutes() - 1);
+	}
+	throw new InboxError(`cron '${cron}' never matches`);
+}
+
+export function dueJobs(jobs: Job[], at: Date): DueChoice[] {
+	const now = minute(at);
+	const nowMs = now.getTime();
+	const out: DueChoice[] = [];
+	for (const job of jobs) {
+		if (job.enabled === false || !job.next_fire) continue;
+		const nextMs = parseStamp(String(job.next_fire)).getTime();
+		if (nextMs > nowMs) continue;
+		if (job.backoff_until && parseStamp(String(job.backoff_until)).getTime() > at.getTime()) continue;
+		if (nextMs >= nowMs - 60_000) {
+			out.push({ job, fire: "run" });
+			continue;
+		}
+		if (job.every !== undefined) {
+			out.push({ job, fire: "run" });
+			continue;
+		}
+		if (job.catch_up === "skip") {
+			out.push({ job, fire: "advance" });
+			continue;
+		}
+		const slot = latestCronMatch(String(job.cron ?? ""), now);
+		const windowMin = Number(job.catch_up_window ?? DEFAULT_CATCH_UP_WINDOW);
+		const ageMin = (nowMs - slot.getTime()) / 60_000;
+		out.push({ job, fire: ageMin <= windowMin ? "run" : "missed" });
+	}
+	return out;
+}
+
+/**
+ * Prepare a due job under the rules lock if its `next_fire` still equals `expected`:
+ * - `"run"` on time returns `fireId(job)` unchanged
+ * - `"run"` overdue writes `next_fire` to the chosen catch-up slot (`latestMissedSlot` or `minute(at)`) and returns its fire id
+ * - `"missed"` advances `next_fire` past `at` and writes one `log` row `missed <slot>`
+ * - `"advance"` advances `next_fire` past `at` with no row
+ */
+export function prepareFire(store: InboxStore, name: string, expected: string | undefined, choice: "run" | "missed" | "advance", at: Date): string | undefined {
+	const now = minute(at);
+	let missed: { slot: string; owner: string } | undefined;
+	const fire = withRulesLock(store, () => {
+		const jobs = readJobs(store);
+		const job = jobs.find((j) => j.name === name);
+		if (!job || job.enabled === false || job.next_fire !== expected) return undefined;
+		const nextMs = job.next_fire ? parseStamp(String(job.next_fire)).getTime() : NaN;
+		if (choice === "run") {
+			if (nextMs >= now.getTime() - 60_000) return fireId(job);
+			job.next_fire = stamp(job.every !== undefined ? now : latestCronMatch(String(job.cron ?? ""), now));
+			writeJobs(store, jobs);
+			return fireId(job);
+		}
+		if (choice === "missed") {
+			const slot = job.cron ? latestCronMatch(String(job.cron), now) : parseStamp(String(job.next_fire));
+			missed = { slot: stamp(slot), owner: job.owner || "wayne" };
+			job.next_fire = stamp(nextFire(job, now));
+			writeJobs(store, jobs);
+			return undefined;
+		}
+		job.next_fire = stamp(nextFire(job, now));
+		writeJobs(store, jobs);
+		return undefined;
+	});
+	if (missed) {
+		recordDirect(store, "schedule", "log", `${name}:missed:${missed.slot}`, `missed ${missed.slot}`, "schedule", "", "", missed.owner);
+	}
+	return fire;
+}
+
+export function period(job: Job, fireAt: Date): number {
+	if (job.every !== undefined) return Number(job.every);
+	const start = minute(fireAt);
+	const next = nextFire(job, start);
+	return Math.max(1, Math.round((next.getTime() - start.getTime()) / 60_000));
+}
+
+export function backoffUntil(job: Job, fireAt: Date): Date | undefined {
+	const streak = Number(job.streak ?? 0);
+	if (streak < 3) return undefined;
+	const mins = Math.min(period(job, fireAt) * 2 ** (streak - 3), MAX_BACKOFF_MIN);
+	return new Date(fireAt.getTime() + mins * 60_000);
 }
 
 export function fireId(job: Job): string {
@@ -308,7 +439,7 @@ export function agentArgv(agent: string | undefined, prompt: string, tools?: str
  * `verified`: a digest run whose event stream showed every chat read from `since` to `until` (digest.ts); only that
  * moves its boundary.
  */
-type Outcome = { action: string; status: string; detail: string; text: string; error?: string; gaps?: FailedChat[]; since?: string; until?: string; verified?: boolean };
+export type Outcome = { action: string; status: string; detail: string; text: string; error?: string; gaps?: FailedChat[]; since?: string; until?: string; verified?: boolean };
 
 /** The job whose prompt carries the `{{receipt}}` contract (digest.ts) and whose run the runner checks. */
 const DIGEST = "teams-digest";
@@ -427,7 +558,7 @@ function record(store: InboxStore, job: Job, fire: string, out: Outcome): string
 
 function advance(job: Job, at: Date, out: Outcome): void {
 	job.next_fire = stamp(nextFire(job, at));
-	job.last = { status: out.status, at: stamp(at), detail: out.detail.slice(0, 200) };
+	job.last = { status: out.status, at: stamp(at), detail: (out.detail ?? out.text ?? out.status).slice(0, 200) };
 	if (job.name !== DIGEST) {
 		if (out.status !== "fail") job.last_ok = stamp(at);
 	} else if (out.verified && out.until && out.until < stamp(at)) {
@@ -443,16 +574,46 @@ function advance(job: Job, at: Date, out: Outcome): void {
 }
 
 /** Record the outcome and advance the job, if it is still at this fire. */
-function settle(store: InboxStore, name: string, fire: string, at: Date, out: Outcome): string {
-	const line = record(store, findJob(readJobs(store), name), fire, out);
-	withRulesLock(store, () => {
+export function settle(store: InboxStore, name: string, fire: string, at: Date, out: Outcome): string {
+	return withRulesLock(store, () => {
 		const jobs = readJobs(store);
 		const job = jobs.find((j) => j.name === name);
-		if (!job || fireId(job) !== fire) return;
+		if (!job || fireId(job) !== fire) return "skipped: fire moved";
+		let line: string;
+		if (out.status === "fail") {
+			for (const gap of out.gaps ?? [])
+				recordDirect(store, "ask-wayne", "do", `digest-gap:${out.since}:${gap.chat}`, `Teams digest could not fully read ${gap.chat} since ${out.since}`, DIGEST, `${gap.reason}; the next run keeps the old boundary`, "", "coordinator");
+			const streak = Number(job.streak ?? 0) + 1;
+			job.streak = streak;
+			const tail = clean(out.error ?? out.detail ?? out.text).slice(-ERROR_TAIL) || "failed";
+			if (streak === 1 || !job.incident_row) {
+				job.incident_row = openIncident(store, job.name, `${job.name} failing`, tail, job.owner || "wayne", stamp(at));
+			} else {
+				const open = readTsv(store.file("ledger.tsv")).find((r) => r.id === job.incident_row);
+				if (open) setNote(store, open.id, `failing ×${streak} since ${open.first_seen}: ${tail}`);
+				else job.incident_row = openIncident(store, job.name, `${job.name} failing`, `failing ×${streak} since ${stamp(at)}: ${tail}`, job.owner || "wayne", stamp(at));
+			}
+			const until = backoffUntil(job, minute(at));
+			if (until) job.backoff_until = stamp(until);
+			else delete job.backoff_until;
+			line = `incident ${job.name} (×${streak})`;
+		} else if (job.incident_row || Number(job.streak ?? 0) > 0) {
+			const prevStreak = Number(job.streak ?? 0);
+			if (job.incident_row) {
+				const rowId = job.incident_row;
+				withLedger(store, (rows, save) => finishRows(store, rows, [rowId], `recovered after ${prevStreak} failures`, save));
+			}
+			delete job.streak;
+			delete job.backoff_until;
+			delete job.incident_row;
+			line = recordDirect(store, "recovered", "notify", `${job.name}:${fire}`, `${job.name} recovered`, "schedule", "", "", job.owner || "wayne");
+		} else {
+			line = record(store, job, fire, out);
+		}
 		advance(job, at, out);
 		writeJobs(store, jobs);
+		return line;
 	});
-	return line;
 }
 
 function failed(e: unknown): Outcome {
@@ -463,9 +624,15 @@ function failed(e: unknown): Outcome {
 }
 
 /** Run one due job if this caller can. Returns one line; leaves the job due when it cannot run it. */
-async function one(store: InboxStore, job: Job, at: Date, o: RunOptions): Promise<string> {
-	const fire = fireId(job);
+async function one(store: InboxStore, choice: DueChoice, at: Date, o: RunOptions): Promise<string> {
+	const { job } = choice;
+	if (choice.fire !== "run") {
+		prepareFire(store, job.name, job.next_fire, choice.fire, at);
+		return `${choice.fire} ${job.name}`;
+	}
 	if (needsSession(job) && !o.session) return `skip ${job.name}: needs a live omp or pi session`;
+	const fire = prepareFire(store, job.name, job.next_fire, "run", at);
+	if (!fire) return `skip ${job.name}: fire moved`;
 	if (!claim(store, job, fire)) return `skip ${job.name}: another runner holds ${fire}`;
 	try {
 		// Another runner may have finished this fire between our read and our claim.
@@ -496,13 +663,13 @@ const running = new Set<string>();
 export async function runDue(store: InboxStore, o: RunOptions, at: Date = new Date()): Promise<string[]> {
 	const now = minute(at);
 	const keyFor = (name: string) => `${store.dir}\0${name}`;
-	const due = dueJobs(readJobs(store), now).filter((j) => !running.has(keyFor(j.name)));
+	const due = dueJobs(readJobs(store), at).filter((d) => !running.has(keyFor(d.job.name)));
 	return Promise.all(
-		due.map(async (job) => {
-			const key = keyFor(job.name);
+		due.map(async (d) => {
+			const key = keyFor(d.job.name);
 			running.add(key);
 			try {
-				return await one(store, job, now, o);
+				return await one(store, d, now, o);
 			} finally {
 				running.delete(key);
 			}
@@ -516,6 +683,7 @@ export function makeDue(store: InboxStore, name: string): void {
 		const jobs = readJobs(store);
 		const job = findJob(jobs, name);
 		job.next_fire = stamp(minute(new Date()));
+		delete job.backoff_until;
 		writeJobs(store, jobs);
 	});
 }
@@ -524,8 +692,9 @@ export function makeDue(store: InboxStore, name: string): void {
 export function finishFire(store: InboxStore, name: string, f: { output: string; verdict?: string; summary?: string; error?: string }): string {
 	const at = minute(new Date());
 	const job = pinBoundary(store, name, at);
-	if (!dueJobs([job], at).length) throw new InboxError(`${name} is not due`);
-	const fire = fireId(job);
+	const due = dueJobs([job], at);
+	if (!due.length || due[0].fire !== "run") throw new InboxError(`${name} is not due`);
+	const fire = prepareFire(store, name, job.next_fire, "run", at) ?? fireId(job);
 	release(store, name, fire); // a runner's claim, if one noticed this job first
 	const summary = f.summary ?? "";
 	let out: Outcome;
@@ -556,5 +725,8 @@ export async function execAction(store: InboxStore, name: string, agent?: string
 }
 
 export function widgetLines(store: InboxStore, jobs: Job[] = readJobs(store)): string[] {
-	return jobs.map((j) => `${j.name} ${j.enabled === false ? "disabled" : `next ${j.next_fire || "-"}`} last ${j.last?.status || "never"}`);
+	return jobs.map((j) => {
+		const inc = j.streak ? ` streak ${j.streak}${j.backoff_until ? ` backoff ${j.backoff_until}` : ""}` : j.backoff_until ? ` backoff ${j.backoff_until}` : "";
+		return `${j.name} ${j.enabled === false ? "disabled" : `next ${j.next_fire || "-"}`} last ${j.last?.status || "never"}${inc}`;
+	});
 }

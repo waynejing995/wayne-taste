@@ -305,6 +305,47 @@ export function recordDirect(store: InboxStore, tag: string, action: string, key
 	return got.seen ? `seen ${got.id} ${tag}` : `${action} ${got.id} ${tag}`;
 }
 
+/**
+ * Open or reuse the single live incident row for a failing job. Dedup is against live rows only (never archive),
+ * so a new failure streak after recovery opens a new row with exact key `incident:<job>`.
+ */
+export function openIncident(store: InboxStore, job: string, subject: string, note: string, owner = "wayne", firstSeen: string = stamp()): string {
+	const key = `incident:${clean(job)}`;
+	return withLedger(store, (rows, save) => {
+		const open = rows.find((r) => r.key === key);
+		if (open) return open.id;
+		const archive = readTsv(store.file("archive.tsv"));
+		const id = String([...rows, ...archive].reduce((max, r) => Math.max(max, Number(r.id) || 0), 0) + 1);
+		save([
+			...rows,
+			{
+				id,
+				key,
+				subject: clean(subject),
+				first_seen: firstSeen,
+				source: "schedule",
+				tag: "incident",
+				action: "notify",
+				state: "open",
+				owner: clean(owner) || "wayne",
+				note: clean(note),
+				link: "",
+			},
+		]);
+		return id;
+	});
+}
+
+/** Rewrite one live row's note in place. */
+export function setNote(store: InboxStore, id: string, note: string): void {
+	withLedger(store, (rows, save) => {
+		const row = rows.find((r) => r.id === id);
+		if (!row) throw new InboxError(`no such live id: ${id}`);
+		row.note = clean(note);
+		save(rows);
+	});
+}
+
 /** Edit live rows in place. */
 export function setRows(store: InboxStore, ids: string[], change: { state?: string; owner?: string; note?: string }): string {
 	if (change.state === undefined && change.owner === undefined && change.note === undefined)
