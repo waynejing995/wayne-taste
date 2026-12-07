@@ -1,10 +1,22 @@
 /**
- * wayne-bot for omp: per-bot heartbeat, agent tools, slash command `/bot`, kill guard, and dispatch prompt.
+ * wayne-bot for omp: per-bot heartbeat, home binding, agent tools, slash command `/bot`, kill guard, and dispatch prompt.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { claim, describeOwner } from "pi-ext-m365/lease";
 import { registerBotCommand } from "./bots/command.ts";
 import { Heartbeat } from "./bots/heartbeat.ts";
+import {
+	configureHome,
+	homeBot,
+	homeCtx,
+	homeError,
+	homeOwner,
+	onAgentEnd,
+	releaseHome,
+	setCompacting,
+	syncHome,
+	tick as homeTick,
+} from "./bots/home.ts";
 import { createHost } from "./bots/host.ts";
 import { BotConfigError, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./bots/registry.ts";
 import { setStatusPart } from "./core/status-row.ts";
@@ -13,15 +25,18 @@ import { AGENT_LIST, readList } from "./inbox/cli/lists.ts";
 import { isSetUp } from "./inbox/cli/setup.ts";
 import { openStore, type InboxStore } from "./inbox/cli/store.ts";
 import { dispatchPrompt } from "./inbox/dispatch-prompt.ts";
-import legacyDelivery from "./inbox/index.ts";
 import { makeInboxTools } from "./mcp/inbox.ts";
 
 let processHeartbeat: Heartbeat | undefined;
+let defaultBotError: string | undefined;
 
 function tryDefaultStore(): InboxStore | undefined {
 	try {
-		return openStore(findBot(defaultBotSlug()).inbox);
-	} catch {
+		const store = openStore(findBot(defaultBotSlug()).inbox);
+		defaultBotError = undefined;
+		return store;
+	} catch (e) {
+		defaultBotError = e instanceof Error ? e.message : String(e);
 		return undefined;
 	}
 }
@@ -52,15 +67,33 @@ function getHeartbeat(): Heartbeat {
 			status: (line) => {
 				const ctx = processHeartbeat?.currentCtx();
 				if (!ctx?.hasUI) return;
+				if (line === undefined) {
+					setStatusPart(ctx.ui, "bot", undefined);
+					return;
+				}
+				tryDefaultStore();
+				const full = defaultBotError
+					? line.includes("⚠")
+						? `${line}; ${defaultBotError}`
+						: `${line} ⚠ ${defaultBotError}`
+					: line;
 				setStatusPart(
 					ctx.ui,
 					"bot",
-					line === undefined
-						? undefined
-						: line.includes("⚠") || line.includes(" gap ")
-							? ctx.ui.theme.fg("warning", line)
-							: ctx.ui.theme.fg("dim", line),
+					full.includes("⚠") || full.includes(" gap ")
+						? ctx.ui.theme.fg("warning", full)
+						: ctx.ui.theme.fg("dim", full),
 				);
+			},
+			homeTick: (at) => {
+				const ctx = processHeartbeat?.currentCtx();
+				if (ctx) {
+					void syncHome(ctx)
+						.then(() => homeTick(at))
+						.catch((e) => console.error("[wayne-bot] home tick failed:", e));
+				} else {
+					homeTick(at);
+				}
 			},
 		});
 	}
@@ -70,7 +103,29 @@ function getHeartbeat(): Heartbeat {
 export default function (pi: ExtensionAPI) {
 	const heartbeat = getHeartbeat();
 
-	for (const tool of makeInboxTools(() => undefined)) {
+	const bindMainHome = (fallbackCtx?: ExtensionContext) => {
+		configureHome({
+			send: (message, options) => pi.sendMessage(message, options),
+			status: (line) => {
+				const ctx = homeCtx() ?? processHeartbeat?.currentCtx() ?? fallbackCtx;
+				if (!ctx?.hasUI) return;
+				setStatusPart(
+					ctx.ui,
+					"inbox",
+					line === undefined
+						? undefined
+						: line.includes("⚠")
+							? ctx.ui.theme.fg("error", line)
+							: ctx.ui.theme.fg("dim", line),
+				);
+			},
+		});
+	};
+
+	for (const tool of makeInboxTools(async (ctx) => {
+		await syncHome(ctx as unknown as ExtensionContext);
+		return homeBot()?.slug;
+	})) {
 		pi.registerTool(tool as Parameters<ExtensionAPI["registerTool"]>[0]);
 	}
 
@@ -88,21 +143,47 @@ export default function (pi: ExtensionAPI) {
 		return reason ? { block: true, reason } : undefined;
 	});
 
-	registerBotCommand(pi, heartbeat);
+	registerBotCommand(pi, heartbeat, { homeBot, homeOwner, homeError, syncHome });
 
-	pi.on("session_start", (_event, ctx) => {
-		if (ctx.agent?.kind === "main" && ctx.hasUI) heartbeat.arm(ctx);
+	pi.on("session_start", async (_event, ctx) => {
+		if (ctx.agent?.kind !== "main") return;
+		if (ctx.hasUI) heartbeat.arm(ctx);
+		if (ctx.hasUI !== false) bindMainHome(ctx);
+		setCompacting(false);
+		await syncHome(ctx);
 	});
 
-	pi.on("session_switch", (_event, ctx) => {
-		if (ctx.agent?.kind === "main" && ctx.hasUI) heartbeat.rebind(ctx);
+	pi.on("session_switch", async (_event, ctx) => {
+		if (ctx.agent && ctx.agent.kind !== "main") return;
+		if (ctx.hasUI !== false) {
+			heartbeat.rebind(ctx);
+			bindMainHome(ctx);
+		}
+		setCompacting(false);
+		await syncHome(ctx);
+	});
+
+	pi.on("agent_end", (_event, ctx) => {
+		if (ctx.agent && ctx.agent.kind !== "main") return;
+		onAgentEnd(ctx);
+	});
+
+	pi.on("session_before_compact", (_event, ctx) => {
+		if (ctx.agent && ctx.agent.kind !== "main") return;
+		setCompacting(true);
+	});
+
+	pi.on("session_compact", (_event, ctx) => {
+		if (ctx.agent && ctx.agent.kind !== "main") return;
+		setCompacting(false);
+		onAgentEnd(ctx);
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		const c = ctx as ExtensionContext | undefined;
-		if (!c?.agent || (c.agent.kind === "main" && c.hasUI !== false)) heartbeat.stop();
+		if (!c?.agent || (c.agent.kind === "main" && c.hasUI !== false)) {
+			heartbeat.stop();
+			releaseHome();
+		}
 	});
-
-	// Keep default-bot card delivery active until I7 replaces it with HomeBinding.
-	legacyDelivery(pi, tryDefaultStore);
 }

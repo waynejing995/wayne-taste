@@ -65,7 +65,13 @@ function botNew(slug: string, name: string | undefined, inbox: string | undefine
 	const root = botsRoot();
 	const home = path.join(root, slug);
 	const dir = inbox === undefined ? path.join(home, "inbox") : expandHome(inbox);
-	const targets = [path.join(home, "bot.yaml"), path.join(home, "SOUL.md"), path.join(home, "MEMORY.md"), path.join(dir, "rules.yaml")];
+	const targets = [
+		path.join(home, "bot.yaml"),
+		path.join(home, "SOUL.md"),
+		path.join(home, "MEMORY.md"),
+		path.join(home, "AGENTS.md"),
+		path.join(dir, "rules.yaml"),
+	];
 	const existed = targets.map((f) => fs.existsSync(f));
 	const bot = createBot(slug, { name, inbox }, root);
 	return [`bot ${bot.slug} (${bot.name}) is ready; inbox ${bot.inbox}`, ...targets.map((f, i) => `${existed[i] ? "kept" : "created"} ${f}`)].join("\n");

@@ -60,9 +60,9 @@ const recorded = {
 	link: Type.Optional(Type.String()),
 };
 
-export function makeInboxTools(botFor: (ctx: ToolContext) => string | undefined): ToolDef[] {
-	const run = (ctx: ToolContext, args: string[], signal?: AbortSignal) => {
-		const bot = botFor(ctx);
+export function makeInboxTools(botFor: (ctx: ToolContext) => string | undefined | Promise<string | undefined>): ToolDef[] {
+	const run = async (ctx: ToolContext, args: string[], signal?: AbortSignal) => {
+		const bot = await botFor(ctx);
 		const command = args[0] === "agent" ? `agent ${args[1]}` : args[0]!;
 		return inbox(bot ? ["--bot", bot, ...args] : args, command, signal);
 	};

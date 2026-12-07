@@ -61,7 +61,12 @@ export function expandHome(p: string): string {
 /** One profile's bot.yaml, checked. Throws BotConfigError naming the file. */
 function readProfile(slug: string, home: string): BotProfile {
 	const file = path.join(home, "bot.yaml");
-	const data = parseYaml(fs.readFileSync(file, "utf8"));
+	let data: unknown;
+	try {
+		data = parseYaml(fs.readFileSync(file, "utf8"));
+	} catch (e) {
+		throw new BotConfigError(file, e instanceof Error ? e.message : String(e));
+	}
 	if (typeof data !== "object" || data === null || Array.isArray(data)) throw new BotConfigError(file, "top level must be a mapping");
 	const { id, name, inbox, enabled } = data as Record<string, unknown>;
 	if (typeof id !== "string" || !id) throw new BotConfigError(file, "id must be a string");
@@ -123,13 +128,18 @@ export function createBot(slug: string, opts: { name?: string; inbox?: string } 
 	const inbox = opts.inbox === undefined ? path.join(home, "inbox") : expandHome(opts.inbox);
 	if (!path.isAbsolute(inbox)) throw new BotConfigError(botYaml, `inbox must be an absolute path, got '${opts.inbox}'`);
 	const existing = fs.existsSync(botYaml) ? readProfile(slug, home) : undefined;
+	const name = existing?.name ?? opts.name ?? slug;
 	const id = randomUUID();
 	fs.mkdirSync(home, { recursive: true });
 	fs.mkdirSync(inbox, { recursive: true });
-	if (!existing) writeNew(botYaml, botYamlText(id, opts.name ?? slug, inbox));
+	if (!existing) writeNew(botYaml, botYamlText(id, name, inbox));
 	writeNew(path.join(home, "SOUL.md"), fs.readFileSync(path.join(TEMPLATES, "SOUL.md"), "utf8"));
 	writeNew(path.join(home, "MEMORY.md"), fs.readFileSync(path.join(TEMPLATES, "MEMORY.md"), "utf8"));
+	writeNew(
+		path.join(home, "AGENTS.md"),
+		fs.readFileSync(path.join(TEMPLATES, "AGENTS.md"), "utf8").replaceAll("<name>", name),
+	);
 	writeNew(path.join(inbox, "rules.yaml"), fs.readFileSync(RULES_TEMPLATE, "utf8"));
 	fs.mkdirSync(path.join(inbox, "cursors"), { recursive: true });
-	return existing ?? { id, slug, name: opts.name ?? slug, home, inbox, enabled: true };
+	return existing ?? { id, slug, name, home, inbox, enabled: true };
 }

@@ -14,6 +14,7 @@ import { BotConfigError, defaultBotSlug, findBot, listBots, type BotProfile } fr
 export interface HomeCommandSeam {
 	homeBot?(): BotProfile | undefined;
 	homeOwner?(): string | undefined;
+	homeError?(): string | undefined;
 	syncHome?(ctx: ExtensionContext): unknown;
 }
 
@@ -26,12 +27,14 @@ function formatBotStatus(heartbeat: Heartbeat, home?: HomeCommandSeam): { head: 
 
 	const currentHome = home?.homeBot?.();
 	const homeOwner = home?.homeOwner?.();
+	const homeErr = home?.homeError?.();
 	if (currentHome) lines.push(`Home bot: ${currentHome.slug} (${currentHome.inbox})`);
 	else if (homeOwner) lines.push(`Home bot: none (held by ${homeOwner})`);
 	else lines.push("Home bot: none");
 
 	lines.push(diag.gap ? `Last gap: ${diag.gap.kind} ${diag.gap.seconds}s at ${diag.gap.at.toISOString()}` : "Last gap: none");
-	if (diag.homeError) lines.push(`⚠ home: ${diag.homeError}`);
+	const shownHomeErr = homeErr ?? diag.homeError;
+	if (shownHomeErr) lines.push(`⚠ home: ${shownHomeErr}`);
 
 	if (hosted.length === 0) {
 		lines.push("Hosted bots: none");
@@ -77,6 +80,7 @@ function formatBotStatus(heartbeat: Heartbeat, home?: HomeCommandSeam): { head: 
 	try {
 		const target = currentHome ?? findBot(defaultBotSlug());
 		defaultOpen = readTsv(openStore(target.inbox).file("ledger.tsv")).filter((r) => r.state === "open" || r.state === "claimed");
+		if (currentHome) findBot(defaultBotSlug());
 	} catch (e) {
 		lines.push(`Default bot (${defaultBotSlug()}): ${e instanceof Error ? e.message : String(e)}`);
 	}
@@ -107,7 +111,7 @@ export function registerBotCommand(pi: ExtensionAPI, heartbeat: Heartbeat, home?
 			const trimmed = args.trim();
 			const here = ctx as unknown as ExtensionContext;
 			try {
-				if (home?.syncHome) home.syncHome(here);
+				if (home?.syncHome) await home.syncHome(here);
 				if (!trimmed || trimmed === "status") {
 					const { head, openRows } = formatBotStatus(heartbeat, home);
 					pi.sendMessage({ customType: "inbox-status", content: statusCard(head, openRows), display: true, details: {} }, { triggerTurn: false });
