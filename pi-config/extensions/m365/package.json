@@ -2,6 +2,14 @@
   "name": "pi-ext-m365",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./lease": "./teams/watch.ts",
+    "./small-model": "./core/small-model.ts",
+    "./rules-block": "./core/rules-block.ts",
+    "./teams-digest": "./teams/digest-surface.ts",
+    "./board": "./teams/board.ts"
+  },
   "dependencies": {
     "@azure/msal-node": "^5.6.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
