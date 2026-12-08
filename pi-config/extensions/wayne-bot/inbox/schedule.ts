@@ -3,9 +3,7 @@
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { askSmall } from "pi-ext-m365/small-model";
-import { setStatusPart } from "../core/status-row.ts";
-import { readJobs, widgetLines, type Verdict } from "./cli/jobs.ts";
-import type { InboxStore } from "./cli/store.ts";
+import type { Verdict } from "./cli/jobs.ts";
 
 const OUTPUT_CAP = 4000;
 
@@ -31,11 +29,4 @@ export async function judgeOutput(ctx: ExtensionContext, prompt: string, output:
 	const verdict = first?.trim();
 	if (verdict !== "INJECT" && verdict !== "SKIP") throw new Error(`judge ${model} answered ${JSON.stringify(text)}, not INJECT or SKIP`);
 	return { verdict, summary: rest.join(" ").trim() };
-}
-
-/** One line per job on the shared `comms` status row: name, next fire, last result. */
-export function renderSchedule(store: InboxStore, ui: ExtensionContext["ui"] | undefined): void {
-	if (!ui) return;
-	const lines = widgetLines(store, readJobs(store).filter((j) => j.enabled !== false));
-	setStatusPart(ui, "sched", lines.length ? ui.theme.fg("dim", `sched ${lines.join(" · ")}`) : undefined);
 }

@@ -9,7 +9,7 @@ import { openStore } from "../inbox/cli/store.ts";
 import { openThenLines } from "../inbox/cli/thens.ts";
 import { bot as botCli } from "./cli.ts";
 import type { Heartbeat } from "./heartbeat.ts";
-import { BotConfigError, defaultBotSlug, findBot, listBots, type BotProfile } from "./registry.ts";
+import { BotConfigError, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
 
 export interface HomeCommandSeam {
 	homeBot?(): BotProfile | undefined;
@@ -20,7 +20,26 @@ export interface HomeCommandSeam {
 
 const SUBCOMMANDS = ["ls", "run"];
 
-function formatBotStatus(heartbeat: Heartbeat, home?: HomeCommandSeam): { head: string; openRows: Row[] } {
+/** Each hosted bot's home session from the live lease table: its session id, `none`, or the listing error. */
+async function homeSessions(bots: BotProfile[]): Promise<Map<string, string>> {
+	const out = new Map<string, string>();
+	if (bots.length === 0) return out;
+	try {
+		const { listOwners } = await import("pi-ext-m365/lease");
+		const owners = await listOwners();
+		for (const bot of bots) {
+			const id = leaseIds(bot).home;
+			const owner = owners.find((o) => o.chatId === id);
+			out.set(bot.slug, owner ? owner.sessionId : "none");
+		}
+	} catch (e) {
+		const why = e instanceof Error ? e.message : String(e);
+		for (const bot of bots) out.set(bot.slug, `unknown (${why})`);
+	}
+	return out;
+}
+
+function formatBotStatus(heartbeat: Heartbeat, home: HomeCommandSeam | undefined, sessions: Map<string, string>): { head: string; openRows: Row[] } {
 	const hosted = heartbeat.hostedDetails();
 	const diag = heartbeat.diagnostics();
 	const lines: string[] = [];
@@ -48,7 +67,7 @@ function formatBotStatus(heartbeat: Heartbeat, home?: HomeCommandSeam): { head: 
 			const incidents = open.filter((r) => (r.key ?? "").startsWith("incident:"));
 			const waitingTurns = jobs.filter((j) => j.turn_fire);
 			const err = diag.hostErrors.get(bot.slug) ?? host.error?.();
-			lines.push(`- ${bot.slug} (pid ${process.pid}, since ${since}, ${incidents.length} open incidents)${err ? ` ⚠ ${err}` : ""}`);
+			lines.push(`- ${bot.slug} (pid ${process.pid}, since ${since}, home ${sessions.get(bot.slug) ?? "none"}, ${incidents.length} open incidents)${err ? ` ⚠ ${err}` : ""}`);
 			for (const jl of jobLines) lines.push(`  job: ${jl}`);
 			for (const inc of incidents) {
 				const jobName = inc.key.slice("incident:".length);
@@ -113,7 +132,8 @@ export function registerBotCommand(pi: ExtensionAPI, heartbeat: Heartbeat, home?
 			try {
 				if (home?.syncHome) await home.syncHome(here);
 				if (!trimmed || trimmed === "status") {
-					const { head, openRows } = formatBotStatus(heartbeat, home);
+					const sessions = await homeSessions(heartbeat.hostedDetails().map((d) => d.bot));
+					const { head, openRows } = formatBotStatus(heartbeat, home, sessions);
 					pi.sendMessage({ customType: "inbox-status", content: statusCard(head, openRows), display: true, details: {} }, { triggerTurn: false });
 					return;
 				}

@@ -26,7 +26,7 @@ const jiti = createJiti(import.meta.url, {
 const { Heartbeat, TICK_MS } = await jiti.import("../bots/heartbeat.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
-const { createBot, listBots } = await jiti.import("../bots/registry.ts");
+const { createBot, leaseIds, listBots } = await jiti.import("../bots/registry.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { makeDue, parseStamp, readJobs, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
@@ -426,6 +426,54 @@ await check("/bot, /bot ls, /bot run <job> surface hosted bots, incidents, broke
 
 		hb.stop();
 	} finally {
+		if (origBots === undefined) delete process.env.WAYNE_BOTS_DIR;
+		else process.env.WAYNE_BOTS_DIR = origBots;
+		if (origBot === undefined) delete process.env.WAYNE_BOT;
+		else process.env.WAYNE_BOT = origBot;
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("/bot names each hosted bot's home session (its home lease owner), or none", async () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-home-owner-"));
+	const origBots = process.env.WAYNE_BOTS_DIR;
+	const origBot = process.env.WAYNE_BOT;
+	process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
+	delete process.env.WAYNE_BOT;
+	const { claim } = await jiti.import("pi-ext-m365/lease");
+	const held = [];
+	try {
+		const hosted = createBot("hosted", { name: "Hosted" }, process.env.WAYNE_BOTS_DIR);
+		const idle = createBot("idle", { name: "Idle" }, process.env.WAYNE_BOTS_DIR);
+		const homeOf = leaseIds(hosted).home;
+		const claimed = await claim({ chatId: homeOf, label: "wayne-bot home hosted", pid: process.pid, sessionId: "home-session-abc", cwd: hosted.home, since: new Date().toISOString() });
+		ok("lease" in claimed, "the home lease for the hosted bot was claimed");
+		held.push(claimed.lease);
+
+		const hb = new Heartbeat({
+			bots: listBots,
+			claim: async () => ({ close: () => {} }),
+			host: (b) => createHost(b, { getCtx: () => hb.currentCtx() }),
+			now: () => ({ wall: Date.now(), mono: performance.now() }),
+			status: () => {},
+		});
+		const commands = new Map();
+		const sent = [];
+		registerBotCommand({ registerCommand: (name, def) => commands.set(name, def), sendMessage: (m) => sent.push(m) }, hb);
+		const ctx = makeCtx();
+		hb.arm(ctx);
+		await new Promise((r) => setTimeout(r, 40));
+		await commands.get("bot").handler("", ctx);
+		const content = sent.at(-1).content;
+		const hostedLine = content.split("\n").find((l) => l.startsWith(`- ${hosted.slug} `));
+		ok(hostedLine, content);
+		ok(hostedLine.includes("home home-session-abc,"), `the hosted bot names its home session: ${hostedLine}`);
+		const idleLine = content.split("\n").find((l) => l.startsWith(`- ${idle.slug} `));
+		ok(idleLine, content);
+		ok(idleLine.includes("home none,"), `a hosted bot with no home session says none: ${idleLine}`);
+		hb.stop();
+	} finally {
+		for (const l of held) l.close();
 		if (origBots === undefined) delete process.env.WAYNE_BOTS_DIR;
 		else process.env.WAYNE_BOTS_DIR = origBots;
 		if (origBot === undefined) delete process.env.WAYNE_BOT;
