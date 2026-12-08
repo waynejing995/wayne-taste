@@ -58,7 +58,10 @@ const NONCRITICAL_SECTION =
 const HAS_HEADING =
 	/(?:^|\n)[#*>\s-]*(?:(?!(?:[nN][oO]|[nN][oO][tT]|[aA][sS]|[eE][aA][rR][lL][iI][eE][rR]|[pP][rR][iI][oO][rR]|[pP][rR][eE][vV][iI][oO][uU][sS])\b)\w+\s+){0,2}CRITICALs?\b(?! candidates?|,? downgraded)/;
 
-const COUNTED_CRITICAL = /\b[1-9]\d*\s+(?:new\s+)?CRITICALs?\b/;
+// A count followed by "candidate(s)" or ", downgraded" lists non-critical items (same exclusion as
+// HAS_HEADING), and "round(s)[- ]<N> CRITICAL" names a round number, not a count.
+const COUNTED_CRITICAL =
+	/(?<!\brounds?[\s-]*)\b[1-9]\d*\s+(?:new\s+)?CRITICALs?\b(?! candidates?|,? downgraded)/;
 
 const CLAUSE_SPLIT = /\n|[.;]\s+|,?\s+but\s+/i;
 const CLAUSE_SPLIT_CAPTURE = /(\n|[.;]\s+|,?\s+but\s+)/i;
@@ -68,7 +71,7 @@ const PERSIST_PHRASE =
 const IS_ARE_OPEN = /\b(?:is|are)\s+(?:\w+\s+)?(?:open|present|unresolved|unaddressed|unchanged)\b/i;
 
 const RESOLVED_PREVIOUS_CRITICAL = /\bCRITICALs?\b/;
-const PREVIOUS_ROUND = /\b(?:previous|prior|earlier|last\s+round)\b/i;
+const PREVIOUS_ROUND = /\b(?:previous|prior|earlier|last\s+round|rounds?[\s-]*[0-9]+)\b/i;
 const RESOLVED_VERB = /\b(?:resolved|fixed|addressed)\b/i;
 const NEGATED_RESOLVED = /\b(?:not|never)\s+(?:been\s+|yet\s+)?(?:resolved|fixed|addressed)\b/i;
 

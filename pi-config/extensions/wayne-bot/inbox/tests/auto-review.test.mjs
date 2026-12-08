@@ -65,7 +65,7 @@ for (const [label, body, expected, heading = prefix, commit = "abcdef0"] of case
 	});
 }
 
-// U6: four sanitized 2026-12-08 audit bodies
+// U6: six sanitized 2026-12-08 audit bodies
 const auditCases = [
 	{
 		name: "U6 #1622 review: correction quoting a superseded 'no critical issues found' is critical",
@@ -117,6 +117,27 @@ const auditCases = [
 			"| --- | --- | --- | --- |\n" +
 			"| `pool_router.py:255` | Two paths take the locks in opposite order. | Re-adjudicated: the trigger is not reachable in practice. | Voice 1 |\n",
 		expect: { verdict: "clean", commit: "24431cea4" },
+	},
+	{
+		name: "U6 #1633 comment: '1 CRITICAL candidate (downgraded below)' counts nothing",
+		body:
+			"**Multi-source auto-review (Primary + Voice 1 + Voice 2 + design-conformance)** of `a3c1c6a3f..c01f7240b` (25 files, +991/−699)\n\n" +
+			"Design-conformance: 1 CRITICAL candidate (downgraded below) and 3 INFORMATIONAL. Primary: no critical issues.\n\n" +
+			"### CRITICAL candidates downgraded\n\n" +
+			"| Finding | File:line | Reason downgraded | Source |\n" +
+			"| --- | --- | --- | --- |\n" +
+			"| A stale doc paragraph overstates the risk of the new flag | `docs/guides/flag.md:770` | Docs only: no runtime path, and no crash, data loss or wrong state | design-conformance |\n",
+		expect: { verdict: "clean", commit: "c01f7240b" },
+	},
+	{
+		name: "U6 #1633 review: 'The round 2 CRITICAL is fixed' is a round number, not a count",
+		body:
+			"## Multi-source auto-review: PR #1633 @ d1ac640 (round 3)\n\n" +
+			"Reviewed `8fff78ee6..d1ac640` (29 files, +2516/−342, matching the PR). Sources: Primary, Voice 1, Voice 2 and design-conformance, all received.\n\n" +
+			"The round 2 CRITICAL is fixed. The new test feeds the real save path through migrate and then rollback. Voice 2 found nothing on this head.\n\n" +
+			"### CRITICAL\n\n" +
+			"None.\n",
+		expect: { verdict: "clean", commit: "d1ac640" },
 	},
 ];
 
