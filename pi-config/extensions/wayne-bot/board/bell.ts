@@ -28,6 +28,9 @@ const BELL_STATES: Record<BellState, true> = {
 	"idle-empty": true,
 };
 const DEFAULT_TIMEOUT_MS = 1000;
+// A ring is one short line ("ring\n"); anything longer is abuse, not a request.
+const MAX_REQUEST_BYTES = 64;
+const CONNECTION_TIMEOUT_MS = 2000;
 
 function requireLinux(): void {
 	if (os.platform() !== "linux") {
@@ -55,15 +58,23 @@ export function listenBell(slug: string, onRing: () => BellReply, root = botsRoo
 	const name = bellName(slug, root);
 	const { promise, resolve, reject } = Promise.withResolvers<net.Server>();
 	const server = net.createServer((c) => {
-		let buf = "";
+		let buf = Buffer.alloc(0);
 		let handled = false;
 		c.on("error", () => c.destroy());
-		c.setEncoding("utf8");
-		c.on("data", (chunk: string) => {
+		const timer = setTimeout(() => c.destroy(), CONNECTION_TIMEOUT_MS);
+		c.on("data", (chunk: Buffer) => {
 			if (handled) return;
-			buf += chunk;
-			if (!buf.includes("\n")) return;
+			buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+			const nl = buf.indexOf(0x0a);
+			if ((nl === -1 && buf.length > MAX_REQUEST_BYTES) || nl > MAX_REQUEST_BYTES) {
+				handled = true;
+				c.destroy();
+				return;
+			}
+			if (nl === -1) return;
 			handled = true;
+			clearTimeout(timer);
+			// The request line ("ring\n") is fixed and never decoded; only its byte length is checked.
 			let reply: BellReply;
 			try {
 				reply = onRing();
@@ -77,6 +88,7 @@ export function listenBell(slug: string, onRing: () => BellReply, root = botsRoo
 		c.on("end", () => {
 			if (!handled) c.destroy();
 		});
+		c.on("close", () => clearTimeout(timer));
 	});
 	server.once("error", (e: NodeJS.ErrnoException) => {
 		if (e.code === "EADDRINUSE") {

@@ -152,6 +152,112 @@ try {
 			}
 		}
 	});
+await check("U12: listenBell destroys a client that streams 1 MiB with no newline; onRing never called", async () => {
+		let rings = 0;
+		const server = await listenBell("flood", () => {
+			rings++;
+			return { state: "delivered", delivered: [] };
+		});
+		let sock;
+		try {
+			sock = net.connect(bellName("flood"));
+			const closed = new Promise((resolve) => {
+				sock.on("close", resolve);
+				sock.on("error", () => {});
+			});
+			const chunk = "A".repeat(64 * 1024);
+			for (let i = 0; i < 16; i++) sock.write(chunk);
+			const gaveUp = new Promise((_, reject) => {
+				setTimeout(() => reject(new Error("flood client still connected after 4000 ms")), 4000).unref();
+			});
+			await Promise.race([closed, gaveUp]);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			strictEqual(rings, 0, `onRing must never fire for an oversized flood, fired ${rings} times`);
+		} finally {
+			sock?.destroy();
+			await closeServer(server);
+		}
+	});
+
+	await check("U12: listenBell destroys a silent client within ~2500 ms; onRing never called", async () => {
+		let rings = 0;
+		const server = await listenBell("quiet", () => {
+			rings++;
+			return { state: "idle-empty", delivered: [] };
+		});
+		let sock;
+		try {
+			const started = Date.now();
+			sock = net.connect(bellName("quiet"));
+			const closed = new Promise((resolve) => {
+				sock.on("close", resolve);
+				sock.on("error", () => {});
+			});
+			const gaveUp = new Promise((_, reject) => {
+				setTimeout(() => reject(new Error("silent client still connected after 4000 ms")), 4000).unref();
+			});
+			await Promise.race([closed, gaveUp]);
+			const elapsed = Date.now() - started;
+			ok(elapsed < 2500, `expected disconnect within 2500 ms, took ${elapsed} ms`);
+			ok(elapsed >= 1500, `disconnect too fast (${elapsed} ms); expected the 2000 ms connection timeout`);
+			strictEqual(rings, 0, `onRing must never fire for a silent client, fired ${rings} times`);
+		} finally {
+			sock?.destroy();
+			await closeServer(server);
+		}
+	});
+	await check("U12: listenBell destroys a 66-byte multibyte line (33 × 2-byte é + \n); onRing never called", async () => {
+		let rings = 0;
+		const server = await listenBell("accent", () => {
+			rings++;
+			return { state: "delivered", delivered: [] };
+		});
+		let sock;
+		try {
+			sock = net.connect(bellName("accent"));
+			sock.on("data", () => {}); // consume any reply so FIN processing completes
+			const closed = new Promise((resolve) => {
+				sock.on("close", resolve);
+				sock.on("error", () => {});
+			});
+			sock.write("é".repeat(33) + "\n");
+			const gaveUp = new Promise((_, reject) => {
+				setTimeout(() => reject(new Error("multibyte client still connected after 4000 ms")), 4000).unref();
+			});
+			await Promise.race([closed, gaveUp]);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			strictEqual(rings, 0, `onRing must never fire for a 66-byte multibyte flood, fired ${rings} times`);
+		} finally {
+			sock?.destroy();
+			await closeServer(server);
+		}
+	});
+
+	await check("U12: listenBell accepts a line of exactly 64 bytes before the newline", async () => {
+		let rings = 0;
+		const server = await listenBell("edge64", () => {
+			rings++;
+			return { state: "delivered", delivered: [1] };
+		});
+		let sock;
+		try {
+			sock = net.connect(bellName("edge64"));
+			sock.on("data", () => {}); // consume the reply so FIN processing completes
+			const closed = new Promise((resolve) => {
+				sock.on("close", resolve);
+				sock.on("error", () => {});
+			});
+			sock.write("a".repeat(64) + "\n");
+			const gaveUp = new Promise((_, reject) => {
+				setTimeout(() => reject(new Error("64-byte client still connected after 4000 ms")), 4000).unref();
+			});
+			await Promise.race([closed, gaveUp]);
+			strictEqual(rings, 1, `a 64-byte line must be accepted, onRing fired ${rings} times`);
+		} finally {
+			sock?.destroy();
+			await closeServer(server);
+		}
+	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }
