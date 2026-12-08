@@ -12,6 +12,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { claim, describeOwner, type WatchLease } from "pi-ext-m365/lease";
 import { setStatusPart } from "../core/status-row.ts";
 import { card, type Row } from "../inbox/card.ts";
+import { markTurnRunning, readJobs, settleTurnFire, type Job } from "../inbox/cli/jobs.ts";
 import { openStore, type InboxStore } from "../inbox/cli/store.ts";
 import { LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
 import { botsRoot, findBot, leaseIds, SLUG, type BotProfile } from "./registry.ts";
@@ -42,6 +43,8 @@ let lastHomeError: string | undefined;
 let compacting = false;
 let syncGen = 0;
 let inFlight: Promise<void> | undefined;
+let pendingKey: string | undefined;
+let pendingPromise: Promise<SyncHomeResult> | undefined;
 let sendFn: SendFn | undefined;
 let statusFn: StatusFn | undefined;
 
@@ -275,6 +278,8 @@ export function syncHome(ctx: ExtensionContext): Promise<SyncHomeResult> {
 
 	if (!slug) {
 		syncGen++;
+		pendingKey = undefined;
+		pendingPromise = undefined;
 		heldOwner = undefined;
 		lastHomeError = undefined;
 		renderStatus();
@@ -285,27 +290,127 @@ export function syncHome(ctx: ExtensionContext): Promise<SyncHomeResult> {
 		return Promise.resolve({ bound: binding.bot });
 	}
 
+	const key = `${slug}\0${sessionId}`;
+	if (pendingPromise && pendingKey === key) {
+		return pendingPromise;
+	}
+
 	const gen = ++syncGen;
 	const run = (inFlight ?? Promise.resolve()).then(() => syncTransition(ctx, slug, sessionId, gen));
+	pendingKey = key;
+	pendingPromise = run;
 	inFlight = run.then(
-		() => {},
-		() => {},
+		() => {
+			if (pendingPromise === run) {
+				pendingKey = undefined;
+				pendingPromise = undefined;
+				inFlight = undefined;
+			}
+		},
+		() => {
+			if (pendingPromise === run) {
+				pendingKey = undefined;
+				pendingPromise = undefined;
+				inFlight = undefined;
+			}
+		},
 	);
 	return run;
 }
 
-export function tick(_at: Date = new Date()): void {
-	if (!lastCtx) return;
-	void syncHome(lastCtx)
-		.then(() => flushBound())
+export type TurnDelivery = "sent" | "waiting" | "no-home";
+
+/** Offer one waiting fire to this process's home. Sends only after the running mark applied. */
+export function deliverTurn(bot: BotProfile, job: Job, fire: string, ctx: ExtensionContext = lastCtx!): TurnDelivery {
+	if (!binding || binding.bot.slug !== bot.slug || job.turn_fire?.fire !== fire) return "no-home";
+	if (compacting || (typeof ctx?.isIdle === "function" && !ctx.isIdle())) return "waiting";
+	const attempts = job.turn_fire.attempts;
+	const applied = markTurnRunning(binding.store, job.name, fire, attempts, {
+		pid: process.pid,
+		session: binding.sessionId,
+	});
+	if (!applied || !sendFn || job.action.kind !== "turn") return applied ? "sent" : "waiting";
+	sendFn(
+		{
+			customType: "wayne-bot-turn",
+			content: job.action.text,
+			display: true,
+			details: { marker: `${job.name}:${fire}:${attempts + 1}` },
+		},
+		{ triggerTurn: true },
+	);
+	return "sent";
+}
+
+function offerTurns(ctx: ExtensionContext): void {
+	if (!binding || !sendFn) return;
+	if (homeSlugFor(ctx.cwd) !== binding.bot.slug) return;
+	let jobs: Job[];
+	try {
+		jobs = readJobs(binding.store);
+	} catch (e) {
+		lastHomeError = e instanceof Error ? e.message : String(e);
+		renderStatus();
+		return;
+	}
+	for (const job of jobs) {
+		if (job.turn_fire?.state === "waiting") deliverTurn(binding.bot, job, job.turn_fire.fire, ctx);
+	}
+}
+
+export function tick(_at: Date = new Date(), ctx?: ExtensionContext): Promise<void> {
+	const target = ctx ?? lastCtx;
+	if (!target) return Promise.resolve();
+	return syncHome(target)
+		.then(() => {
+			flushBound();
+			offerTurns(target);
+		})
 		.catch((e) => {
 			lastHomeError = e instanceof Error ? e.message : String(e);
 			renderStatus();
 		});
 }
 
-export function onAgentEnd(ctx?: ExtensionContext): void {
+interface EndedMessage {
+	role?: string;
+	customType?: string;
+	details?: { marker?: unknown };
+	stopReason?: string;
+	errorMessage?: string;
+}
+
+/**
+ * Settle each running fire whose own marker `<job>:<fire>:<attempts>` is in this turn, once. The event carries the
+ * whole session context, so earlier markers are present too and must not be the ones matched. A continuing loop
+ * (`willContinue` / `willRetry`) is not the turn's end.
+ */
+export function settleEndedTurn(ev?: { messages?: EndedMessage[]; willContinue?: boolean; willRetry?: boolean }): void {
+	if (!binding || !ev || ev.willContinue === true || ev.willRetry === true) return;
+	const messages = ev.messages ?? [];
+	const markers = new Set(messages.filter((m) => m.customType === "wayne-bot-turn" && typeof m.details?.marker === "string").map((m) => String(m.details?.marker)));
+	if (!markers.size) return;
+	const assistants = messages.filter((m) => m.role === "assistant");
+	const last = assistants[assistants.length - 1];
+	const outcome = last?.stopReason === "error"
+		? { status: "fail" as const, detail: last.errorMessage || "error" }
+		: { status: "ok" as const };
+	try {
+		for (const job of readJobs(binding.store)) {
+			const tf = job.turn_fire;
+			if (tf?.state !== "running") continue;
+			if (!markers.has(`${job.name}:${tf.fire}:${tf.attempts}`)) continue;
+			settleTurnFire(binding.store, job.name, tf.fire, "running", tf.attempts, outcome);
+		}
+	} catch (e) {
+		lastHomeError = e instanceof Error ? e.message : String(e);
+		renderStatus();
+	}
+}
+
+export function onAgentEnd(ev?: { messages?: EndedMessage[] }, ctx?: ExtensionContext): void {
 	if (ctx && (ctx.agent?.kind !== "main" || ctx.hasUI === false)) return;
+	settleEndedTurn(ev);
 	const timer = setTimeout(() => {
 		const target = ctx ?? lastCtx;
 		if (!target) return;
@@ -321,6 +426,8 @@ export function onAgentEnd(ctx?: ExtensionContext): void {
 
 export function releaseHome(): void {
 	syncGen++;
+	pendingKey = undefined;
+	pendingPromise = undefined;
 	releaseBinding();
 	heldOwner = undefined;
 	lastHomeError = undefined;

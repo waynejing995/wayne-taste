@@ -86,14 +86,7 @@ function getHeartbeat(): Heartbeat {
 				);
 			},
 			homeTick: (at) => {
-				const ctx = processHeartbeat?.currentCtx();
-				if (ctx) {
-					void syncHome(ctx)
-						.then(() => homeTick(at))
-						.catch((e) => console.error("[wayne-bot] home tick failed:", e));
-				} else {
-					homeTick(at);
-				}
+				homeTick(at, processHeartbeat?.currentCtx());
 			},
 		});
 	}
@@ -147,8 +140,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.agent?.kind !== "main") return;
-		if (ctx.hasUI) heartbeat.arm(ctx);
 		if (ctx.hasUI !== false) bindMainHome(ctx);
+		if (ctx.hasUI) heartbeat.arm(ctx);
 		setCompacting(false);
 		await syncHome(ctx);
 	});
@@ -156,16 +149,16 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_switch", async (_event, ctx) => {
 		if (ctx.agent && ctx.agent.kind !== "main") return;
 		if (ctx.hasUI !== false) {
-			heartbeat.rebind(ctx);
 			bindMainHome(ctx);
+			heartbeat.rebind(ctx);
 		}
 		setCompacting(false);
 		await syncHome(ctx);
 	});
 
-	pi.on("agent_end", (_event, ctx) => {
+	pi.on("agent_end", (event, ctx) => {
 		if (ctx.agent && ctx.agent.kind !== "main") return;
-		onAgentEnd(ctx);
+		onAgentEnd(event, ctx);
 	});
 
 	pi.on("session_before_compact", (_event, ctx) => {
@@ -176,7 +169,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_compact", (_event, ctx) => {
 		if (ctx.agent && ctx.agent.kind !== "main") return;
 		setCompacting(false);
-		onAgentEnd(ctx);
+		onAgentEnd(undefined, ctx);
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {

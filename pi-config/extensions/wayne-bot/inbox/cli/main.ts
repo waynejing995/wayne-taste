@@ -259,7 +259,7 @@ const COMMANDS: Record<string, Command> = {
 			cron: { help: "5 fields: minute hour day month weekday (0 or 7 = Sunday)" },
 			every: { help: "interval in minutes" },
 			kind: { required: true, choices: KINDS },
-			action: { required: true, help: "shell: JSON argv; prompt: text" },
+			action: { required: true, help: "shell: JSON argv; prompt or turn: text" },
 			owner: { default: "", help: "label copied onto the ledger row" },
 			judge: { default: "off", choices: ["off", "on"] },
 			"judge-prompt": { default: "", help: "what the small model should treat as worth a card" },
@@ -269,6 +269,7 @@ const COMMANDS: Record<string, Command> = {
 			"catch-up-window": { help: "cron only: max minutes late to still run a missed slot (default 120)" },
 			quiet: { flag: true, help: "a successful fire records no ledger row (only a failure does)" },
 			disabled: { flag: true, help: "register it turned off" },
+			"deliver-within": { help: "turn only: max minutes a waiting turn waits for an idle home" },
 		},
 		run: (p, store) => {
 			const name = checkName(p.args[0]);
@@ -298,6 +299,12 @@ const COMMANDS: Record<string, Command> = {
 			if (p.opts.timeout !== undefined) {
 				job.timeout = Number(p.opts.timeout);
 				if (!Number.isInteger(job.timeout) || job.timeout < 1) throw new InboxError("--timeout must be a whole number of seconds");
+			}
+			if (p.opts["deliver-within"] !== undefined) {
+				if (p.opts.kind !== "turn") throw new InboxError("--deliver-within applies to turn jobs only");
+				const d = Number(p.opts["deliver-within"]);
+				if (!Number.isInteger(d) || d < 1) throw new InboxError("--deliver-within must be a whole number of minutes");
+				job.deliver_within = d;
 			}
 			if (job.enabled) job.next_fire = stamp(nextFire(job, new Date()));
 			withRulesLock(store, () => {

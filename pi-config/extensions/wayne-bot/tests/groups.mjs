@@ -39,6 +39,7 @@ export const groups = [
 	{ label: "inbox store", script: join(root, "tests", "store.test.mjs"), local: false },
 	{ label: "incident", script: join(root, "tests", "incident.test.mjs"), local: false },
 	{ label: "catchup", script: join(root, "tests", "catchup.test.mjs"), local: false },
+	{ label: "turn", script: join(root, "tests", "turn.test.mjs"), local: false, isolated: true },
 ];
 
 export function runGroup({ script, isolated, runtime = process.versions.bun ? "node" : process.execPath, args, cwd }) {

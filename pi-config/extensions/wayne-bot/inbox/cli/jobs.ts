@@ -23,7 +23,7 @@ import type { InboxStore } from "./store.ts";
  * contract, which knows only prompt/shell/tool, fails on it ("unknown action") and keeps last_ok, instead of running
  * the new prompt with only {{since}} filled and advancing the boundary unchecked.
  */
-export type Action = { kind: "shell"; argv: string[] } | { kind: "prompt"; text: string } | { kind: "digest"; text: string };
+export type Action = { kind: "shell"; argv: string[] } | { kind: "prompt"; text: string } | { kind: "digest"; text: string } | { kind: "turn"; text: string };
 
 export interface TurnFire {
 	fire: string;
@@ -75,7 +75,8 @@ export interface RunOptions {
 }
 
 const NAMES = /^[a-z][a-z0-9-]{0,40}$/;
-export const KINDS = ["prompt", "shell"];
+export const KINDS = ["prompt", "shell", "turn"];
+export const DEFAULT_DELIVER_WITHIN = 30;
 const CLAIM_STALE_MS = 15 * 60_000;
 const OUTPUT_CAP = 4000;
 /** How much of a failed process's output an error keeps. The tail, because warnings come first. */
@@ -121,7 +122,7 @@ function parseJson(text: string, what: string): unknown {
 export function parseAction(kind: string, text: string): Action {
 	if (!KINDS.includes(kind)) throw new InboxError(`--kind must be one of ${KINDS.map((k) => `'${k}'`).join(", ")}`);
 	if (!text.trim()) throw new InboxError("--action must not be empty");
-	if (kind === "prompt") return { kind, text };
+	if (kind === "prompt" || kind === "turn") return { kind, text };
 	const argv = parseJson(text, "--action for shell must be a JSON argv list");
 	if (!Array.isArray(argv) || !argv.length || argv.some((a) => typeof a !== "string"))
 		throw new InboxError("--action for shell must be a non-empty JSON list of strings");
@@ -130,7 +131,7 @@ export function parseAction(kind: string, text: string): Action {
 
 export function actionLine(action: Action): string {
 	if (action.kind === "shell") return `shell ${action.argv.join(" ")}`;
-	if (action.kind === "prompt" || action.kind === "digest") return `${action.kind} ${action.text}`;
+	if (action.kind === "prompt" || action.kind === "digest" || action.kind === "turn") return `${action.kind} ${action.text}`;
 	return String((action as { kind: unknown }).kind);
 }
 
@@ -194,9 +195,9 @@ export function validateWhen(cron: string | undefined, every: number | undefined
 const minute = (at: Date) => new Date(at.getFullYear(), at.getMonth(), at.getDate(), at.getHours(), at.getMinutes());
 
 export function parseStamp(text: string): Date {
-	const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(text);
+	const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
 	if (!m) throw new InboxError(`bad time '${text}', expected YYYY-MM-DD HH:MM`);
-	return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+	return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? 0));
 }
 
 /** The next minute this job is due, strictly after `after` (truncated to the minute). */
@@ -255,7 +256,9 @@ export function dueJobs(jobs: Job[], at: Date): DueChoice[] {
 	const nowMs = now.getTime();
 	const out: DueChoice[] = [];
 	for (const job of jobs) {
-		if (job.enabled === false || !job.next_fire) continue;
+		if (job.enabled === false || !job.next_fire || job.turn_fire) continue;
+		// A settled turn stays settled until its next slot: the same minute must not open another fire.
+		if (job.action?.kind === "turn" && job.last && parseStamp(job.last.at).getTime() === nowMs) continue;
 		const nextMs = parseStamp(String(job.next_fire)).getTime();
 		if (nextMs > nowMs) continue;
 		if (job.backoff_until && parseStamp(String(job.backoff_until)).getTime() > at.getTime()) continue;
@@ -328,6 +331,12 @@ export function backoffUntil(job: Job, fireAt: Date): Date | undefined {
 
 export function fireId(job: Job): string {
 	return String(job.next_fire ?? "").replace(" ", "T").replaceAll(":", "");
+}
+
+/** The minute a fire id names, or a stamp. A fire id is `YYYY-MM-DDTHHMM`. */
+export function fireTime(text: string): Date {
+	const id = /^(\d{4}-\d{2}-\d{2})T(\d{2})(\d{2})$/.exec(text);
+	return parseStamp(id ? `${id[1]} ${id[2]}:${id[3]}` : text);
 }
 
 function timeoutSec(job: Job): number {
@@ -568,12 +577,11 @@ function advance(job: Job, at: Date, out: Outcome): void {
 	job.fires = Number(job.fires ?? 0) + 1;
 }
 
-/** Record the outcome and advance the job, if it is still at this fire. */
-export function settle(store: InboxStore, name: string, fire: string, at: Date, out: Outcome): string {
-	return withRulesLock(store, () => {
+/** Record the outcome and advance the job. The caller holds the rules lock and has checked the fire. */
+function settleLocked(store: InboxStore, job: Job, fire: string, at: Date, out: Outcome): string {
 		const jobs = readJobs(store);
-		const job = jobs.find((j) => j.name === name);
-		if (!job || fireId(job) !== fire) return "skipped: fire moved";
+		const i = jobs.findIndex((j) => j.name === job.name);
+		if (i >= 0) jobs[i] = job;
 		let line: string;
 		if (out.status === "fail") {
 			for (const gap of out.gaps ?? [])
@@ -611,6 +619,89 @@ export function settle(store: InboxStore, name: string, fire: string, at: Date, 
 		advance(job, at, out);
 		writeJobs(store, jobs);
 		return line;
+}
+
+/** Record the outcome and advance the job, if it is still at this fire. */
+export function settle(store: InboxStore, name: string, fire: string, at: Date, out: Outcome): string {
+	return withRulesLock(store, () => {
+		const jobs = readJobs(store);
+		const job = jobs.find((j) => j.name === name);
+		if (!job || fireId(job) !== fire) return "skipped: fire moved";
+		return settleLocked(store, job, fire, at, out);
+	});
+}
+
+function sameFire(job: Job | undefined, fire: string, state: TurnFire["state"], attempts: number): job is Job & { turn_fire: TurnFire } {
+	const tf = job?.turn_fire;
+	return !!tf && tf.fire === fire && tf.state === state && tf.attempts === attempts;
+}
+
+/**
+ * Write `turn_fire` for a due turn, only when none exists. `next_fire` stays at this fire: the fire id is the claim.
+ * Returns whether this call wrote it.
+ */
+export function beginTurnFire(store: InboxStore, name: string, fire: string, at: Date = new Date()): boolean {
+	return withRulesLock(store, () => {
+		const jobs = readJobs(store);
+		const job = jobs.find((j) => j.name === name);
+		if (!job || job.turn_fire || fireId(job) !== fire) return false;
+		job.turn_fire = { fire, state: "waiting", attempts: 0, since: stamp(at, true) };
+		writeJobs(store, jobs);
+		return true;
+	});
+}
+
+/** `waiting`/`attempts` → `running`/`attempts+1`, only when that is still the fire. Returns whether it applied. */
+export function markTurnRunning(store: InboxStore, name: string, fire: string, attempts: number, owner: { pid: number; session: string }, at: Date = new Date()): boolean {
+	return withRulesLock(store, () => {
+		const jobs = readJobs(store);
+		const job = jobs.find((j) => j.name === name);
+		if (!sameFire(job, fire, "waiting", attempts)) return false;
+		job.turn_fire = { fire, state: "running", attempts: attempts + 1, pid: owner.pid, session: owner.session, since: stamp(at, true) };
+		writeJobs(store, jobs);
+		return true;
+	});
+}
+
+/** `running` → `waiting` at the same attempt count, only when that is still the fire. Returns whether it applied. */
+export function requeueTurnFire(store: InboxStore, name: string, fire: string, attempts: number, at: Date = new Date()): boolean {
+	return withRulesLock(store, () => {
+		const jobs = readJobs(store);
+		const job = jobs.find((j) => j.name === name);
+		if (!sameFire(job, fire, "running", attempts)) return false;
+		job.turn_fire = { fire, state: "waiting", attempts, since: stamp(at, true) };
+		writeJobs(store, jobs);
+		return true;
+	});
+}
+
+export type TurnOutcome = { status: "ok" } | { status: "fail"; detail: string } | { status: "skipped"; detail: string };
+
+/**
+ * Clear `turn_fire` and advance `next_fire` from the fire time, only when the fire still has `state` and `attempts`.
+ * `fail` takes the incident path; `ok` recovers one; `skipped` writes `last` and no row. Returns whether it applied.
+ */
+export function settleTurnFire(store: InboxStore, name: string, fire: string, state: TurnFire["state"], attempts: number, outcome: TurnOutcome, at: Date = new Date()): boolean {
+	return withRulesLock(store, () => {
+		const jobs = readJobs(store);
+		const job = jobs.find((j) => j.name === name);
+		if (!sameFire(job, fire, state, attempts)) return false;
+		const out: Outcome =
+			outcome.status === "fail"
+				? { action: "notify", status: "fail", detail: outcome.detail, text: outcome.detail, error: outcome.detail }
+				: outcome.status === "ok"
+					? { action: "notify", status: "ok", detail: "ok", text: "" }
+					: { action: "log", status: "skipped", detail: outcome.detail, text: "" };
+		delete job.turn_fire;
+		if (out.status === "fail" || out.status === "ok") {
+			settleLocked(store, job, fire, at, out);
+		} else {
+			job.next_fire = stamp(nextFire(job, at));
+			job.last = { status: "skipped", at: stamp(at), detail: outcome.detail.slice(0, 200) };
+			job.fires = Number(job.fires ?? 0) + 1;
+			writeJobs(store, jobs);
+		}
+		return true;
 	});
 }
 
@@ -627,6 +718,12 @@ async function one(store: InboxStore, choice: DueChoice, at: Date, o: RunOptions
 	if (choice.fire !== "run") {
 		prepareFire(store, job.name, job.next_fire, choice.fire, at);
 		return `${choice.fire} ${job.name}`;
+	}
+	if (job.action?.kind === "turn") {
+		const fire = prepareFire(store, job.name, job.next_fire, "run", at);
+		if (!fire) return `skip ${job.name}: fire moved`;
+		beginTurnFire(store, job.name, fire, at);
+		return `waiting ${job.name} ${fire}`;
 	}
 	if (needsSession(job) && !o.session) return `skip ${job.name}: needs a live omp or pi session`;
 	const fire = prepareFire(store, job.name, job.next_fire, "run", at);

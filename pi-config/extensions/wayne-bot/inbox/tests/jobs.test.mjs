@@ -101,14 +101,24 @@ await check("a quiet job writes no row on success and one on failure", async () 
 	strictEqual(jobs.readJobs(store)[0].last_ok, "2026-11-10 12:00", "a failure does not move last_ok");
 });
 
-await check("schedule add rejects --kind tool naming allowed kinds", async () => {
-	await rejects(() => run("schedule", "add", "peek", "--every", "1", "--kind", "tool", "--action", '{"name": "teams_read", "args": {"target": "self"}}'), /prompt.*shell|shell.*prompt/);
+await check("schedule add rejects --kind tool naming shell, prompt and turn", async () => {
+	await rejects(
+		() => run("schedule", "add", "x", "--every", "1", "--kind", "tool", "--action", '{"name":"teams_read","args":{}}'),
+		(e) => {
+			const text = String(e.message ?? e);
+			ok(text.includes("shell") && text.includes("prompt") && text.includes("turn"), text);
+			return true;
+		},
+	);
 });
 
-await check("a stored tool job fails loud with unknown action", async () => {
+await check("a stored tool job fails loud with unknown action and calls no tool", async () => {
+	let tools = 0;
 	jobs.writeJobs(store, [{ name: "peek", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "tool", name: "teams_read", args: {} } }]);
-	const lines = await jobs.runDue(store, { session: true }, at("2026-11-10 12:00"));
+	const lines = await jobs.runDue(store, { session: true, tool: () => { tools++; return "called"; } }, at("2026-11-10 12:00"));
 	ok(lines[0].startsWith("fail peek ") && lines[0].includes("unknown action"), lines[0]);
+	strictEqual(tools, 0, "no teams_read call");
+	strictEqual(rows().some((r) => r.key === "incident:peek"), true);
 });
 
 await check("finish records a session's result", async () => {
