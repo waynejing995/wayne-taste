@@ -9,6 +9,7 @@ Bot profiles live under `~/.wayne/bots/<slug>/` (`WAYNE_BOTS_DIR` overrides it; 
 3. Run `bin/inbox [--bot <slug>] setup` to verify cursors, first schedule fires, and required host tools (`gh`/`jq` for `watch-prs.sh`, `omp` or `pi` for prompt jobs). Fix any missing tool or `bin/inbox schedule disable <job>`, and run setup again.
 4. Edit `rules.yaml`: the template's GitHub/agent rules are examples. `github-prs` and `teams-digest` ship disabled: `bin/inbox schedule enable <job>` once their section is filled in.
 5. Start an interactive omp session in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move` into it) so `HomeBinding` attaches to that bot's inbox and delivers new ledger rows and `turn` jobs. Use `/bot` for status, `/bot ls` to list all profiles, and `/bot run <job>` to trigger a job immediately.
+   - While bound, the home session keeps `$WAYNE_BOT_PEERS_DIR/<slug>.json` (default `/tmp/wayne-bot-peers`, mode 0700) current: `{ slug, name, pid, peer: "agent://<pid>", cwd, sessionId, updated_at }`, written on attach and on `/move`, removed on release only when it still names this pid. Other bot sessions read it to reach this one through omp peer chat.
 
 ## Bot and inbox commands
 

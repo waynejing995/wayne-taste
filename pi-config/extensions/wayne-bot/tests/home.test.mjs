@@ -46,13 +46,15 @@ if (process.argv[2] === "--hold") {
 const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-home-"));
 process.env.HOME = join(tmp, "home");
 process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
+process.env.WAYNE_BOT_PEERS_DIR = join(tmp, "peers");
 delete process.env.WAYNE_BOT;
+delete process.env.WAYNE_INBOX_DIR;
 mkdirSync(process.env.HOME, { recursive: true });
 globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
 };
 
-const { homeSlugFor, syncHome, homeBot, homeOwner, homeError, tick: homeTick, configureHome, deliverTurn } = await jiti.import("../bots/home.ts");
+const { homeSlugFor, syncHome, homeBot, homeOwner, homeError, tick: homeTick, configureHome, deliverTurn, releaseHome } = await jiti.import("../bots/home.ts");
 const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
@@ -658,6 +660,107 @@ try {
 
 		ctx.cwd = tmp;
 		await syncHome(ctx);
+	});
+
+	await check("U26: a fresh bind writes the session's peer file; a new session id rewrites it", async () => {
+		const a = createBot("pa");
+		const ctx = makeCtx({ cwd: join(root, "pa"), id: "u26-s1" });
+		const peers = process.env.WAYNE_BOT_PEERS_DIR;
+		deepStrictEqual(await syncHome(ctx), { bound: a });
+		const file = join(peers, "pa.json");
+		ok(existsSync(file), "the bind wrote pa.json");
+		const rec = JSON.parse(readFileSync(file, "utf8"));
+		strictEqual(rec.slug, "pa");
+		strictEqual(rec.name, a.name);
+		strictEqual(rec.pid, process.pid);
+		strictEqual(rec.peer, `agent://${process.pid}`);
+		strictEqual(rec.cwd, join(root, "pa"), "the record's cwd is the live cwd");
+		strictEqual(rec.sessionId, "u26-s1");
+		ok(typeof rec.updated_at === "string" && rec.updated_at.length > 0, "updated_at is a timestamp");
+
+		// same folder, new session id (a /resume): the re-claim rewrites the record
+		ctx.setSession("u26-s2");
+		deepStrictEqual(await syncHome(ctx), { bound: a });
+		const rec2 = JSON.parse(readFileSync(file, "utf8"));
+		strictEqual(rec2.sessionId, "u26-s2", "the re-claim rewrote the session id");
+		strictEqual(rec2.pid, process.pid);
+
+		ctx.cwd = tmp;
+		await syncHome(ctx);
+		strictEqual(existsSync(file), false, "leaving the folder removed pa.json");
+	});
+
+	await check("U27: /move between bot folders moves the peer file", async () => {
+		const a = createBot("pva");
+		const b = createBot("pvb");
+		const peers = process.env.WAYNE_BOT_PEERS_DIR;
+		const ctx = makeCtx({ cwd: join(root, "pva"), id: "u27-s1" });
+		deepStrictEqual(await syncHome(ctx), { bound: a });
+		ok(existsSync(join(peers, "pva.json")));
+		ctx.cwd = join(root, "pvb");
+		deepStrictEqual(await syncHome(ctx), { bound: b });
+		strictEqual(existsSync(join(peers, "pva.json")), false, "a.json is gone after the move");
+		const rec = JSON.parse(readFileSync(join(peers, "pvb.json"), "utf8"));
+		strictEqual(rec.slug, "pvb");
+		strictEqual(rec.pid, process.pid);
+		ctx.cwd = tmp;
+		await syncHome(ctx);
+		strictEqual(existsSync(join(peers, "pvb.json")), false, "b.json is gone after leaving");
+	});
+
+	await check("U28: release keeps another pid's file byte-equal, a lease loser writes no file, an unwritable dir only reports", async () => {
+		const peers = process.env.WAYNE_BOT_PEERS_DIR;
+
+		// another pid's record survives releaseHome byte-equal
+		const b = createBot("pgb");
+		const ctx = makeCtx({ cwd: join(root, "pgb"), id: "u28-a" });
+		deepStrictEqual(await syncHome(ctx), { bound: b });
+		const file = join(peers, "pgb.json");
+		ok(existsSync(file), "the bind wrote pgb.json");
+		const other = JSON.parse(readFileSync(file, "utf8"));
+		other.pid = 999999;
+		other.peer = "agent://999999";
+		writeFileSync(file, `${JSON.stringify(other)}\n`);
+		const before = readFileSync(file);
+		releaseHome();
+		ok(readFileSync(file).equals(before), "releaseHome never removes another pid's file");
+		strictEqual(homeBot(), undefined);
+
+		// a lease held by another process: owner named, no peer file written
+		const c = createBot("phc");
+		const holder = spawn(process.execPath, [SELF, "--hold", leaseIds(c).home, "child-u28"], { stdio: ["ignore", "pipe", "inherit"] });
+		try {
+			let out = "";
+			holder.stdout.setEncoding("utf8");
+			holder.stdout.on("data", (d) => (out += d));
+			await until(async () => out.includes("READY") || holder.exitCode !== null, 10000);
+			strictEqual(holder.exitCode, null, `the holder child did not take the lease:\n${out}`);
+			const ctxC = makeCtx({ cwd: join(root, "phc"), id: "u28-b" });
+			const held = await syncHome(ctxC);
+			ok("owner" in held, JSON.stringify(held));
+			strictEqual(existsSync(join(peers, "phc.json")), false, "a lease loser writes no peer file");
+		} finally {
+			holder.kill();
+			await new Promise((r) => (holder.exitCode !== null || holder.signalCode !== null ? r() : holder.once("exit", r)));
+		}
+
+		// an unwritable peers dir: the error shows on the status line, the binding holds
+		const blocker = join(tmp, "u28-blocker");
+		writeFileSync(blocker, "x");
+		const prevPeers = process.env.WAYNE_BOT_PEERS_DIR;
+		process.env.WAYNE_BOT_PEERS_DIR = join(blocker, "peers");
+		try {
+			const d = createBot("pgd");
+			const ctxD = makeCtx({ cwd: join(root, "pgd"), id: "u28-c" });
+			deepStrictEqual(await syncHome(ctxD), { bound: d });
+			ok(homeError()?.includes("ENOTDIR"), homeError());
+			strictEqual(homeBot()?.slug, "pgd", "the binding holds despite the peer write failure");
+			ctxD.cwd = tmp;
+			await syncHome(ctxD);
+			strictEqual(homeBot(), undefined);
+		} finally {
+			process.env.WAYNE_BOT_PEERS_DIR = prevPeers;
+		}
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

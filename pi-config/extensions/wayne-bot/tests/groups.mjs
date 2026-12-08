@@ -19,6 +19,7 @@ export const groups = [
 	{ label: "bot clock", script: join(root, "tests", "clock.test.mjs"), local: false },
 	{ label: "bot heartbeat", script: join(root, "tests", "heartbeat.test.mjs"), local: false },
 	{ label: "bot home", script: join(root, "tests", "home.test.mjs"), local: false, isolated: true },
+	{ label: "bot peers", script: join(root, "tests", "peers.test.mjs"), local: false },
 	{ label: "bot identity", script: join(root, "tests", "identity.test.mjs"), local: false },
 	{ label: "bot identity live", script: join(root, "tests", "identity-live.test.mjs"), local: true },
 	{ label: "bot load live", script: join(root, "tests", "load-live.test.mjs"), local: true },

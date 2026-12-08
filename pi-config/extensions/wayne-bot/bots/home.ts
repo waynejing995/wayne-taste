@@ -23,6 +23,7 @@ import { LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/de
 import { DIR_DEBOUNCE_MS } from "./heartbeat.ts";
 import { syncColleagues } from "./colleagues.ts";
 import { botsRoot, findBot, leaseIds, SLUG, type BotProfile } from "./registry.ts";
+import { removePeer, writePeer } from "./peers.ts";
 
 export type SyncHomeResult = { bound: BotProfile } | { owner: string } | { none: true };
 
@@ -155,6 +156,11 @@ function releaseBinding(): void {
 	old.bell?.close();
 	old.bell = undefined;
 	bellError = undefined;
+	try {
+		removePeer(old.bot.slug, process.pid);
+	} catch (e) {
+		reportError(e);
+	}
 	closeLease(old.lease);
 }
 
@@ -280,6 +286,11 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 		b.wakesSent = new Set();
 		heldOwner = undefined;
 		lastHomeError = undefined;
+		try {
+			writePeer(b.bot, { pid: process.pid, cwd: liveCwd(ctx), sessionId });
+		} catch (e) {
+			reportError(e);
+		}
 		renderStatus();
 		flushBound();
 		return { bound: b.bot };
@@ -325,6 +336,11 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 	heldOwner = undefined;
 	lastHomeError = undefined;
 	binding = { bot, store, lease: res.lease, sessionId, watcher: undefined, debounce: undefined, bell, wakesSent: new Set() };
+	try {
+		writePeer(bot, { pid: process.pid, cwd: liveCwd(ctx), sessionId });
+	} catch (e) {
+		reportError(e);
+	}
 	startWatcher(binding);
 	renderStatus();
 	flushBound();
