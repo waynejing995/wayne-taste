@@ -24,6 +24,7 @@ export const groups = [
 	{ label: "bot identity live", script: join(root, "tests", "identity-live.test.mjs"), local: true },
 	{ label: "bot load live", script: join(root, "tests", "load-live.test.mjs"), local: true },
 	{ label: "bot lease", script: join(root, "tests", "lease.test.mjs"), local: false, isolated: true },
+	{ label: "bot migrate inbox", script: join(root, "tests", "migrate-inbox.test.mjs"), local: false, isolated: true },
 	{ label: "package load", script: join(root, "tests", "load.test.mjs"), local: false, isolated: true },
 	{ label: "inbox jobs", script: join(root, "inbox", "tests", "jobs.test.mjs"), local: false },
 	{ label: "inbox thens", script: join(root, "inbox", "tests", "thens.test.mjs"), local: false },

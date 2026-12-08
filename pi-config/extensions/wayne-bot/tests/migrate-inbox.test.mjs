@@ -1,0 +1,321 @@
+/**
+ * U29-U33, U39: `bot migrate-inbox` — the plan/dry-run, the move (sha256, split, keeps, repoint,
+ * manifest), every refusal, rollback from the current state, and the byte-equal round trip.
+ *
+ * State lives under mkdtemp dirs; runs under `unshare -rn` so the abstract-socket leases are this test's own.
+ *   unshare -rn node tests/migrate-inbox.test.mjs
+ */
+import { ok, rejects, strictEqual, deepStrictEqual } from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createJiti } from "./host.mjs";
+
+const jiti = createJiti(import.meta.url, { interopDefault: true });
+const { migrateInbox, rollbackInbox } = await jiti.import("../bots/migrate-inbox.ts");
+const { bot: botCli } = await jiti.import("../bots/cli.ts");
+const { InboxError, parseYaml } = await jiti.import("../inbox/cli/ledger.ts");
+
+let failed = 0;
+async function check(label, fn) {
+	try {
+		await fn();
+		console.log(`PASS ${label}`);
+	} catch (e) {
+		failed++;
+		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
+	}
+}
+
+const LEDGER_HEADER = "id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink\n";
+const RULES = `github:
+  example-org/example-repo:
+    - when: { event: review }
+      tag: pr-review
+      action: notify
+    - action: ignore
+
+# Scheduled jobs. Written by \`inbox schedule add\`; run by the bot's heartbeat.
+schedule:
+  - name: github-prs
+    action:
+      kind: shell
+      argv: [watch-prs.sh]
+    enabled: true
+    quiet: true
+    every: 5
+
+# Teams watches to resume in a new session. Written by the m365 extension on every start / stop / interval change.
+teams_watch:
+  chats:
+    - chat_id: "19:meeting_x"
+      label: Team chat
+
+# Agent sessions to watch, written by the inbox probe.
+agent_watch:
+  - session: abc
+    place: trace
+`;
+
+const botYaml = (slug, name, inbox, enabled = true) =>
+	`id: id-${slug}\nname: ${JSON.stringify(name)}\ninbox: ${JSON.stringify(inbox)}\nenabled: ${enabled}\n`;
+
+/** alfred and the disabled default profile wayne share $T/legacy; trace-dev and engai-trial-support own theirs. */
+function buildFixture() {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-mig-"));
+	const root = join(tmp, "bots");
+	const legacy = join(tmp, "legacy");
+	mkdirSync(join(legacy, "cursors"), { recursive: true });
+	mkdirSync(join(legacy, "bin"), { recursive: true });
+	for (const [slug, name, enabled] of [["alfred", "Alfred", true], ["wayne", "Wayne", false]]) {
+		mkdirSync(join(root, slug), { recursive: true });
+		writeFileSync(join(root, slug, "bot.yaml"), botYaml(slug, name, legacy, enabled));
+	}
+	for (const slug of ["trace-dev", "engai-trial-support"]) {
+		const inbox = join(root, slug, "inbox");
+		mkdirSync(inbox, { recursive: true });
+		writeFileSync(join(inbox, "rules.yaml"), "schedule: []\n");
+		writeFileSync(join(root, slug, "bot.yaml"), botYaml(slug, slug, inbox));
+	}
+	writeFileSync(join(legacy, "bin", "trace-prod"), "#!/bin/sh\necho trace-prod\n");
+	writeFileSync(join(legacy, "agent-events.jsonl"), '{"event":"x"}\n');
+	writeFileSync(join(legacy, "cursors", "teams-x.json"), '{"ts":1}\n');
+	writeFileSync(join(legacy, "cursors", "trace-monitor.posted.json"), '{"posted":[]}\n');
+	writeFileSync(join(legacy, "cursors", "github-prs.since"), "2026-12-01T00:00:00Z\n");
+	writeFileSync(join(legacy, "ledger.tsv"), `${LEDGER_HEADER}1\tk1\ts1\t2026-12-07 09:00\tgithub\tpr-review\tnotify\topen\t\tn1\t\n`);
+	writeFileSync(join(legacy, "archive.tsv"), LEDGER_HEADER);
+	writeFileSync(join(legacy, "thens.json"), "{}\n");
+	writeFileSync(join(legacy, "facts.md"), "# Facts\n");
+	writeFileSync(join(legacy, "card-note.md"), "# Card note\n");
+	writeFileSync(join(legacy, "personal-channel-note.md"), "# Personal channel\n");
+	writeFileSync(join(legacy, "retro-queue.md"), "# Retro queue\n");
+	writeFileSync(join(legacy, "rules.yaml.pre-x"), "github: {}\n");
+	writeFileSync(join(legacy, ".ledger.lock"), "0\n");
+	writeFileSync(join(legacy, "rules.yaml"), RULES);
+	return { tmp, root, legacy };
+}
+
+/** Every file under `dir` as [relpath, sha256] pairs, comparable with deepStrictEqual. */
+function tree(dir) {
+	const out = [];
+	const walk = (d, prefix) => {
+		for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+			if (e.isDirectory()) walk(join(d, e.name), `${prefix}${e.name}/`);
+			else out.push([`${prefix}${e.name}`, createHash("sha256").update(readFileSync(join(d, e.name))).digest("hex")]);
+		}
+	};
+	walk(dir, "");
+	return out;
+}
+
+const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
+const isRefusal = (re) => (e) => e instanceof InboxError && re.test(e.message);
+
+await check("U29: dry run lists the plan (ledger move, rules split, card-note copy, bin keep, teams cursor keep, alfred+wayne) and writes nothing", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	try {
+		const before = tree(tmp);
+		const out = await migrateInbox("alfred", { root, dryRun: true });
+		deepStrictEqual(tree(tmp), before, "dry run must not write a byte");
+		for (const re of [/move\s+ledger\.tsv/, /split\s+rules\.yaml/, /copy\s+card-note\.md/, /keep\s+bin\b/, /keep\s+cursors\/teams-x\.json/, /skip\s+\.ledger\.lock/])
+			ok(re.test(out), `${re} not in:\n${out}`);
+		ok(out.includes("profiles to repoint: alfred, wayne"), out);
+		ok(out.includes("refusals: none"), out);
+		// The same plan through the CLI, whose parser takes the flags.
+		process.env.WAYNE_BOTS_DIR = root;
+		try {
+			const cliOut = await botCli(["migrate-inbox", "alfred", "--dry-run"]);
+			ok(/move\s+ledger\.tsv/.test(cliOut), cliOut);
+			ok(cliOut.includes(`migrate alfred: ${join(legacy)}`), cliOut);
+		} finally {
+			delete process.env.WAYNE_BOTS_DIR;
+		}
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("U30: a run moves bot state sha256-equal, splits rules.yaml, copies card-note.md, keeps m365/host/sibling files, repoints both profiles and writes the manifest", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	const target = join(root, "alfred", "inbox");
+	try {
+		const before = tree(tmp);
+		const traceDevBefore = tree(join(root, "trace-dev"));
+		const engaiBefore = tree(join(root, "engai-trial-support"));
+		const binBefore = tree(join(legacy, "bin"));
+		await migrateInbox("alfred", { root });
+		// moved files: sha256 equal at the target, gone from the legacy dir
+		for (const f of ["ledger.tsv", "archive.tsv", "thens.json", "facts.md", "cursors/github-prs.since"]) {
+			const was = before.find(([p]) => p === `legacy/${f}`);
+			ok(was, `fixture must hold ${f}`);
+			strictEqual(sha(join(target, f)), was[1], `${f} must be byte-equal at the target`);
+			ok(!existsSync(join(legacy, f)), `${f} must be gone from the legacy dir`);
+		}
+		// the split
+		const legacyRules = parseYaml(readFileSync(join(legacy, "rules.yaml"), "utf8"));
+		deepStrictEqual(Object.keys(legacyRules), ["teams_watch"], "the legacy half must parse to only teams_watch");
+		const targetRules = parseYaml(readFileSync(join(target, "rules.yaml"), "utf8"));
+		for (const k of ["github", "schedule", "agent_watch"]) ok(targetRules[k], `target rules must keep ${k}`);
+		ok(!("teams_watch" in targetRules), "target rules must not hold teams_watch");
+		// card-note.md in both
+		ok(existsSync(join(legacy, "card-note.md")) && existsSync(join(target, "card-note.md")), "card-note.md in both");
+		strictEqual(sha(join(target, "card-note.md")), sha(join(legacy, "card-note.md")));
+		// keeps byte-equal
+		deepStrictEqual(tree(join(legacy, "bin")), binBefore);
+		for (const f of ["agent-events.jsonl", "personal-channel-note.md", "retro-queue.md", "rules.yaml.pre-x", "cursors/teams-x.json", "cursors/trace-monitor.posted.json"])
+			strictEqual(sha(join(legacy, f)), before.find(([p]) => p === `legacy/${f}`)[1], `${f} must stay byte-equal`);
+		deepStrictEqual(tree(join(root, "trace-dev")), traceDevBefore, "trace-dev untouched");
+		deepStrictEqual(tree(join(root, "engai-trial-support")), engaiBefore, "engai-trial-support untouched");
+		// profiles repointed, every other byte kept
+		for (const slug of ["alfred", "wayne"]) {
+			const text = readFileSync(join(root, slug, "bot.yaml"), "utf8");
+			strictEqual((text.match(/^inbox:.*$/m) ?? [])[0], `inbox: ${JSON.stringify(target)}`, text);
+			strictEqual((text.match(/^id:.*$/m) ?? [])[0], `id: id-${slug}`, text);
+			strictEqual((text.match(/^enabled:.*$/m) ?? [])[0], `enabled: ${slug === "wayne" ? "false" : "true"}`, text);
+		}
+		// the manifest
+		const backups = readdirSync(join(root, "alfred", "migration-backups"));
+		strictEqual(backups.length, 1);
+		const manifest = JSON.parse(readFileSync(join(root, "alfred", "migration-backups", backups[0], "manifest.json"), "utf8"));
+		strictEqual(manifest.version, 1);
+		strictEqual(manifest.source, legacy);
+		strictEqual(manifest.target, target);
+		deepStrictEqual(manifest.profiles.map((p) => p.slug), ["alfred", "wayne"]);
+		strictEqual(manifest.profiles[0].inbox_line, `inbox: ${JSON.stringify(legacy)}`);
+		const paths = manifest.entries.map((e) => e.path);
+		for (const f of ["ledger.tsv", "archive.tsv", "thens.json", "facts.md", "cursors/github-prs.since", "rules.yaml", "card-note.md"])
+			ok(paths.includes(f), `${f} must be in the manifest`);
+		for (const e of manifest.entries) {
+			strictEqual(e.sha256, before.find(([p]) => p === `legacy/${e.path}`)[1], `${e.path} sha256`);
+			ok(e.cls === "move" || e.cls === "split" || e.cls === "copy", `${e.path} class`);
+		}
+		strictEqual(manifest.entries.find((e) => e.path === "rules.yaml").cls, "split");
+		ok(Number.isInteger(manifest.rules_split.offset), "rules_split.offset");
+		strictEqual(manifest.rules_split.target_sha256, sha(join(target, "rules.yaml")), "rules_split.target_sha256");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+const refusalCases = [
+	["the target is not empty", (f) => {
+		mkdirSync(join(f.root, "alfred", "inbox"), { recursive: true });
+		writeFileSync(join(f.root, "alfred", "inbox", "x"), "x");
+	}, /exists and is not empty/, { to: undefined }],
+	["--to is the source", null, /is the source inbox/, { to: "__source__" }],
+	["the source has no rules.yaml", (f) => rmSync(join(f.legacy, "rules.yaml")), /no rules\.yaml/, { to: undefined }],
+	["an entry is unclassified", (f) => writeFileSync(join(f.legacy, "weird.txt"), "x"), /unclassified entry weird\.txt/, { to: undefined }],
+];
+for (const [label, prepare, re, opt] of refusalCases) {
+	await check(`U31: refuses when ${label}, changing nothing`, async () => {
+		const f = buildFixture();
+		try {
+			prepare?.(f);
+			const before = tree(f.tmp);
+			const to = opt.to === "__source__" ? f.legacy : opt.to;
+			await rejects(() => migrateInbox("alfred", { root: f.root, to }), isRefusal(re));
+			deepStrictEqual(tree(f.tmp), before, "a refusal must change nothing");
+		} finally {
+			rmSync(f.tmp, { recursive: true, force: true });
+		}
+	});
+}
+
+await check("U31: refuses while a live process holds the home lease of the source, changing nothing", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	const { claim } = await jiti.import("pi-ext-m365/lease");
+	let lease;
+	try {
+		const res = await claim({
+			chatId: `wayne-inbox:${legacy}`,
+			label: "test holder",
+			pid: process.pid,
+			sessionId: "test-session",
+			cwd: process.cwd(),
+			since: new Date().toISOString(),
+		});
+		ok("lease" in res, "the test must hold the lease");
+		lease = res.lease;
+		const before = tree(tmp);
+		await rejects(() => migrateInbox("alfred", { root }), isRefusal(new RegExp(`lease wayne-inbox:${legacy} held by`)));
+		deepStrictEqual(tree(tmp), before, "a refusal must change nothing");
+	} finally {
+		lease?.close();
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("U32: rollback brings a row written after the cutover back and restores the profiles", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	const target = join(root, "alfred", "inbox");
+	try {
+		const ledgerBefore = readFileSync(join(legacy, "ledger.tsv"));
+		const preMigration = tree(legacy);
+		await migrateInbox("alfred", { root });
+		const row = "9\tk9\ts9\t2026-12-08 10:00\tgithub\tpr-review\tnotify\topen\t\tn9\t\n";
+		appendFileSync(join(target, "ledger.tsv"), row);
+		const out = await rollbackInbox("alfred", { root });
+		ok(out.includes("rolled back"), out);
+		// the legacy tree equals pre-migration plus the row
+		const want = preMigration.map(([p, h]) =>
+			p === "ledger.tsv" ? [p, createHash("sha256").update(Buffer.concat([ledgerBefore, Buffer.from(row, "utf8")])).digest("hex")] : [p, h]);
+		deepStrictEqual(tree(legacy), want);
+		// profiles point at the legacy dir again
+		for (const slug of ["alfred", "wayne"]) {
+			const text = readFileSync(join(root, slug, "bot.yaml"), "utf8");
+			strictEqual((text.match(/^inbox:.*$/m) ?? [])[0], `inbox: ${JSON.stringify(legacy)}`, text);
+		}
+		// the backup is kept and marked, the target dir is gone
+		const backups = readdirSync(join(root, "alfred", "migration-backups"));
+		strictEqual(backups.length, 1);
+		const manifest = JSON.parse(readFileSync(join(root, "alfred", "migration-backups", backups[0], "manifest.json"), "utf8"));
+		ok(manifest.rolled_back_at, "rolled_back_at must be set");
+		ok(!existsSync(target), "the target dir must be gone");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("U33: rollback refuses when a moved file reappeared in the legacy dir, changing nothing", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	try {
+		await migrateInbox("alfred", { root });
+		writeFileSync(join(legacy, "ledger.tsv"), LEDGER_HEADER);
+		const before = tree(tmp);
+		await rejects(() => rollbackInbox("alfred", { root }), isRefusal(/ledger\.tsv already exists in/));
+		deepStrictEqual(tree(tmp), before, "a refusal must change nothing");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("U39: migrate then rollback with no write in between restores every byte", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	const target = join(root, "alfred", "inbox");
+	try {
+		const rulesBefore = readFileSync(join(legacy, "rules.yaml"), "utf8");
+		const yamlBefore = {
+			alfred: readFileSync(join(root, "alfred", "bot.yaml"), "utf8"),
+			wayne: readFileSync(join(root, "wayne", "bot.yaml"), "utf8"),
+		};
+		const legacyBefore = tree(legacy);
+		await migrateInbox("alfred", { root });
+		// after the migrate: the legacy half is exactly the header + block; the target has no teams_watch
+		const half = readFileSync(join(legacy, "rules.yaml"), "utf8");
+		ok(half.startsWith("# Teams watches"), half);
+		deepStrictEqual(Object.keys(parseYaml(half)), ["teams_watch"], "the legacy half must hold only teams_watch");
+		ok(!("teams_watch" in parseYaml(readFileSync(join(target, "rules.yaml"), "utf8"))), "the target must not hold teams_watch");
+		await rollbackInbox("alfred", { root });
+		strictEqual(readFileSync(join(legacy, "rules.yaml"), "utf8"), rulesBefore, "rules.yaml must be byte-equal");
+		strictEqual(readFileSync(join(root, "alfred", "bot.yaml"), "utf8"), yamlBefore.alfred);
+		strictEqual(readFileSync(join(root, "wayne", "bot.yaml"), "utf8"), yamlBefore.wayne);
+		deepStrictEqual(tree(legacy), legacyBefore, "every source byte must be restored");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+console.log(failed === 0 ? "\nall green" : `\n${failed} failed`);
+process.exit(failed === 0 ? 0 : 1);

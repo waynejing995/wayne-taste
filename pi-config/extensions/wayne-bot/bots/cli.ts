@@ -10,7 +10,7 @@ import { InboxError, parseYaml, readTsv } from "../inbox/cli/ledger.ts";
 import { syncColleagues } from "./colleagues.ts";
 import { BotConfigError, BotNotFound, botsRoot, createBot, expandHome, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
 
-type Opt = { help?: string; required?: boolean };
+type Opt = { help?: string; required?: boolean; flag?: boolean };
 type Parsed = { args: string[]; opts: Record<string, string | undefined> };
 interface Command {
 	help: string;
@@ -38,6 +38,11 @@ function parse(name: string, cmd: Command, argv: string[]): Parsed {
 		const key = word.slice(2, eq < 0 ? undefined : eq);
 		const spec = specs[key];
 		if (!spec) throw new InboxError(`No such option: --${key} (bot ${name} --help)`);
+		if (spec.flag) {
+			if (eq >= 0) throw new InboxError(`Option '--${key}' takes no argument.`);
+			p.opts[key] = "true";
+			continue;
+		}
 		const value = eq < 0 ? argv[++i] : word.slice(eq + 1);
 		if (value === undefined) throw new InboxError(`Option '--${key}' requires an argument.`);
 		p.opts[key] = value;
@@ -52,7 +57,7 @@ function parse(name: string, cmd: Command, argv: string[]): Parsed {
 
 function usage(name: string, cmd: Command): string {
 	const args = (cmd.args ?? []).map((a) => a.toUpperCase()).join(" ");
-	const opts = Object.entries(cmd.opts ?? {}).map(([k, o]) => `  --${k} TEXT  ${[o.help, o.required && "required"].filter(Boolean).join("; ")}`);
+	const opts = Object.entries(cmd.opts ?? {}).map(([k, o]) => `  --${k}${o.flag ? "" : " TEXT"}  ${[o.help, o.required && "required"].filter(Boolean).join("; ")}`);
 	return [`Usage: bot ${name}${args ? ` ${args}` : ""}${opts.length ? " [OPTIONS]" : ""}`, "", cmd.help, ...(opts.length ? ["", ...opts] : [])].join("\n");
 }
 
@@ -150,6 +155,24 @@ const COMMANDS: Record<string, Command> = {
 	},
 	enable: { help: "Turn a bot on; the heartbeat hosts it again on its next tick.", args: ["slug"], run: (p) => setEnabled(p.args[0], true) },
 	disable: { help: "Turn a bot off; its host closes on the heartbeat's next tick.", args: ["slug"], run: (p) => setEnabled(p.args[0], false) },
+	"migrate-inbox": {
+		help: "Move a bot's shared inbox onto its own dir, leaving m365 and host files in the old dir. --dry-run prints the plan. --rollback undoes the latest migration.",
+		args: ["slug"],
+		opts: {
+			to: { help: "absolute target inbox dir (default: <home>/inbox)" },
+			"dry-run": { help: "print the plan and change nothing", flag: true },
+			rollback: { help: "move the latest migration back, from the current state", flag: true },
+		},
+		run: async (p) => {
+			// Loaded lazily so the other verbs never need m365's node_modules.
+			const { migrateInbox, rollbackInbox } = await import("./migrate-inbox.ts");
+			if (p.opts.rollback === "true") {
+				if (p.opts["dry-run"] === "true") throw new InboxError("--rollback ignores --dry-run; it either rolls back or refuses.");
+				return rollbackInbox(p.args[0]);
+			}
+			return migrateInbox(p.args[0], { to: p.opts.to, dryRun: p.opts["dry-run"] === "true" });
+		},
+	},
 };
 
 /** Run one command line; the stdout text, or an error. */
