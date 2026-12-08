@@ -16,6 +16,7 @@ import { markTurnRunning, readJobs, settleTurnFire, type Job } from "../inbox/cl
 import { openStore, type InboxStore } from "../inbox/cli/store.ts";
 import { LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
 import { DIR_DEBOUNCE_MS } from "./heartbeat.ts";
+import { syncColleagues } from "./colleagues.ts";
 import { botsRoot, findBot, leaseIds, SLUG, type BotProfile } from "./registry.ts";
 
 export type SyncHomeResult = { bound: BotProfile } | { owner: string } | { none: true };
@@ -262,6 +263,12 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 	startWatcher(binding);
 	renderStatus();
 	flushBound();
+	try {
+		const { errors } = syncColleagues();
+		if (errors.length) reportError(errors.join("; "));
+	} catch (e) {
+		reportError(e);
+	}
 	return { bound: bot };
 }
 

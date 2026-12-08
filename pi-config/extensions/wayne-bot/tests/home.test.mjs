@@ -640,6 +640,25 @@ try {
 
 		await syncHome(cachedCtx);
 	});
+
+	await check("colleagues: binding a home refreshes the Colleague Bots roster in SOUL.md of bots under root", async () => {
+		const colA = createBot("cola", { name: "ColA", role: "lead" });
+		const colB = createBot("colb", { name: "ColB" });
+		writeFileSync(join(colA.home, "SOUL.md"), "# ColA\n\n## Colleague Bots\n\n<!-- wayne-bot:colleagues:begin -->\nstale\n<!-- wayne-bot:colleagues:end -->\n");
+		writeFileSync(join(colB.home, "SOUL.md"), "# ColB\n");
+
+		const ctx = makeCtx({ cwd: join(root, "cola"), id: "col-s1" });
+		deepStrictEqual(await syncHome(ctx), { bound: colA });
+		const soulA = readFileSync(join(colA.home, "SOUL.md"), "utf8");
+		const soulB = readFileSync(join(colB.home, "SOUL.md"), "utf8");
+		ok(soulA.includes("| cola (you) | ColA | lead | enabled |"), soulA);
+		ok(soulA.includes("| colb | ColB | — | enabled |"), soulA);
+		ok(soulB.includes("| cola | ColA | lead | enabled |"), soulB);
+		ok(soulB.includes("| colb (you) | ColB | — | enabled |"), soulB);
+
+		ctx.cwd = tmp;
+		await syncHome(ctx);
+	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

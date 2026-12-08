@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import YAML from "yaml";
 import { InboxError, parseYaml, readTsv } from "../inbox/cli/ledger.ts";
+import { syncColleagues } from "./colleagues.ts";
 import { BotConfigError, BotNotFound, botsRoot, createBot, expandHome, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
 
 type Opt = { help?: string; required?: boolean };
@@ -59,8 +60,13 @@ function overview(): string {
 	return ["Usage: bot COMMAND [ARGS]... [OPTIONS]", "", "Commands:", ...Object.entries(COMMANDS).map(([n, c]) => `  ${n.padEnd(10)} ${c.help.split(". ")[0]}`)].join("\n");
 }
 
+function colleagueLines(): string[] {
+	const { changed, errors } = syncColleagues();
+	return [`colleagues: refreshed ${changed.length} bot(s)`, ...errors.map((e) => `warning: ${e}`)];
+}
+
 /** `bot new <slug>`: seed the profile; every file that was there already is kept byte-equal. */
-function botNew(slug: string, name: string | undefined, inbox: string | undefined): string {
+function botNew(slug: string, name: string | undefined, inbox: string | undefined, role: string | undefined): string {
 	const root = botsRoot();
 	const home = path.join(root, slug);
 	const dir = inbox === undefined ? path.join(home, "inbox") : expandHome(inbox);
@@ -72,8 +78,12 @@ function botNew(slug: string, name: string | undefined, inbox: string | undefine
 		path.join(dir, "rules.yaml"),
 	];
 	const existed = targets.map((f) => fs.existsSync(f));
-	const bot = createBot(slug, { name, inbox }, root);
-	return [`bot ${bot.slug} (${bot.name}) is ready; inbox ${bot.inbox}`, ...targets.map((f, i) => `${existed[i] ? "kept" : "created"} ${f}`)].join("\n");
+	const bot = createBot(slug, { name, inbox, role }, root);
+	return [
+		`bot ${bot.slug} (${bot.name}) is ready; inbox ${bot.inbox}`,
+		...targets.map((f, i) => `${existed[i] ? "kept" : "created"} ${f}`),
+		...colleagueLines(),
+	].join("\n");
 }
 
 /** Open ledger rows with an incident key: one per failing job while it stays broken. */
@@ -120,15 +130,19 @@ function setEnabled(slug: string, enabled: boolean): string {
 	if (typeof data !== "object" || data === null || Array.isArray(data)) throw new BotConfigError(file, "top level must be a mapping");
 	(data as Record<string, unknown>).enabled = enabled;
 	fs.writeFileSync(file, YAML.stringify(data));
-	return `${enabled ? "enabled" : "disabled"} ${slug}`;
+	return [`${enabled ? "enabled" : "disabled"} ${slug}`, ...colleagueLines()].join("\n");
 }
 
 const COMMANDS: Record<string, Command> = {
 	new: {
 		help: "Create a bot profile: bot.yaml, SOUL.md, MEMORY.md and a seeded inbox dir. Never overwrites an existing file.",
 		args: ["slug"],
-		opts: { name: { help: "the bot's display name (default: the slug)" }, inbox: { help: "absolute inbox state dir (default: <home>/inbox)" } },
-		run: (p) => botNew(p.args[0], p.opts.name, p.opts.inbox),
+		opts: {
+			name: { help: "the bot's display name (default: the slug)" },
+			inbox: { help: "absolute inbox state dir (default: <home>/inbox)" },
+			role: { help: "short role description for the Colleague Bots roster" },
+		},
+		run: (p) => botNew(p.args[0], p.opts.name, p.opts.inbox, p.opts.role),
 	},
 	ls: {
 		help: "One line per bot: slug, name, enabled, inbox, host, home and open incidents. Broken profiles are listed with their error.",

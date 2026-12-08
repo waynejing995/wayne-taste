@@ -18,6 +18,7 @@ export interface BotProfile {
 	id: string;
 	slug: string;
 	name: string;
+	role?: string;
 	/** Absolute bot home dir (the profile folder). */
 	home: string;
 	/** Absolute inbox state dir. */
@@ -68,14 +69,15 @@ function readProfile(slug: string, home: string): BotProfile {
 		throw new BotConfigError(file, e instanceof Error ? e.message : String(e));
 	}
 	if (typeof data !== "object" || data === null || Array.isArray(data)) throw new BotConfigError(file, "top level must be a mapping");
-	const { id, name, inbox, enabled } = data as Record<string, unknown>;
+	const { id, name, inbox, enabled, role } = data as Record<string, unknown>;
 	if (typeof id !== "string" || !id) throw new BotConfigError(file, "id must be a string");
 	if (typeof name !== "string" || !name) throw new BotConfigError(file, "name must be a string");
 	if (inbox !== undefined && typeof inbox !== "string") throw new BotConfigError(file, "inbox must be a string");
 	if (enabled !== undefined && typeof enabled !== "boolean") throw new BotConfigError(file, "enabled must be a boolean");
+	if (role !== undefined && typeof role !== "string") throw new BotConfigError(file, "role must be a string");
 	const dir = inbox === undefined ? path.join(home, "inbox") : expandHome(inbox);
 	if (!path.isAbsolute(dir)) throw new BotConfigError(file, `inbox must be an absolute path, got '${String(inbox)}'`);
-	return { id, slug, name, home, inbox: dir, enabled: enabled ?? true };
+	return { id, slug, name, ...(role !== undefined ? { role } : {}), home, inbox: dir, enabled: enabled ?? true };
 }
 
 /** Every profile under `root`, or its error, sorted by slug. A missing root is no bots. */
@@ -113,26 +115,27 @@ function writeNew(file: string, text: string): void {
 	fs.writeFileSync(file, text, { flag: "wx" });
 }
 
-function botYamlText(id: string, name: string, inbox: string): string {
-	return `id: ${id}\nname: ${JSON.stringify(name)}\ninbox: ${JSON.stringify(inbox)}\nenabled: true\n`;
+function botYamlText(id: string, name: string, inbox: string, role?: string): string {
+	return `id: ${id}\nname: ${JSON.stringify(name)}\ninbox: ${JSON.stringify(inbox)}\nenabled: true\n${role !== undefined ? `role: ${JSON.stringify(role)}\n` : ""}`;
 }
 
 /**
  * `bot new <slug>`: the one writer. Creates the home (bot.yaml, SOUL.md, MEMORY.md) and the inbox dir
  * (rules.yaml from the inbox template, `cursors/`). Idempotent: an existing file is kept byte-equal.
  */
-export function createBot(slug: string, opts: { name?: string; inbox?: string } = {}, root = botsRoot()): BotProfile {
+export function createBot(slug: string, opts: { name?: string; inbox?: string; role?: string } = {}, root = botsRoot()): BotProfile {
 	const home = path.join(root, slug);
 	const botYaml = path.join(home, "bot.yaml");
 	if (!SLUG.test(slug)) throw new BotConfigError(botYaml, `slug '${slug}' must match ${SLUG}`);
 	const inbox = opts.inbox === undefined ? path.join(home, "inbox") : expandHome(opts.inbox);
 	if (!path.isAbsolute(inbox)) throw new BotConfigError(botYaml, `inbox must be an absolute path, got '${opts.inbox}'`);
+	if (opts.role !== undefined && typeof opts.role !== "string") throw new BotConfigError(botYaml, "role must be a string");
 	const existing = fs.existsSync(botYaml) ? readProfile(slug, home) : undefined;
 	const name = existing?.name ?? opts.name ?? slug;
 	const id = randomUUID();
 	fs.mkdirSync(home, { recursive: true });
 	fs.mkdirSync(inbox, { recursive: true });
-	if (!existing) writeNew(botYaml, botYamlText(id, name, inbox));
+	if (!existing) writeNew(botYaml, botYamlText(id, name, inbox, opts.role));
 	writeNew(path.join(home, "SOUL.md"), fs.readFileSync(path.join(TEMPLATES, "SOUL.md"), "utf8"));
 	writeNew(path.join(home, "MEMORY.md"), fs.readFileSync(path.join(TEMPLATES, "MEMORY.md"), "utf8"));
 	writeNew(
@@ -141,5 +144,5 @@ export function createBot(slug: string, opts: { name?: string; inbox?: string } 
 	);
 	writeNew(path.join(inbox, "rules.yaml"), fs.readFileSync(RULES_TEMPLATE, "utf8"));
 	fs.mkdirSync(path.join(inbox, "cursors"), { recursive: true });
-	return existing ?? { id, slug, name, home, inbox, enabled: true };
+	return existing ?? { id, slug, name, ...(opts.role !== undefined ? { role: opts.role } : {}), home, inbox, enabled: true };
 }
