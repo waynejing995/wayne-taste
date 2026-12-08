@@ -1,0 +1,186 @@
+/**
+ * U7, U8, U9, U24: the `board` CLI over bin/board — create, list, show, update, comment, validation, the author
+ * default, and the wake line after each ring.
+ *
+ * Runs under `unshare -rn` (the doorbells are abstract sockets). State lives under a mkdtemp root that HOME and
+ * WAYNE_BOTS_DIR point at; nothing touches ~/.wayne. Children run through async spawn: this process answers the
+ * doorbell test servers while they run.
+ */
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import * as net from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createJiti } from "./host.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const bin = join(dirname(here), "bin", "board");
+
+const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-board-cli-local-"));
+process.env.HOME = join(tmp, "home");
+process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
+delete process.env.WAYNE_BOT;
+mkdirSync(process.env.HOME, { recursive: true });
+
+const jiti = createJiti(import.meta.url, { interopDefault: true });
+const { bellName } = await jiti.import("../board/bell.ts");
+const { boardPath, openBoard } = await jiti.import("../board/store.ts");
+
+const root = process.env.WAYNE_BOTS_DIR;
+for (const slug of ["alfred", "trace-dev"]) {
+	mkdirSync(join(root, slug), { recursive: true });
+	writeFileSync(join(root, slug, "bot.yaml"), `id: ${slug}-id\nname: ${slug}\n`);
+}
+
+let failed = 0;
+async function check(label, fn) {
+	try {
+		await fn();
+		console.log(`PASS ${label}`);
+	} catch (e) {
+		failed++;
+		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
+	}
+}
+
+/** Run bin/board with the given argv; env overrides merge over the test env (WAYNE_BOT is always unset unless given). */
+function board(args, { author, env = {} } = {}) {
+	const childEnv = { ...process.env, ...env };
+	delete childEnv.WAYNE_BOT;
+	if (author !== undefined) childEnv.WAYNE_BOT = author;
+	return new Promise((resolve, reject) => {
+		const child = spawn(bin, args, { env: childEnv });
+		let stdout = "";
+		let stderr = "";
+		child.stdout.setEncoding("utf8").on("data", (c) => (stdout += c));
+		child.stderr.setEncoding("utf8").on("data", (c) => (stderr += c));
+		child.on("error", reject);
+		child.on("close", (status) => resolve({ status, stdout, stderr }));
+	});
+}
+
+function counts() {
+	const db = openBoard({ root, busyTimeoutMs: 5000, create: false });
+	const n = (t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;
+	const out = { cards: n("cards"), comments: n("comments"), events: n("board_events"), wakes: n("wakes") };
+	db.close();
+	return out;
+}
+
+function listen(slug, onConnection) {
+	const sockets = new Set();
+	const server = net.createServer((c) => {
+		sockets.add(c);
+		c.on("close", () => sockets.delete(c));
+		c.on("error", () => c.destroy());
+		onConnection(c);
+	});
+	return new Promise((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(bellName(slug, root), () =>
+			resolve({
+				async close() {
+					for (const s of sockets) s.destroy();
+					await new Promise((r) => server.close(() => r()));
+				},
+			}),
+		);
+	});
+}
+
+try {
+	await check("U7: create, list, comment, show, update, and list --all through bin/board", async () => {
+		const create = await board(["create", "T", "--owner", "alfred", "--author", "trace-dev"]);
+		strictEqual(create.status, 0, create.stderr);
+		deepStrictEqual(create.stdout.trim().split("\n"), ["created #1", "wake alfred: queued (offline)"]);
+
+		const list = await board(["list"]);
+		strictEqual(list.stdout.trim(), "#1  open  alfred  T");
+
+		const first = await board(["comment", "1", "--author", "trace-dev", "--", "@alfred first"]);
+		strictEqual(first.status, 0, first.stderr);
+		deepStrictEqual(first.stdout.trim().split("\n"), ["comment #1 on #1", "wake alfred: queued (offline)"]);
+
+		const second = await board(["comment", "1", "--author", "alfred", "--", "second"]);
+		strictEqual(second.status, 0, second.stderr);
+		strictEqual(second.stdout.trim(), "comment #2 on #1");
+
+		const show = await board(["show", "1"]);
+		const lines = show.stdout.split("\n");
+		const i1 = lines.findIndex((l) => l.startsWith("#1 trace-dev "));
+		const i2 = lines.findIndex((l) => l.startsWith("#2 alfred "));
+		ok(i1 >= 0 && i2 > i1, `comments not in order:\n${show.stdout}`);
+		ok(lines[i1].endsWith(": @alfred first"), lines[i1]);
+		ok(lines[i2].endsWith(": second"), lines[i2]);
+		const pending = lines.indexOf("pending wakes:");
+		deepStrictEqual(lines.slice(pending + 1, pending + 3), ["alfred (event 1)", "alfred (event 2)"], show.stdout);
+
+		const done = await board(["update", "1", "--status", "done", "--author", "alfred"]);
+		strictEqual(done.stdout.trim(), "updated #1");
+
+		strictEqual((await board(["list"])).stdout, "");
+		strictEqual((await board(["list", "--all"])).stdout.trim(), "#1  done  alfred  T");
+	});
+
+	await check("U8: invalid input exits 1 with Error: and writes nothing; update --owner \"\" clears the owner", async () => {
+		const before = counts();
+		const cases = [
+			["create", "T", "--owner", "ghost"],
+			["show", "99"],
+			["comment", "99", "--", "x"],
+			["create", "  "],
+		];
+		for (const args of cases) {
+			const r = await board(args);
+			strictEqual(r.status, 1, `${args.join(" ")}: ${r.stdout}`);
+			ok(r.stderr.startsWith("Error:"), `${args.join(" ")}: stderr ${r.stderr}`);
+		}
+		deepStrictEqual(counts(), before);
+
+		const cleared = await board(["update", "1", "--owner", ""]);
+		strictEqual(cleared.status, 0, cleared.stderr);
+		const show = await board(["show", "1"]);
+		ok(show.stdout.split("\n").includes("owner: -"), show.stdout);
+	});
+
+	await check("U9: comment author is $WAYNE_BOT, else human; --author overrides both", async () => {
+		const authorOf = async (args, opts) => {
+			const r = await board(["comment", "1", ...args, "--", "who"], opts);
+			strictEqual(r.status, 0, r.stderr);
+			const show = await board(["show", "1"]);
+			const last = show.stdout.split("\n").filter((l) => /^#\d+ /.test(l) && l.includes(": who")).at(-1);
+			return { line: last, args };
+		};
+		ok((await authorOf([])).line.split(" ")[1] === "human");
+		ok((await authorOf([], { author: "trace-dev" })).line.split(" ")[1] === "trace-dev");
+		ok((await authorOf(["--author", "alfred"], { author: "trace-dev" })).line.split(" ")[1] === "alfred");
+	});
+
+	await check("U24: a silent doorbell is queued (no answer); a busy reply is queued (busy); both exit 0", async () => {
+		const silent = await listen("alfred", () => {});
+		try {
+			const r = await board(["comment", "1", "--author", "trace-dev", "--", "@alfred silent check"]);
+			strictEqual(r.status, 0, r.stderr);
+			ok(r.stdout.includes("wake alfred: queued (no answer)"), r.stdout);
+		} finally {
+			await silent.close();
+		}
+
+		const busy = await listen("alfred", (c) => {
+			c.once("data", () => c.end('{"state":"busy","delivered":[]}\n'));
+		});
+		try {
+			const r = await board(["comment", "1", "--author", "trace-dev", "--", "@alfred busy check"]);
+			strictEqual(r.status, 0, r.stderr);
+			ok(r.stdout.includes("wake alfred: queued (busy)"), r.stdout);
+		} finally {
+			await busy.close();
+		}
+	});
+} finally {
+	rmSync(tmp, { recursive: true, force: true });
+}
+
+process.exit(failed ? 1 : 0);

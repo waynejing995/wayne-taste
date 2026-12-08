@@ -1,0 +1,257 @@
+/**
+ * `board`: the local board command line — create, list, show, update and comment over board/store.ts (see ../bin/board).
+ *
+ * Every command returns its stdout text. A usage or data error throws BoardError: `main` prints `Error: <message>` on
+ * stderr and exits 1, and nothing is written, because every argument is checked before the write transaction opens.
+ * A mutation commits first and rings each target's doorbell after: a ring never changes the exit status, since the wake
+ * row is already durable and the target's next tick delivers it.
+ */
+import type { DatabaseSync } from "node:sqlite";
+import { BotConfigError, listBots } from "../bots/registry.ts";
+import { type RingOutcome, ringBell } from "./bell.ts";
+import { addComment, BoardError, CARD_STATUSES, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, wakeDelivered } from "./store.ts";
+
+const BUSY_TIMEOUT_MS = 5000;
+const USAGE = "Usage: board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, list, show, update, comment";
+
+interface OptSpec {
+	/** Takes no value; present means "true". */
+	flag?: boolean;
+	/** Each occurrence appends; without it the last occurrence wins. */
+	repeat?: boolean;
+}
+interface Parsed {
+	args: string[];
+	opts: Map<string, string[]>;
+}
+interface Verb {
+	/** Positional names; a trailing `...` takes the rest (at least one). */
+	args: string[];
+	opts: Record<string, OptSpec>;
+	run: (p: Parsed) => string | Promise<string>;
+}
+type Write = (db: DatabaseSync, bots: ReadonlySet<string>, author: string) => { head: string; change: Change<unknown> };
+
+function parse(verb: string, spec: Verb, argv: string[]): Parsed {
+	const out: Parsed = { args: [], opts: new Map() };
+	let endOfOptions = false;
+	for (let i = 0; i < argv.length; i++) {
+		const word = argv[i]!;
+		if (endOfOptions || !word.startsWith("--")) {
+			out.args.push(word);
+			continue;
+		}
+		if (word === "--") {
+			endOfOptions = true;
+			continue;
+		}
+		const eq = word.indexOf("=");
+		const key = word.slice(2, eq < 0 ? undefined : eq);
+		const def = Object.hasOwn(spec.opts, key) ? spec.opts[key] : undefined;
+		if (!def) throw new BoardError(`No such option: --${key} (board ${verb})`);
+		let value: string;
+		if (def.flag) {
+			if (eq >= 0) throw new BoardError(`Option '--${key}' takes no value.`);
+			value = "true";
+		} else if (eq >= 0) {
+			value = word.slice(eq + 1);
+		} else {
+			const next = argv[++i];
+			if (next === undefined) throw new BoardError(`Option '--${key}' requires an argument.`);
+			value = next;
+		}
+		out.opts.set(key, def.repeat ? [...(out.opts.get(key) ?? []), value] : [value]);
+	}
+	const names = spec.args;
+	const variadic = names.at(-1)?.endsWith("...") ?? false;
+	if (out.args.length < names.length || (!variadic && out.args.length > names.length)) {
+		throw new BoardError(
+			`board ${verb} takes ${variadic ? "at least " : ""}${names.length} argument(s): ${names.join(" ") || "none"}, got ${out.args.length}`,
+		);
+	}
+	return out;
+}
+
+const opt = (p: Parsed, key: string): string | undefined => p.opts.get(key)?.at(-1);
+
+function statusOf(raw: string | undefined): CardStatus | undefined {
+	if (raw === undefined) return undefined;
+	if (!(CARD_STATUSES as readonly string[]).includes(raw)) throw new BoardError(`unknown status ${raw}`);
+	return raw as CardStatus;
+}
+
+function cardId(raw: string): number {
+	if (!/^[1-9][0-9]*$/.test(raw)) throw new BoardError(`card id must be a positive number, got '${raw}'`);
+	return Number(raw);
+}
+
+/** Run a store call on card `id`: the store's `no card N` reads as the CLI's `no card #N`. */
+function onCard<T>(id: number, fn: () => T): T {
+	try {
+		return fn();
+	} catch (e) {
+		if (e instanceof BoardError && e.message === `no card ${id}`) throw new BoardError(`no card #${id}`);
+		throw e;
+	}
+}
+
+function openWriter(): DatabaseSync {
+	const db = openBoard({ busyTimeoutMs: BUSY_TIMEOUT_MS, create: true });
+	if (db === undefined) throw new Error("openBoard(create: true) returned no database");
+	return db;
+}
+
+async function ringTarget(target: string): Promise<RingOutcome | undefined> {
+	try {
+		return await ringBell(target);
+	} catch (e) {
+		process.stderr.write(`wake ${target}: doorbell failed: ${e instanceof Error ? e.message : String(e)}\n`);
+		return undefined;
+	}
+}
+
+function wakeLine(db: DatabaseSync, eventId: number, target: string, outcome: RingOutcome | undefined): string {
+	if (wakeDelivered(db, eventId, target)) return "delivered";
+	if (outcome?.kind === "offline") return "queued (offline)";
+	if (outcome?.kind === "answered" && outcome.reply.state === "busy") return "queued (busy)";
+	if (outcome?.kind === "answered" && outcome.reply.state === "compacting") return "queued (compacting)";
+	return "queued (no answer)";
+}
+
+/** A mutation: commit, then print the result, ignored mentions, and one wake line per target. */
+async function commit(p: Parsed, write: Write): Promise<string> {
+	const author = opt(p, "author") ?? (process.env.WAYNE_BOT || "human");
+	const bots = new Set(listBots().flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
+	const db = openWriter();
+	try {
+		const { head, change } = write(db, bots, author);
+		const lines = [head, ...change.ignoredMentions.map((n) => `ignored @${n} (not a bot)`)];
+		// No event means no wake rows (a quiet edit, or nobody to tell): nothing to ring.
+		const eventId = change.eventId;
+		if (eventId !== null) {
+			const outcomes = await Promise.all(change.targets.map(ringTarget));
+			change.targets.forEach((t, i) => lines.push(`wake ${t}: ${wakeLine(db, eventId, t, outcomes[i])}`));
+		}
+		return lines.join("\n");
+	} finally {
+		db.close();
+	}
+}
+
+function create(p: Parsed): Promise<string> {
+	const input = {
+		title: p.args[0],
+		owner: opt(p, "owner"),
+		watchers: opt(p, "watchers")?.split(",").map((s) => s.trim()).filter((s) => s !== ""),
+		links: p.opts.get("link"),
+		summary: opt(p, "summary"),
+		status: statusOf(opt(p, "status")),
+	};
+	return commit(p, (db, bots, author) => {
+		const change = createCard(db, bots, author, input);
+		return { head: `created #${change.result.id}`, change };
+	});
+}
+
+function list(p: Parsed): string {
+	const status = statusOf(opt(p, "status"));
+	const db = openBoard({ busyTimeoutMs: BUSY_TIMEOUT_MS, create: false });
+	if (db === undefined) return "no board yet";
+	try {
+		const cards = listCards(db, { status, owner: opt(p, "owner"), all: opt(p, "all") !== undefined });
+		return cards.map((c) => `#${c.id}  ${c.status}  ${c.owner ?? "-"}  ${c.title}`).join("\n");
+	} finally {
+		db.close();
+	}
+}
+
+function show(p: Parsed): string {
+	const id = cardId(p.args[0]);
+	const db = openBoard({ busyTimeoutMs: BUSY_TIMEOUT_MS, create: false });
+	if (db === undefined) throw new BoardError(`no card #${id}`);
+	try {
+		const { card, comments, pending } = onCard(id, () => showCard(db, id));
+		const lines = [
+			`#${card.id} ${card.title}`,
+			`status: ${card.status}`,
+			`owner: ${card.owner ?? "-"}`,
+			`watchers: ${card.watchers.join(", ") || "-"}`,
+			`links: ${card.links.join(", ") || "-"}`,
+			`summary: ${card.summary || "-"}`,
+			`created ${card.createdAt} by ${card.createdBy}`,
+			`updated ${card.updatedAt}`,
+			comments.length ? "comments:" : "comments: none",
+			...comments.map((c) => `#${c.id} ${c.author} ${c.createdAt}: ${c.body}`),
+			pending.length ? "pending wakes:" : "pending wakes: none",
+			...pending.map((w) => `${w.targetBot} (event ${w.eventId})`),
+		];
+		return lines.join("\n");
+	} finally {
+		db.close();
+	}
+}
+
+function update(p: Parsed): Promise<string> {
+	const id = cardId(p.args[0]);
+	const input = {
+		title: opt(p, "title"),
+		status: statusOf(opt(p, "status")),
+		owner: opt(p, "owner"),
+		watchers: opt(p, "watchers")?.split(",").map((s) => s.trim()).filter((s) => s !== ""),
+		links: p.opts.get("link"),
+		summary: opt(p, "summary"),
+	};
+	return commit(p, (db, bots, author) => {
+		const change = onCard(id, () => updateCard(db, bots, author, id, input));
+		return { head: `updated #${change.result.id}`, change };
+	});
+}
+
+function comment(p: Parsed): Promise<string> {
+	const id = cardId(p.args[0]);
+	const body = p.args.slice(1).join(" ");
+	return commit(p, (db, bots, author) => {
+		const change = onCard(id, () => addComment(db, bots, author, id, body));
+		return { head: `comment #${change.result.id} on #${id}`, change };
+	});
+}
+
+const AUTHOR: Record<string, OptSpec> = { author: {} };
+const VERBS: Record<string, Verb> = {
+	create: {
+		args: ["title"],
+		opts: { owner: {}, watchers: {}, link: { repeat: true }, summary: {}, status: {}, ...AUTHOR },
+		run: create,
+	},
+	list: { args: [], opts: { status: {}, owner: {}, all: { flag: true }, ...AUTHOR }, run: list },
+	show: { args: ["id"], opts: { ...AUTHOR }, run: show },
+	update: {
+		args: ["id"],
+		opts: { title: {}, status: {}, owner: {}, watchers: {}, link: { repeat: true }, summary: {}, ...AUTHOR },
+		run: update,
+	},
+	comment: { args: ["id", "body..."], opts: { ...AUTHOR }, run: comment },
+};
+
+/** Run one command line; the stdout text, or a thrown BoardError. */
+export async function board(argv: string[]): Promise<string> {
+	const [verb, ...rest] = argv;
+	if (verb === undefined) return USAGE;
+	if (!Object.hasOwn(VERBS, verb)) throw new BoardError(`No such command '${verb}'.\n\n${USAGE}`);
+	const spec = VERBS[verb]!;
+	return await spec.run(parse(verb, spec, rest));
+}
+
+export async function main(argv: string[]): Promise<number> {
+	try {
+		const out = await board(argv);
+		if (out) process.stdout.write(out.endsWith("\n") ? out : `${out}\n`);
+		return 0;
+	} catch (e) {
+		if (e instanceof BoardError) {
+			process.stderr.write(`Error: ${e.message}\n`);
+			return 1;
+		}
+		throw e;
+	}
+}
