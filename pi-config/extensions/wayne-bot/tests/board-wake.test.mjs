@@ -63,24 +63,22 @@ const until = async (pred, ms = 6000) => {
 };
 
 /**
- * A fake main session in `cwd`: an idle flag, a settable id, and a branch the test controls. A sent `custom_message`
- * reaches the branch only while `persists` is true, as omp appends it when the triggered run starts; a send made while
- * `persists` is false waits in `pendingAppend` and joins the branch on the first read once it is true.
+ * A fake main session in `cwd`: an idle flag, a settable id, and a branch the test controls. By default a sent
+ * `custom_message` is appended to the branch at once. With `appends: false` it is only captured in `ctx.fake.captured`,
+ * as a late persistence would leave it; the test appends it to the branch explicitly.
  */
-function makeCtx({ cwd, id, idle = true, branch = [], persists = true }) {
-	const session = { branch, persists, pendingAppend: [] };
-	fakeSession = session;
+function makeCtx({ cwd, id, idle = true, branch = [], appends = true }) {
+	const fake = { branch, appends, captured: [] };
+	fakeSession = fake;
 	let sessionId = id;
 	const ctx = {
 		agent: { kind: "main" },
 		cwd,
+		fake,
 		sessionManager: {
 			getSessionId: () => sessionId,
 			getCwd: () => ctx.cwd,
-			getBranch: () => {
-				if (session.persists) session.branch.push(...session.pendingAppend.splice(0));
-				return session.branch;
-			},
+			getBranch: () => branch,
 		},
 		isIdle: () => idle,
 		appendEntry: () => {},
@@ -91,7 +89,7 @@ function makeCtx({ cwd, id, idle = true, branch = [], persists = true }) {
 }
 
 // The send log: `configureHome` is process-wide, so every home send in this file lands here. Each successful send
-// goes to the session of the latest `makeCtx`, where it waits to be appended (see `makeCtx`).
+// reaches the branch of the latest `makeCtx` (or is captured, see `makeCtx`).
 let sent = [];
 let failNextSend = false;
 let fakeSession;
@@ -102,7 +100,9 @@ configureHome({
 			throw new Error("send exploded");
 		}
 		sent.push({ message, options });
-		fakeSession.pendingAppend.push({ type: "custom_message", customType: message.customType, details: message.details });
+		const entry = { type: "custom_message", customType: message.customType, details: message.details };
+		if (fakeSession.appends) fakeSession.branch.push(entry);
+		else fakeSession.captured.push(entry);
 	},
 	status: () => {},
 });
@@ -387,7 +387,7 @@ try {
 		releaseHome();
 	});
 
-	await check("U31: a send the session never persists is re-sent once by the next binding; the persisted message then delivers on a tick with no further send", async () => {
+	await check("U31: a send the session never appends is re-sent once by the next binding; the late append then delivers on a tick with no further send", async () => {
 		reset();
 		const db = writer();
 		try {
@@ -395,7 +395,7 @@ try {
 			const ids = pendingWakes(db, "alfred").map((r) => r.wakeId);
 			strictEqual(ids.length, 1);
 
-			const first = makeCtx({ cwd: alfredFolder, id: "u31a", persists: false });
+			const first = makeCtx({ cwd: alfredFolder, id: "u31a", appends: false });
 			await syncHome(first);
 			strictEqual(sent.length, 1, "the bind sends once");
 			await tick(new Date(), first);
@@ -403,8 +403,8 @@ try {
 			strictEqual(pendingWakes(db, "alfred").length, 1, "rows pending: the branch never held the message");
 			releaseHome();
 
-			// the new binding starts on an empty branch; its recorder does not append yet
-			const second = makeCtx({ cwd: alfredFolder, id: "u31b", persists: false });
+			// the new binding starts on an empty branch; its recorder captures the send and has not appended it yet
+			const second = makeCtx({ cwd: alfredFolder, id: "u31b", appends: false });
 			await syncHome(second);
 			strictEqual(sent.length, 2, "the new binding re-sends exactly once");
 			deepStrictEqual(sent[1].message.details.wakeIds, ids);
@@ -412,7 +412,8 @@ try {
 			strictEqual(sent.length, 2, "a tick sends nothing: the new binding already sent the id");
 			strictEqual(pendingWakes(db, "alfred").length, 1, "rows pending: the branch does not hold the message yet");
 
-			fakeSession.persists = true;
+			// the late persistence: the captured message joins the second branch
+			second.fake.branch.push(...second.fake.captured.splice(0));
 			await tick(new Date(), second);
 			strictEqual(sent.length, 2, "the tick that finds the appended message sends nothing");
 			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered once the branch holds the message");
