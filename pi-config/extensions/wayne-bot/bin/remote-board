@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The remote board client (see remote/remote-board.cjs). Plain node; nothing else needed.
+set -euo pipefail
+here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+exec node "$here/../remote/remote-board.cjs" "$@"
