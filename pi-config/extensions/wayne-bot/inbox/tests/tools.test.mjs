@@ -35,7 +35,7 @@ const jiti = createJiti(import.meta.url, {
 });
 const extension = await jiti.import("../../index.ts", { default: true });
 const tools = new Map();
-extension({ registerTool: (t) => tools.set(t.name, t), registerCommand: () => {}, on: () => {} });
+extension({ registerTool: (t) => { if (t.name.startsWith("inbox_")) tools.set(t.name, t); }, registerCommand: () => {}, on: () => {} });
 
 let failed = 0;
 async function check(label, fn) {

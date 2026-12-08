@@ -21,11 +21,13 @@ import {
 import { createHost } from "./bots/host.ts";
 import { BotConfigError, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./bots/registry.ts";
 import { setStatusPart } from "./core/status-row.ts";
+import type { ToolContext } from "./core/tool.ts";
 import { KILL_VERB, killGuard, type AgentEntry } from "./inbox/cli/agents.ts";
 import { AGENT_LIST, readList } from "./inbox/cli/lists.ts";
 import { isSetUp } from "./inbox/cli/setup.ts";
 import { openStore, type InboxStore } from "./inbox/cli/store.ts";
 import { dispatchPrompt } from "./inbox/dispatch-prompt.ts";
+import { makeBoardTools } from "./mcp/board.ts";
 import { makeInboxTools } from "./mcp/inbox.ts";
 
 let processHeartbeat: Heartbeat | undefined;
@@ -116,10 +118,11 @@ export default function (pi: ExtensionAPI) {
 		});
 	};
 
-	for (const tool of makeInboxTools(async (ctx) => {
+	const botFor = async (ctx: ToolContext) => {
 		await syncHome(ctx as unknown as ExtensionContext);
 		return homeBot()?.slug;
-	})) {
+	};
+	for (const tool of [...makeInboxTools(botFor), ...makeBoardTools(botFor)]) {
 		pi.registerTool(tool as Parameters<ExtensionAPI["registerTool"]>[0]);
 	}
 
