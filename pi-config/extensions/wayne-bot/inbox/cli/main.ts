@@ -16,6 +16,7 @@ import { cliStore, type InboxStore } from "./store.ts";
 import { addThen, checkThens, guardDone, openThenLines, thenDone } from "./thens.ts";
 import { sweep } from "./sweep.ts";
 import { dispatch } from "./dispatch.ts";
+import { latestAutoReview } from "./github/auto-review.ts";
 import type * as BoardModule from "pi-ext-m365/board";
 import type { BoardClient, BoardStatus } from "pi-ext-m365/board";
 
@@ -45,6 +46,8 @@ interface Command {
 	/** Positional names; a trailing `...` takes the rest (at least one). */
 	args?: string[];
 	opts?: Record<string, Opt>;
+	/** Pure stdin/stdout verbs need no bot inbox directory. */
+	noStore?: boolean;
 	run: (p: Parsed, store: InboxStore) => string | Promise<string>;
 }
 
@@ -486,7 +489,27 @@ const COMMANDS: Record<string, Command> = {
 				parts.push(res.viewPatched ? `patched KANBAN view "${res.viewTitle ?? "Board"}"` : "no KANBAN Board view found to patch");
 				return `Board setup complete (${parts.join("; ")}).`;
 			}),
-	}
+	},
+	"github auto-review": {
+		help: "Parse PR JSON on stdin and print the latest TRACE auto-review fields (at, author, oid, verdict, and commit when named), or nothing if none.",
+		noStore: true,
+		run: () => {
+			let pr: unknown;
+			try {
+				pr = JSON.parse(fs.readFileSync(0, "utf8"));
+			} catch (e) {
+				throw new InboxError(`invalid PR JSON on stdin: ${e instanceof Error ? e.message : String(e)}`);
+			}
+			if (!pr || typeof pr !== "object" || Array.isArray(pr)) {
+				throw new InboxError("PR JSON on stdin must be a JSON object");
+			}
+			const latest = latestAutoReview(pr as { reviews?: unknown[]; comments?: unknown[] });
+			if (!latest) return "";
+			const lines = [`at=${latest.at}`, `author=${latest.author}`, `oid=${latest.oid}`, `verdict=${latest.verdict}`];
+			if (latest.commit !== undefined) lines.push(`commit=${latest.commit}`);
+			return lines.join("\n");
+		},
+	},
 };
 
 function usage(name: string, cmd: Command): string {
@@ -587,7 +610,13 @@ export async function main(argv: string[]): Promise<number> {
 	try {
 		const { bot, rest } = parseGlobalBot(argv);
 		const resolved = resolveCommand(rest);
-		const out = resolved.kind === "text" ? resolved.text : await resolved.cmd.run(parse(resolved.name, resolved.cmd, resolved.rest), cliStore({ bot }));
+		const out =
+			resolved.kind === "text"
+				? resolved.text
+				: await resolved.cmd.run(
+						parse(resolved.name, resolved.cmd, resolved.rest),
+						bot === undefined && resolved.cmd.noStore ? (undefined as unknown as InboxStore) : cliStore({ bot }),
+					);
 		if (out) process.stdout.write(out.endsWith("\n") ? out : `${out}\n`);
 		return 0;
 	} catch (e) {
