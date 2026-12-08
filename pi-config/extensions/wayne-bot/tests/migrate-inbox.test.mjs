@@ -351,5 +351,64 @@ agent_watch:
 	}
 });
 
+await check("S4: rollback moves back post-cutover bot-owned entries (cursors/github.json and facts-archive.md) not in manifest", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	const target = join(root, "alfred", "inbox");
+	try {
+		await migrateInbox("alfred", { root });
+		const ghCursor = '{"repos":{}}\n';
+		const factsArch = "# Archived facts\n";
+		writeFileSync(join(target, "cursors", "github.json"), ghCursor);
+		writeFileSync(join(target, "facts-archive.md"), factsArch);
+		const out = await rollbackInbox("alfred", { root });
+		ok(out.includes("cursors/github.json"), out);
+		ok(out.includes("facts-archive.md"), out);
+		strictEqual(readFileSync(join(legacy, "cursors", "github.json"), "utf8"), ghCursor);
+		strictEqual(readFileSync(join(legacy, "facts-archive.md"), "utf8"), factsArch);
+		ok(!existsSync(target), "target dir must be removed when only bot-owned entries remained");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("S4: rollback preflight refuses on destination conflict for post-cutover target entries, changing nothing", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	const target = join(root, "alfred", "inbox");
+	try {
+		await migrateInbox("alfred", { root });
+		writeFileSync(join(target, "cursors", "github.json"), '{"repos":{"a":"1"}}\n');
+		mkdirSync(join(legacy, "cursors"), { recursive: true });
+		writeFileSync(join(legacy, "cursors", "github.json"), '{"repos":{}}\n');
+		const before = tree(tmp);
+		await rejects(() => rollbackInbox("alfred", { root }), isRefusal(/cursors\/github\.json already exists in/));
+		deepStrictEqual(tree(tmp), before, "a refusal must change nothing");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("S4: broken bot.yaml (listBots error entry) is a refusal on both migrate and rollback, changing nothing", async () => {
+	const { tmp, root } = buildFixture();
+	try {
+		const broken = join(root, "wayne", "bot.yaml");
+		const origWayne = readFileSync(broken, "utf8");
+		writeFileSync(broken, "id: [unclosed\n");
+		const beforeMig = tree(tmp);
+		const dry = await migrateInbox("alfred", { root, dryRun: true });
+		ok(dry.includes(`refusal: ${broken}:`), dry);
+		await rejects(() => migrateInbox("alfred", { root }), isRefusal(/bot\.yaml:/));
+		deepStrictEqual(tree(tmp), beforeMig, "migrate refusal must change nothing");
+
+		writeFileSync(broken, origWayne);
+		await migrateInbox("alfred", { root });
+		writeFileSync(broken, "id: [unclosed\n");
+		const beforeRb = tree(tmp);
+		await rejects(() => rollbackInbox("alfred", { root }), isRefusal(/bot\.yaml:/));
+		deepStrictEqual(tree(tmp), beforeRb, "rollback refusal must change nothing");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
 console.log(failed === 0 ? "\nall green" : `\n${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

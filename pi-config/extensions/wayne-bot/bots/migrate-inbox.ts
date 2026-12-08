@@ -16,7 +16,7 @@ import { claim, describeOwner, listOwners, type WatchLease } from "pi-ext-m365/l
 import { replaceBlock } from "pi-ext-m365/rules-block";
 import { InboxError, parseYaml, withLedger, withRulesLock } from "../inbox/cli/ledger.ts";
 import { openStore } from "../inbox/cli/store.ts";
-import { type BotProfile, botsRoot, expandHome, findBot, leaseIds, listBots } from "./registry.ts";
+import { BotConfigError, type BotProfile, botsRoot, expandHome, findBot, leaseIds, listBots } from "./registry.ts";
 
 export type EntryClass = "move" | "split" | "copy" | "keep" | "skip";
 
@@ -122,6 +122,47 @@ function classifyCursor(name: string): PlanEntry {
 	if (name.startsWith("trace-monitor.") || name === "srdc-w2-tracker.json") return { path: `cursors/${name}`, cls: "keep", why: "host-wide cursor" };
 	if (name.endsWith(".lock") || name.endsWith(".claim")) return { path: `cursors/${name}`, cls: "skip", why: "transient lock or claim" };
 	return { path: `cursors/${name}`, cls: "move", why: "the bot's own cursor" };
+}
+
+/** True when `p` exists on disk, including a dangling symlink. */
+function pathExists(p: string): boolean {
+	try {
+		fs.lstatSync(p);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Partition `listBots(root)` into valid profiles and broken-profile errors. */
+function splitListedBots(root?: string): { bots: BotProfile[]; errors: BotConfigError[] } {
+	const bots: BotProfile[] = [];
+	const errors: BotConfigError[] = [];
+	for (const p of listBots(root)) {
+		if (p instanceof Error) errors.push(p);
+		else bots.push(p);
+	}
+	return { bots, errors };
+}
+
+/** Every bot-owned entry now in `target` under the migration classifier, sorted by path. */
+function targetBotEntries(target: string, rulesSplit: boolean): string[] {
+	if (!fs.existsSync(target)) return [];
+	const out: string[] = [];
+	for (const ent of fs.readdirSync(target, { withFileTypes: true }).slice().sort((a, b) => a.name.localeCompare(b.name))) {
+		if (ent.name === "cursors" && ent.isDirectory()) {
+			for (const child of fs.readdirSync(path.join(target, "cursors"), { withFileTypes: true }).slice().sort((a, b) => a.name.localeCompare(b.name))) {
+				if (classifyCursor(child.name).cls === "move") out.push(`cursors/${child.name}`);
+			}
+			continue;
+		}
+		if (ent.name === "rules.yaml") {
+			if (!rulesSplit) out.push("rules.yaml");
+			continue;
+		}
+		if (classifyTop(ent.name, false)?.cls === "move") out.push(ent.name);
+	}
+	return out.sort();
 }
 
 /** Cut the `teams_watch` block out of `text`: the target half, exactly the removed bytes, and the split record. */
@@ -260,8 +301,9 @@ export function planMigration(slug: string, o: { to?: string; root?: string } = 
 			else refusals.push(`unclassified entry ${ent.name}`);
 		}
 	}
-	const profiles = listBots(o.root)
-		.filter((p): p is BotProfile => !(p instanceof Error))
+	const { bots, errors } = splitListedBots(o.root);
+	for (const err of errors) refusals.push(err.message);
+	const profiles = bots
 		.filter((p) => resolveDir(p.inbox) === source)
 		.map((p) => p.slug)
 		.sort();
@@ -296,10 +338,9 @@ function runMigration(root: string, bot: BotProfile, plan: MigrationPlan, now: D
 	const backup = path.join(bot.home, "migration-backups", backupStamp(now));
 	const manifestEntries: ManifestEntry[] = [];
 	const manifestProfiles: ManifestProfile[] = [];
-	const profiles = listBots(root)
-		.filter((p): p is BotProfile => !(p instanceof Error))
-		.filter((p) => resolveDir(p.inbox) === source)
-		.sort((a, b) => a.slug.localeCompare(b.slug));
+	const { bots, errors } = splitListedBots(root);
+	if (errors.length) throw new InboxError(`refuses to migrate ${bot.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
+	const profiles = bots.filter((p) => resolveDir(p.inbox) === source).sort((a, b) => a.slug.localeCompare(b.slug));
 	for (const e of plan.entries) {
 		if (e.cls === "keep" || e.cls === "skip") continue;
 		const buf = fs.readFileSync(path.join(source, e.path));
@@ -385,14 +426,25 @@ export async function rollbackInbox(slug: string, o: { root?: string } = {}): Pr
 	const source = manifest.source;
 	const target = manifest.target;
 	const refusals: string[] = [];
-	for (const e of manifest.entries) {
-		if (e.cls !== "move") continue;
-		if (fs.existsSync(path.join(source, e.path))) refusals.push(`${e.path} already exists in ${source}`);
-		if (!fs.existsSync(path.join(target, e.path))) refusals.push(`${e.path} is missing from ${target}`);
+	const moveBack = targetBotEntries(target, Boolean(manifest.rules_split));
+	const moveBackSet = new Set(moveBack);
+	const manifestMoves = manifest.entries.filter((e) => e.cls === "move").map((e) => e.path);
+	for (const rel of manifestMoves) {
+		if (!moveBackSet.has(rel) && !fs.existsSync(path.join(target, rel))) refusals.push(`${rel} is missing from ${target}`);
+	}
+	for (const rel of new Set([...moveBack, ...manifestMoves])) {
+		if (pathExists(path.join(source, rel))) refusals.push(`${rel} already exists in ${source}`);
 	}
 	if (manifest.rules_split) {
 		if (!fs.existsSync(path.join(source, "rules.yaml"))) refusals.push(`no rules.yaml at ${path.join(source, "rules.yaml")}: the teams_watch half is gone`);
 		if (!fs.existsSync(path.join(target, "rules.yaml"))) refusals.push(`no rules.yaml at ${path.join(target, "rules.yaml")}`);
+	}
+	const { bots, errors } = splitListedBots(root);
+	for (const err of errors) refusals.push(err.message);
+	for (const prof of manifest.profiles) {
+		const broken = errors.some((e) => e.file === path.join(root, prof.slug, "bot.yaml"));
+		if (!broken && !bots.some((b) => b.slug === prof.slug))
+			refusals.push(`profile ${prof.slug} of the migration is gone; restore ${path.join(backupDir, prof.bot_yaml)} by hand`);
 	}
 	if (refusals.length) throw new InboxError(`refuses to roll back ${slug}:\n${refusals.map((r) => `- ${r}`).join("\n")}`);
 	const leases = await claimBoth(bot, new Date());
@@ -428,6 +480,12 @@ function runRollback(root: string, manifest: Manifest, backupDir: string): strin
 	const target = manifest.target;
 	const out: string[] = [];
 	const notes: string[] = [];
+	const moveBack = targetBotEntries(target, Boolean(manifest.rules_split));
+	for (const rel of moveBack) {
+		if (pathExists(path.join(source, rel))) throw new InboxError(`refuses to roll back ${manifest.slug}:\n- ${rel} already exists in ${source}`);
+	}
+	const { bots: profiles, errors } = splitListedBots(root);
+	if (errors.length) throw new InboxError(`refuses to roll back ${manifest.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
 	const back = (rel: string) => {
 		const from = path.join(target, rel);
 		const to = path.join(source, rel);
@@ -441,11 +499,10 @@ function runRollback(root: string, manifest: Manifest, backupDir: string): strin
 			fs.unlinkSync(from);
 		}
 	};
-	if (manifest.entries.some((e) => e.cls === "move" && e.path.startsWith("cursors/"))) fs.mkdirSync(path.join(source, "cursors"), { recursive: true });
-	for (const e of manifest.entries) {
-		if (e.cls !== "move") continue;
-		back(e.path);
-		out.push(`moved back ${path.join(target, e.path)} -> ${path.join(source, e.path)}`);
+	if (moveBack.some((rel) => rel.startsWith("cursors/"))) fs.mkdirSync(path.join(source, "cursors"), { recursive: true });
+	for (const rel of moveBack) {
+		back(rel);
+		out.push(`moved back ${path.join(target, rel)} -> ${path.join(source, rel)}`);
 	}
 	if (manifest.rules_split) {
 		const block = fs.readFileSync(path.join(source, "rules.yaml"), "utf8"); // the teams_watch half, m365 may have rewritten it
@@ -480,7 +537,6 @@ function runRollback(root: string, manifest: Manifest, backupDir: string): strin
 		writeFileAtomic(path.join(source, "rules.yaml"), joined);
 		fs.rmSync(targetRulesFile, { force: true });
 	}
-	const profiles = listBots(root).filter((p): p is BotProfile => !(p instanceof Error));
 	for (const prof of manifest.profiles) {
 		const p = profiles.find((b) => b.slug === prof.slug);
 		if (!p) throw new InboxError(`profile ${prof.slug} of the migration is gone; restore ${path.join(backupDir, prof.bot_yaml)} by hand`);
