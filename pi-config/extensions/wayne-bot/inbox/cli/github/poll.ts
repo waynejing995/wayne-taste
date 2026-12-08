@@ -23,8 +23,6 @@ export interface GhEvent {
 
 export const REPO_EVENT_KINDS: readonly string[] = [
 	"pr_opened",
-	"pr_ready",
-	"pr_pushed",
 	"pr_merged",
 	"pr_closed",
 	"issue_opened",
@@ -45,6 +43,8 @@ export interface PollOptions {
 const REPO_KEY_RE = /^[\w.-]+\/[\w.-]+$/;
 const REPO_EVENT_KIND_SET = new Set(REPO_EVENT_KINDS);
 const REPO_CURSOR_PREFIX = "ts:";
+/** How far before its position the events feed re-reads, so a late event is still caught (keys dedup the re-read). */
+const REPO_EVENT_LOOKBACK_MS = 10 * 60_000;
 const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 const NOTIF_REASON_EVENT: Record<string, string> = {
@@ -63,10 +63,13 @@ const ISSUE_EVENT_ACTIONS: Record<string, string> = {
 	labeled: "labeled",
 };
 
+// Events API PullRequestEvent actions: opened, closed, merged, reopened, assigned, unassigned, labeled,
+// unlabeled. A sample of 100 real repo events showed only opened, closed and merged; merges arrive with
+// action `merged` (the `closed` + `pull_request.merged: true` form is also accepted). `ready_for_review`
+// and `synchronize` are not mapped: they would need push/ready feeds this poller does not read.
 const PR_EVENT_ACTIONS: Record<string, string> = {
 	opened: "pr_opened",
-	ready_for_review: "pr_ready",
-	synchronize: "pr_pushed",
+	merged: "pr_merged",
 };
 
 interface PrReview {
@@ -460,11 +463,19 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 	const allRules = loadRules(store);
 	const ghRules = allRules.github ?? {};
 
+	for (const place of Object.keys(ghRules)) {
+		if (place === "notifications" || place === "*" || REPO_KEY_RE.test(place)) continue;
+		throw new InboxError(`${store.file("rules.yaml")}: github place "${place}" is not owner/name, "notifications", or "*"`);
+	}
+
 	const prRepos = o?.repos !== undefined ? o.repos : Object.keys(ghRules).filter((k) => REPO_KEY_RE.test(k));
 	const hasNotifications = Object.hasOwn(ghRules, "notifications");
 	const eventRepos = Object.entries(ghRules)
 		.filter(([repo, rules]) => REPO_KEY_RE.test(repo) && hasRepoEventRule(rules))
 		.map(([repo]) => repo);
+	// Newest PR position already in github.json, snapshotted before any scope runs: a repo added after the
+	// cutover seeds from here, not from the legacy github-prs.since (which stays frozen at cutover time).
+	const prSeed = newestIso(Object.values(committed.prs));
 
 	if (prRepos.length === 0 && !hasNotifications && eventRepos.length === 0) {
 		throw new InboxError(`${store.file("rules.yaml")}: no github scope (no owner/repo place, no notifications place)`);
@@ -520,7 +531,11 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 	for (const repo of prRepos) {
 		await runScope(`pr ${repo}`, async () => {
 			const runStart = now();
-			const since = committed.prs[repo] ?? readLegacySince(store) ?? toIsoSeconds(new Date(runStart.getTime() - 24 * 3600_000));
+			const since =
+				committed.prs[repo] ??
+				prSeed ??
+				readLegacySince(store) ??
+				toIsoSeconds(new Date(runStart.getTime() - 24 * 3600_000));
 			const sinceDate = since.includes("T") ? since.slice(0, since.indexOf("T")) : since;
 			const newPos = toIsoSeconds(runStart);
 
@@ -606,7 +621,7 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 					const ms = parseTimestampMs(e.created_at);
 					if (ms === null) continue;
 					if (ms > nextMs) nextMs = ms;
-					if (ms < prevMs) continue;
+					if (ms < prevMs - REPO_EVENT_LOOKBACK_MS) continue;
 					const kind = repoEventKind(e);
 					if (kind) emit(toRepoEvent(repo, e, kind));
 				}

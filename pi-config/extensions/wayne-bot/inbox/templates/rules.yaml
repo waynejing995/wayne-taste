@@ -7,7 +7,7 @@
 # The lists at the end (`schedule`, and `agent_watch` / `teams_watch` once used) are written by the inbox CLI and the plugin.
 
 github: # PR fields: number, event (review | check | merged | conflict), state, actor (login or auto-review; review only), verdict (clean | critical), commit
-  # Repo event rules on a repo place also enable its events feed: event (pr_opened | pr_ready | pr_pushed | pr_merged | pr_closed | issue_opened | issue_closed | labeled | issue_comment | pr_review | pr_review_comment), actor, number
+  # Repo event rules on a repo place also enable its events feed: event (pr_opened | pr_merged | pr_closed | issue_opened | issue_closed | labeled | issue_comment | pr_review | pr_review_comment), actor, number
   # Place `notifications` enables the notifications feed: event (mention | review_requested | assigned | comment | ci_activity | state_change), reason, repo, type, number
   example-org/example-repo: # replace with your repos, then `inbox schedule enable github-prs`
     - when: { event: review, actor: [your-github-login, auto-review] }
@@ -21,7 +21,7 @@ github: # PR fields: number, event (review | check | merged | conflict), state, 
     - when: { event: merged }
       tag: pr-merged
       action: log
-    # - when: { event: [pr_opened, pr_ready] }
+    # - when: { event: [pr_opened, pr_merged] }
     #   tag: repo-event
     #   action: notify
     - action: ignore

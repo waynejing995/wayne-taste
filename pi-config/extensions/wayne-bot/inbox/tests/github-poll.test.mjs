@@ -614,9 +614,10 @@ await check("U16: subscribed notification produces no row; absent notifications 
 	ok(!calls.some((a) => a.some((x) => x.includes("notifications"))), `unexpected notifications call: ${JSON.stringify(calls)}`);
 });
 
-// U17: events seeding (newest + 1 ms) and all 11 event mappings
-await check("U17: events run 1 seeds ts:newest+1ms with no rows; run 2 maps all 11 REPO_EVENT_KINDS", async (dir, store) => {
-	strictEqual(REPO_EVENT_KINDS.length, 11);
+// U17: events seeding (newest + 1 ms) and all 9 event mappings
+await check("U17: events run 1 seeds ts:newest+1ms with no rows; run 2 maps all 9 REPO_EVENT_KINDS", async (dir, store) => {
+	strictEqual(REPO_EVENT_KINDS.length, 9);
+	ok(!REPO_EVENT_KINDS.includes("pr_ready") && !REPO_EVENT_KINDS.includes("pr_pushed"), JSON.stringify(REPO_EVENT_KINDS));
 	writeRules(
 		dir,
 		`github:
@@ -624,7 +625,7 @@ await check("U17: events run 1 seeds ts:newest+1ms with no rows; run 2 maps all 
     - when: { event: [pr_opened] }
       action: notify
       tag: repo-ev
-    - when: { event: [pr_ready, pr_pushed, pr_merged, pr_closed, issue_opened, issue_closed, labeled, issue_comment, pr_review, pr_review_comment] }
+    - when: { event: [pr_merged, pr_closed, issue_opened, issue_closed, labeled, issue_comment, pr_review, pr_review_comment] }
       action: notify
       tag: repo-ev
 `,
@@ -640,11 +641,12 @@ await check("U17: events run 1 seeds ts:newest+1ms with no rows; run 2 maps all 
 			]);
 		}
 		return okJson([
-			{ id: "e0", type: "IssuesEvent", created_at: "2026-12-08T10:00:00Z", actor: { login: "a" }, payload: { action: "opened", issue: { number: 1, title: "Old" } } }, // before ts:+1ms -> skipped
+			{ id: "e0", type: "IssuesEvent", created_at: "2026-12-08T09:30:00Z", actor: { login: "a" }, payload: { action: "opened", issue: { number: 1, title: "Old" } } }, // outside the 10-minute look-back behind ts:+1ms -> skipped
 			{ id: "e1", type: "PullRequestEvent", created_at: "2026-12-08T10:00:01Z", actor: { login: "u1" }, payload: { action: "opened", pull_request: { number: 10, title: "T1", html_url: "https://github.com/o/r/pull/10" } } },
-			{ id: "e2", type: "PullRequestEvent", created_at: "2026-12-08T10:00:02Z", actor: { login: "u2" }, payload: { action: "ready_for_review", pull_request: { number: 10, title: "T2", html_url: "https://github.com/o/r/pull/10" } } },
-			{ id: "e3", type: "PullRequestEvent", created_at: "2026-12-08T10:00:03Z", actor: { login: "u3" }, payload: { action: "synchronize", pull_request: { number: 10, title: "T3", html_url: "https://github.com/o/r/pull/10" } } },
-			{ id: "e4", type: "PullRequestEvent", created_at: "2026-12-08T10:00:04Z", actor: { login: "u4" }, payload: { action: "closed", pull_request: { number: 10, title: "T4", html_url: "https://github.com/o/r/pull/10", merged: true } } },
+			{ id: "e2", type: "PullRequestEvent", created_at: "2026-12-08T10:00:02Z", actor: { login: "u2" }, payload: { action: "ready_for_review", pull_request: { number: 10, title: "T2", html_url: "https://github.com/o/r/pull/10" } } }, // no mapped kind -> no row
+			{ id: "e3", type: "PullRequestEvent", created_at: "2026-12-08T10:00:03Z", actor: { login: "u3" }, payload: { action: "synchronize", pull_request: { number: 10, title: "T3", html_url: "https://github.com/o/r/pull/10" } } }, // no mapped kind -> no row
+			{ id: "e4", type: "PullRequestEvent", created_at: "2026-12-08T10:00:04Z", actor: { login: "u4" }, payload: { action: "merged", pull_request: { number: 10, title: "T4", html_url: "https://github.com/o/r/pull/10", merged: true } } },
+			{ id: "e4c", type: "PullRequestEvent", created_at: "2026-12-08T10:00:04.500Z", actor: { login: "u4c" }, payload: { action: "closed", pull_request: { number: 12, title: "T4c", html_url: "https://github.com/o/r/pull/12", merged: true } } },
 			{ id: "e5", type: "PullRequestEvent", created_at: "2026-12-08T10:00:05Z", actor: { login: "u5" }, payload: { action: "closed", pull_request: { number: 11, title: "T5", html_url: "https://github.com/o/r/pull/11", merged: false } } },
 			{ id: "e6", type: "IssuesEvent", created_at: "2026-12-08T10:00:06Z", actor: { login: "u6" }, payload: { action: "opened", issue: { number: 20, title: "T6", html_url: "https://github.com/o/r/issues/20" } } },
 			{ id: "e7", type: "IssuesEvent", created_at: "2026-12-08T10:00:07Z", actor: { login: "u7" }, payload: { action: "closed", issue: { number: 20, title: "T7", html_url: "https://github.com/o/r/issues/20" } } },
@@ -662,18 +664,17 @@ await check("U17: events run 1 seeds ts:newest+1ms with no rows; run 2 maps all 
 
 	run = 2;
 	const out = await pollGithub(store, { exec, now: () => FIXED_NOW });
-	strictEqual(out.split("\n").length, 11);
+	strictEqual(out.split("\n").length, 10);
 	strictEqual(readCursor(store).events["o/r"], "ts:2026-12-08T10:00:12.000Z");
 
 	const rows = ledgerRows(dir);
-	strictEqual(rows.length, 11);
+	strictEqual(rows.length, 10);
 	deepStrictEqual(
 		rows.map((r) => [r.key, r.subject, r.note, r.link]),
 		[
 			["github:event:e1", "r#10", "pr_opened by u1: T1", "https://github.com/o/r/pull/10"],
-			["github:event:e2", "r#10", "pr_ready by u2: T2", "https://github.com/o/r/pull/10"],
-			["github:event:e3", "r#10", "pr_pushed by u3: T3", "https://github.com/o/r/pull/10"],
 			["github:event:e4", "r#10", "pr_merged by u4: T4", "https://github.com/o/r/pull/10"],
+			["github:event:e4c", "r#12", "pr_merged by u4c: T4c", "https://github.com/o/r/pull/12"],
 			["github:event:e5", "r#11", "pr_closed by u5: T5", "https://github.com/o/r/pull/11"],
 			["github:event:e6", "r#20", "issue_opened by u6: T6", "https://github.com/o/r/issues/20"],
 			["github:event:e7", "r#20", "issue_closed by u7: T7", "https://github.com/o/r/issues/20"],
@@ -1000,6 +1001,161 @@ await check("U37: PR --state all review kept when --state open fails; cursor sta
 	strictEqual(out, "github:o/r#77:review:88 -> seen 1 pr-review");
 	strictEqual(ledgerRows(dir).length, 1);
 	strictEqual(readCursor(store).prs["o/r"], "2026-12-08T12:00:00Z");
+});
+
+// S2: pr_ready/pr_pushed are no longer activators — only their rules make no events call (PR feed still runs)
+await check("rules naming only pr_ready/pr_pushed do not activate the events feed; the PR feed still runs", async (dir, store) => {
+	writeRules(
+		dir,
+		`github:
+  o/r:
+    - when: { event: [pr_ready, pr_pushed] }
+      action: notify
+      tag: repo-ev
+`,
+	);
+	const calls = [];
+	await pollGithub(store, {
+		exec: async (args) => {
+			calls.push(args);
+			return okJson([]);
+		},
+		now: () => FIXED_NOW,
+	});
+	ok(!calls.some((a) => a.some((x) => x.includes("/events"))), `unexpected events call: ${JSON.stringify(calls)}`);
+	ok(calls.some((a) => a.includes("-R") && a.includes("o/r")), `expected a PR feed call: ${JSON.stringify(calls)}`);
+});
+
+// S2: late event inside the 10-minute look-back is emitted once; older events stay skipped
+await check("late event inside the look-back is emitted once; events outside the look-back stay skipped", async (dir, store) => {
+	writeRules(
+		dir,
+		`github:
+  o/r:
+    - when: { event: [pr_opened, labeled] }
+      action: notify
+      tag: repo-ev
+`,
+	);
+	writeCursor(store, { version: 1, prs: {}, events: { "o/r": "ts:2026-12-08T11:00:00.000Z" } });
+
+	const late = { id: "eB", type: "IssuesEvent", created_at: "2026-12-08T10:55:00Z", actor: { login: "bob" }, payload: { action: "labeled", issue: { number: 6, title: "Late" } } }; // 11:00 - 10min <= 10:55 -> inside
+	const stale = { id: "eC", type: "IssuesEvent", created_at: "2026-12-08T10:40:00Z", actor: { login: "carol" }, payload: { action: "labeled", issue: { number: 7, title: "Stale" } } }; // before 10:50 -> outside
+	const fresh = { id: "eA", type: "PullRequestEvent", created_at: "2026-12-08T11:10:00Z", actor: { login: "alice" }, payload: { action: "opened", pull_request: { number: 5, title: "Fresh", html_url: "https://github.com/o/r/pull/5" } } };
+	const execFor = (events) =>
+		async (args) => {
+			if (args[0] === "pr") return okJson([]);
+			return okJson(events);
+		};
+
+	strictEqual(await pollGithub(store, { exec: execFor([late, stale]), now: () => FIXED_NOW }), "github:event:eB -> notify 1 repo-ev");
+	strictEqual(readCursor(store).events["o/r"], "ts:2026-12-08T11:00:00.000Z");
+
+	// Same list re-read: the late event is deduped by key -> seen, still exactly one ledger row
+	strictEqual(await pollGithub(store, { exec: execFor([late, stale]), now: () => FIXED_NOW }), "github:event:eB -> seen 1 repo-ev");
+	strictEqual(ledgerRows(dir).length, 1);
+
+	// A newer event advances the position; the late event is still inside the look-back -> re-read as seen
+	deepStrictEqual((await pollGithub(store, { exec: execFor([fresh, late, stale]), now: () => FIXED_NOW })).split("\n"), [
+		"github:event:eA -> notify 2 repo-ev",
+		"github:event:eB -> seen 1 repo-ev",
+	]);
+	strictEqual(readCursor(store).events["o/r"], "ts:2026-12-08T11:10:00.000Z");
+
+	// Once the position moved 10 minutes past it, the late event ages out of the look-back -> no line at all
+	strictEqual(await pollGithub(store, { exec: execFor([fresh, late, stale]), now: () => FIXED_NOW }), "github:event:eA -> seen 2 repo-ev");
+	strictEqual(ledgerRows(dir).length, 2);
+});
+
+// S2: a repo added after the cutover seeds from the newest existing prs position, not the frozen legacy since
+await check("new repo after cutover seeds from the newest prs position; legacy github-prs.since only when github.json has none", async (dir, store) => {
+	writeRules(
+		dir,
+		`github:
+  o/old:
+    - when: { event: review }
+      action: notify
+      tag: pr-review
+  o/new:
+    - when: { event: review }
+      action: notify
+      tag: pr-review
+`,
+	);
+	mkdirSync(store.file("cursors"), { recursive: true });
+	writeFileSync(store.file("cursors", "github-prs.since"), "2026-11-01T00:00:00Z\n");
+	writeCursor(store, { version: 1, prs: { "o/old": "2026-12-08T10:00:00Z" }, events: {} });
+
+	const calls = [];
+	const exec = async (args) => {
+		calls.push(args);
+		return okJson([]);
+	};
+	await pollGithub(store, { exec, now: () => FIXED_NOW });
+	const allFor = (repo) => calls.find((a) => a.includes("-R") && a[a.indexOf("-R") + 1] === repo && a.includes("all"));
+	ok(allFor("o/new").includes("updated:>=2026-12-08"), `o/new must seed from the newest prs position: ${JSON.stringify(allFor("o/new"))}`);
+	ok(!allFor("o/new").includes("2026-11-01"), `o/new must not seed from the frozen legacy date: ${JSON.stringify(allFor("o/new"))}`);
+	ok(allFor("o/old").includes("updated:>=2026-12-08"), `o/old keeps its own position: ${JSON.stringify(allFor("o/old"))}`);
+	strictEqual(readCursor(store).prs["o/new"], "2026-12-08T12:00:00Z");
+
+	// github.json exists but holds no prs positions: the legacy file still seeds a new repo
+	writeRules(
+		dir,
+		`github:
+  o/fresh:
+    - when: { event: review }
+      action: notify
+      tag: pr-review
+`,
+	);
+	writeCursor(store, { version: 1, prs: {}, events: {} });
+	calls.length = 0;
+	await pollGithub(store, { exec, now: () => FIXED_NOW });
+	const freshAll = calls.find((a) => a.includes("all"));
+	ok(freshAll.includes("updated:>=2026-11-01"), `no prs in github.json -> legacy seed: ${JSON.stringify(freshAll)}`);
+});
+
+// S2: a github place that is not owner/name, notifications or * is an InboxError naming it
+await check("bad github place key is an InboxError naming it; * stays a valid rules-only place", async (dir, store) => {
+	writeRules(
+		dir,
+		`github:
+  "bad place!":
+    - action: notify
+      tag: x
+  o/r:
+    - when: { event: review }
+      action: notify
+      tag: pr-review
+`,
+	);
+	let calls = 0;
+	await rejects(
+		() =>
+			pollGithub(store, {
+				exec: async () => {
+					calls++;
+					return okJson([]);
+				},
+				now: () => FIXED_NOW,
+			}),
+		(err) => err instanceof InboxError && err.message.includes(store.file("rules.yaml")) && err.message.includes("bad place!"),
+	);
+	strictEqual(calls, 0);
+
+	// "*" is a valid rules-only wildcard place: no error, PR repos still poll
+	writeRules(
+		dir,
+		`github:
+  o/r:
+    - when: { event: review }
+      action: notify
+      tag: pr-review
+  "*":
+    - action: ignore
+`,
+	);
+	strictEqual(await pollGithub(store, { exec: async () => okJson([]), now: () => FIXED_NOW }), "");
 });
 
 // Extra check: no github scope throws InboxError naming rules.yaml; CLI positional repo args and 0-arg --dry-run
