@@ -79,7 +79,7 @@ export function card(store: InboxStore, rows: Row[], launcher: string): string {
 	return `Inbox: ${rows.length} new\n${lines.join("\n")}\n\n${note}\n\n${standing ? `${standing}\n\n` : ""}Handle a row: \`inbox set <id> --state claimed --owner <who>\` while working, \`inbox done <id> --note <outcome>\` when finished (removes it from the ledger). \`inbox\` is ${launcher}.`;
 }
 
-/** The `/inbox status` card: a persistent overview for the user. It lists rows, it never asks the agent to act. */
+/** The `/bot` status card: a persistent overview for the user. It lists rows, it never asks the agent to act. */
 export function statusCard(head: string, rows: Row[]): string {
 	const lines = rows.map((r) => {
 		const text = (r.subject || r.note || "").replace(UNTRUSTED_TAG_RE, `‹$1${UNTRUSTED_TAG}`);

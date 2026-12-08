@@ -1,5 +1,7 @@
 /**
- * `inbox setup`: make an inbox directory usable, the one init path for the CLI, `/inbox setup` and `/inbox watch`.
+ * `inbox setup`: make an inbox directory usable, the one init path for the CLI.
+ * Jobs run in any main omp session (the one holding the bot's heartbeat lease); a bot's home is the main session
+ * working in its folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move` into it), which receives cards and turns.
  *
  * It never overwrites: a missing rules.yaml is copied from templates/rules.yaml, missing cursors are started at
  * "now" (what is already in the ledger, and mail already received, is not news), and enabled jobs with no
@@ -87,6 +89,6 @@ export function setup(store: InboxStore): string {
 		.join(", ");
 	const lines = [made.length ? made.join("\n") : `${store.dir} is already set up`, `jobs: ${jobs || "none"}`];
 	if (missing.length) throw new InboxError(`${lines.join("\n")}\nmissing:\n${missing.map((m) => `  ${m}`).join("\n")}\nInstall them, or \`inbox schedule disable <job>\`, then run setup again.`);
-	lines.push("tools: ok", "Jobs run while an omp or pi session with the m365 plugin is open; `/inbox watch` there delivers the cards.");
+	lines.push("tools: ok", "Jobs run while a main omp session is open; cards and turns go to the bot's home session: start omp in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move` into it). `/bot` shows status.");
 	return lines.join("\n");
 }

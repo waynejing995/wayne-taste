@@ -1,4 +1,4 @@
-# Your inbox rules. `inbox setup` wrote this file from the m365 plugin's template; it is never overwritten. Edit it freely.
+# Your inbox rules. `inbox setup` wrote this file from the wayne-bot plugin's template; it is never overwritten. Edit it freely.
 # source -> place -> rules, top to bottom, first match wins.
 # place = one chat / one repo / one mail folder / one agent session. A place not listed is not recorded.
 # when:   exact field values (a list = any of them; "!x" = anything but x). Empty `when` matches everything.
@@ -19,13 +19,6 @@ github: # fields: number (PR number), event (review | check | merged), state, ac
     - when: { event: merged }
       tag: pr-merged
       action: log
-    - action: ignore
-
-outlook: # fields: from, flagged (yes | no). Watched by the session that runs `/inbox watch`; delete this block to stop.
-  Inbox:
-    - when: { flagged: "yes" } # quoted: a bare yes is a YAML boolean, and the inbox refuses it
-      tag: mail-flagged
-      action: notify
     - action: ignore
 
 agents: # fields: event (result | idle | ask | ended | stalled), state, mux, host. Place = session name; "*" = any session
@@ -50,11 +43,12 @@ agents: # fields: event (result | idle | ask | ended | stalled), state, mux, hos
       tag: agent-trouble
       action: notify
 
-# Each job: action (shell: argv, with the plugin's bin/ on PATH; prompt: text for a headless omp or pi, run in this
-# directory; tool: teams_read), every (minutes) or cron, enabled, quiet (a successful fire records no row; the job adds
-# its own), timeout (seconds), tools (prompt only). `inbox schedule add|rm|enable|disable` edits the list below.
+# Each job: action (prompt: text for a headless omp or pi, run in this directory; shell: argv, with the plugin's
+# bin/ on PATH; turn: text delivered as a turn to the bot's home session), every (minutes) or cron, enabled, quiet
+# (a successful fire records no row; the job adds its own), timeout (seconds), tools (prompt only).
+# `inbox schedule add|rm|enable|disable` edits the list below.
 
-# Scheduled jobs. Written by `inbox schedule add|rm`; run by the m365 inbox extension and `inbox schedule run`.
+# Scheduled jobs. Written by `inbox schedule add|rm`; run by the bot's heartbeat in a main omp session and by `inbox schedule run`.
 schedule:
   - name: agent-probe
     action:

@@ -183,7 +183,7 @@ export function guardDone(store: InboxStore, ids: string[], force: boolean, note
 	});
 }
 
-/** Open thens for `ls` and `/inbox status`, one line each. */
+/** Open thens for `ls` and `/bot` status, one line each. */
 export function openThenLines(store: InboxStore): string[] {
 	return readThens(store)
 		.filter((t) => !t.done)

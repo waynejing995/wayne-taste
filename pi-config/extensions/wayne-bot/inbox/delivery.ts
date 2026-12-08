@@ -1,6 +1,6 @@
 /**
- * Where inbox delivery keeps its state, shared by every harness that delivers inbox cards (omp's /inbox watch, the
- * MCP server's channel): the ledger, the delivery cursor, and the lease that lets only one of them deliver.
+ * Where inbox delivery keeps its state, shared by every harness that delivers inbox cards (the bot's home session,
+ * the MCP server's channel): the ledger, the delivery cursor, and the lease that lets only one of them deliver.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
