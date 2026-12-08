@@ -549,13 +549,17 @@ async function execute(store: InboxStore, job: Job, o: RunOptions, at: Date): Pr
 	return summary ? { action: "notify", status: "ok", detail: summary.slice(0, 200), text: `${summary}\n${output}` } : { action: "notify", status: "ok", detail: output.slice(0, 200), text: output };
 }
 
+function recordGaps(store: InboxStore, out: Outcome): void {
+	for (const gap of out.gaps ?? [])
+		recordDirect(store, "ask-wayne", "do", `digest-gap:${out.since}:${gap.chat}`, `Teams digest could not fully read ${gap.chat} since ${out.since}`, DIGEST, `${gap.reason}; the next run keeps the old boundary`, "", "coordinator");
+}
+
 /** One ledger row for this fire; recordDirect dedups by key, so the same fire writes one row. A quiet job's success writes none. */
 function record(store: InboxStore, job: Job, fire: string, out: Outcome): string {
 	const fail = out.status === "fail";
 	if (job.quiet && !fail) return `quiet ${job.name}:${fire}`;
 	const subject = (fail ? `${job.name} ${fire} FAILED` : `${job.name} ${fire}`).slice(0, 200);
-	for (const gap of out.gaps ?? [])
-		recordDirect(store, "ask-wayne", "do", `digest-gap:${out.since}:${gap.chat}`, `Teams digest could not fully read ${gap.chat} since ${out.since}`, DIGEST, `${gap.reason}; the next run keeps the old boundary`, "", "coordinator");
+	recordGaps(store, out);
 	recordDirect(store, "schedule", out.action, `${job.name}:${fire}`, subject, "schedule", (out.error ?? out.text).slice(0, 4000), "", job.owner || "wayne");
 	return `${out.action} ${job.name}:${fire}`;
 }
@@ -577,48 +581,44 @@ function advance(job: Job, at: Date, out: Outcome): void {
 	job.fires = Number(job.fires ?? 0) + 1;
 }
 
-/** Record the outcome and advance the job. The caller holds the rules lock and has checked the fire. */
-function settleLocked(store: InboxStore, job: Job, fire: string, at: Date, out: Outcome): string {
-		const jobs = readJobs(store);
-		const i = jobs.findIndex((j) => j.name === job.name);
-		if (i >= 0) jobs[i] = job;
-		let line: string;
-		if (out.status === "fail") {
-			for (const gap of out.gaps ?? [])
-				recordDirect(store, "ask-wayne", "do", `digest-gap:${out.since}:${gap.chat}`, `Teams digest could not fully read ${gap.chat} since ${out.since}`, DIGEST, `${gap.reason}; the next run keeps the old boundary`, "", "coordinator");
-			const streak = Number(job.streak ?? 0) + 1;
-			job.streak = streak;
-			const tail = clean(out.error ?? out.detail ?? out.text).slice(-ERROR_TAIL) || "failed";
-			if (streak === 1 || !job.incident_row) {
-				job.incident_row = openIncident(store, job.name, `${job.name} failing`, tail, job.owner || "wayne", stamp(at));
-			} else {
-				const open = readTsv(store.file("ledger.tsv")).find((r) => r.id === job.incident_row);
-				if (open) setNote(store, open.id, `failing ×${streak} since ${open.first_seen}: ${tail}`);
-				else job.incident_row = openIncident(store, job.name, `${job.name} failing`, `failing ×${streak} since ${stamp(at)}: ${tail}`, job.owner || "wayne", stamp(at));
-			}
-			const until = backoffUntil(job, minute(at));
-			if (until) job.backoff_until = stamp(until);
-			else delete job.backoff_until;
-			line = `incident ${job.name} (×${streak})`;
-		} else if ((out.status === "ok" || out.status === "skip") && (job.incident_row || Number(job.streak ?? 0) > 0)) {
-			// Only a confirmed completed run recovers: `ok`, or `skip` from the judge after the job ran. `dispatched` (a
-			// prompt card was sent, nothing ran yet) and every other non-fail outcome record below and leave streak,
-			// backoff_until and incident_row as they are.
-			const prevStreak = Number(job.streak ?? 0);
-			if (job.incident_row) {
-				const rowId = job.incident_row;
-				withLedger(store, (rows, save) => finishRows(store, rows, [rowId], `recovered after ${prevStreak} failures`, save));
-			}
-			delete job.streak;
-			delete job.backoff_until;
-			delete job.incident_row;
-			line = recordDirect(store, "recovered", "notify", `${job.name}:${fire}`, `${job.name} recovered`, "schedule", "", "", job.owner || "wayne");
+/** Record the outcome and advance `job`, one entry of `jobs`. The caller holds the rules lock and has checked the fire. */
+function settleLocked(store: InboxStore, jobs: Job[], job: Job, fire: string, at: Date, out: Outcome): string {
+	let line: string;
+	if (out.status === "fail") {
+		recordGaps(store, out);
+		const streak = Number(job.streak ?? 0) + 1;
+		job.streak = streak;
+		const tail = clean(out.error ?? out.detail ?? out.text).slice(-ERROR_TAIL) || "failed";
+		if (streak === 1 || !job.incident_row) {
+			job.incident_row = openIncident(store, job.name, `${job.name} failing`, tail, job.owner || "wayne", stamp(at));
 		} else {
-			line = record(store, job, fire, out);
+			const open = readTsv(store.file("ledger.tsv")).find((r) => r.id === job.incident_row);
+			if (open) setNote(store, open.id, `failing ×${streak} since ${open.first_seen}: ${tail}`);
+			else job.incident_row = openIncident(store, job.name, `${job.name} failing`, `failing ×${streak} since ${stamp(at)}: ${tail}`, job.owner || "wayne", stamp(at));
 		}
-		advance(job, at, out);
-		writeJobs(store, jobs);
-		return line;
+		const until = backoffUntil(job, minute(at));
+		if (until) job.backoff_until = stamp(until);
+		else delete job.backoff_until;
+		line = `incident ${job.name} (×${streak})`;
+	} else if ((out.status === "ok" || out.status === "skip") && (job.incident_row || Number(job.streak ?? 0) > 0)) {
+		// Only a confirmed completed run recovers: `ok`, or `skip` from the judge after the job ran. `dispatched` (a
+		// prompt card was sent, nothing ran yet) and every other non-fail outcome record below and leave streak,
+		// backoff_until and incident_row as they are.
+		const prevStreak = Number(job.streak ?? 0);
+		if (job.incident_row) {
+			const rowId = job.incident_row;
+			withLedger(store, (rows, save) => finishRows(store, rows, [rowId], `recovered after ${prevStreak} failures`, save));
+		}
+		delete job.streak;
+		delete job.backoff_until;
+		delete job.incident_row;
+		line = recordDirect(store, "recovered", "notify", `${job.name}:${fire}`, `${job.name} recovered`, "schedule", "", "", job.owner || "wayne");
+	} else {
+		line = record(store, job, fire, out);
+	}
+	advance(job, at, out);
+	writeJobs(store, jobs);
+	return line;
 }
 
 /** Record the outcome and advance the job, if it is still at this fire. */
@@ -627,7 +627,7 @@ export function settle(store: InboxStore, name: string, fire: string, at: Date, 
 		const jobs = readJobs(store);
 		const job = jobs.find((j) => j.name === name);
 		if (!job || fireId(job) !== fire) return "skipped: fire moved";
-		return settleLocked(store, job, fire, at, out);
+		return settleLocked(store, jobs, job, fire, at, out);
 	});
 }
 
@@ -636,43 +636,37 @@ function sameFire(job: Job | undefined, fire: string, state: TurnFire["state"], 
 	return !!tf && tf.fire === fire && tf.state === state && tf.attempts === attempts;
 }
 
+/** Replace `turn_fire` with `update(job)` under the rules lock; `undefined` leaves the job alone. Returns whether it applied. */
+function updateTurnFire(store: InboxStore, name: string, update: (job: Job) => TurnFire | undefined): boolean {
+	return withRulesLock(store, () => {
+		const jobs = readJobs(store);
+		const job = jobs.find((j) => j.name === name);
+		const next = job && update(job);
+		if (!next) return false;
+		job.turn_fire = next;
+		writeJobs(store, jobs);
+		return true;
+	});
+}
+
 /**
  * Write `turn_fire` for a due turn, only when none exists. `next_fire` stays at this fire: the fire id is the claim.
  * Returns whether this call wrote it.
  */
 export function beginTurnFire(store: InboxStore, name: string, fire: string, at: Date = new Date()): boolean {
-	return withRulesLock(store, () => {
-		const jobs = readJobs(store);
-		const job = jobs.find((j) => j.name === name);
-		if (!job || job.turn_fire || fireId(job) !== fire) return false;
-		job.turn_fire = { fire, state: "waiting", attempts: 0, since: stamp(at, true) };
-		writeJobs(store, jobs);
-		return true;
-	});
+	return updateTurnFire(store, name, (job) => (job.turn_fire || fireId(job) !== fire ? undefined : { fire, state: "waiting", attempts: 0, since: stamp(at, true) }));
 }
 
 /** `waiting`/`attempts` → `running`/`attempts+1`, only when that is still the fire. Returns whether it applied. */
 export function markTurnRunning(store: InboxStore, name: string, fire: string, attempts: number, owner: { pid: number; session: string }, at: Date = new Date()): boolean {
-	return withRulesLock(store, () => {
-		const jobs = readJobs(store);
-		const job = jobs.find((j) => j.name === name);
-		if (!sameFire(job, fire, "waiting", attempts)) return false;
-		job.turn_fire = { fire, state: "running", attempts: attempts + 1, pid: owner.pid, session: owner.session, since: stamp(at, true) };
-		writeJobs(store, jobs);
-		return true;
-	});
+	return updateTurnFire(store, name, (job) =>
+		sameFire(job, fire, "waiting", attempts) ? { fire, state: "running", attempts: attempts + 1, pid: owner.pid, session: owner.session, since: stamp(at, true) } : undefined,
+	);
 }
 
 /** `running` → `waiting` at the same attempt count, only when that is still the fire. Returns whether it applied. */
 export function requeueTurnFire(store: InboxStore, name: string, fire: string, attempts: number, at: Date = new Date()): boolean {
-	return withRulesLock(store, () => {
-		const jobs = readJobs(store);
-		const job = jobs.find((j) => j.name === name);
-		if (!sameFire(job, fire, "running", attempts)) return false;
-		job.turn_fire = { fire, state: "waiting", attempts, since: stamp(at, true) };
-		writeJobs(store, jobs);
-		return true;
-	});
+	return updateTurnFire(store, name, (job) => (sameFire(job, fire, "running", attempts) ? { fire, state: "waiting", attempts, since: stamp(at, true) } : undefined));
 }
 
 export type TurnOutcome = { status: "ok" } | { status: "fail"; detail: string } | { status: "skipped"; detail: string };
@@ -694,7 +688,7 @@ export function settleTurnFire(store: InboxStore, name: string, fire: string, st
 					: { action: "log", status: "skipped", detail: outcome.detail, text: "" };
 		delete job.turn_fire;
 		if (out.status === "fail" || out.status === "ok") {
-			settleLocked(store, job, fire, at, out);
+			settleLocked(store, jobs, job, fire, at, out);
 		} else {
 			job.next_fire = stamp(nextFire(job, at));
 			job.last = { status: "skipped", at: stamp(at), detail: outcome.detail.slice(0, 200) };

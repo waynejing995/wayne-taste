@@ -15,9 +15,8 @@ import { card, type Row } from "../inbox/card.ts";
 import { markTurnRunning, readJobs, settleTurnFire, type Job } from "../inbox/cli/jobs.ts";
 import { openStore, type InboxStore } from "../inbox/cli/store.ts";
 import { LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
+import { DIR_DEBOUNCE_MS } from "./heartbeat.ts";
 import { botsRoot, findBot, leaseIds, SLUG, type BotProfile } from "./registry.ts";
-
-const DIR_DEBOUNCE_MS = 1_000;
 
 export type SyncHomeResult = { bound: BotProfile } | { owner: string } | { none: true };
 
@@ -107,11 +106,27 @@ function renderStatus(): void {
 	setStatusPart(lastCtx.ui, "inbox", line === undefined ? undefined : theme.fg(lastHomeError ? "error" : "dim", line));
 }
 
+function reportError(e: unknown): void {
+	lastHomeError = e instanceof Error ? e.message : String(e);
+	renderStatus();
+}
+
 function closeLease(lease: WatchLease | undefined): void {
 	if (!lease) return;
 	try {
 		lease.close();
 	} catch {}
+}
+
+function claimHome(bot: BotProfile, sessionId: string, cwd: string) {
+	return claim({
+		chatId: leaseIds(bot).home,
+		label: `wayne-bot home ${bot.slug}`,
+		pid: process.pid,
+		sessionId,
+		cwd,
+		since: new Date().toISOString(),
+	});
 }
 
 function releaseBinding(): void {
@@ -190,15 +205,7 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 		if (binding.sessionId === sessionId) return { bound: binding.bot };
 		const b = binding;
 		closeLease(b.lease);
-		const leaseId = leaseIds(b.bot).home;
-		const res = await claim({
-			chatId: leaseId,
-			label: `wayne-bot home ${slug}`,
-			pid: process.pid,
-			sessionId,
-			cwd: ctx.cwd,
-			since: new Date().toISOString(),
-		});
+		const res = await claimHome(b.bot, sessionId, ctx.cwd);
 		if (gen !== syncGen) {
 			if ("lease" in res) closeLease(res.lease);
 			if (binding === b) releaseBinding();
@@ -225,20 +232,11 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 		bot = findBot(slug);
 	} catch (e) {
 		heldOwner = undefined;
-		lastHomeError = e instanceof Error ? e.message : String(e);
-		renderStatus();
+		reportError(e);
 		return { none: true };
 	}
 
-	const leaseId = leaseIds(bot).home;
-	const res = await claim({
-		chatId: leaseId,
-		label: `wayne-bot home ${bot.slug}`,
-		pid: process.pid,
-		sessionId,
-		cwd: ctx.cwd,
-		since: new Date().toISOString(),
-	});
+	const res = await claimHome(bot, sessionId, ctx.cwd);
 
 	if (gen !== syncGen) {
 		if ("lease" in res) closeLease(res.lease);
@@ -299,22 +297,14 @@ export function syncHome(ctx: ExtensionContext): Promise<SyncHomeResult> {
 	const run = (inFlight ?? Promise.resolve()).then(() => syncTransition(ctx, slug, sessionId, gen));
 	pendingKey = key;
 	pendingPromise = run;
-	inFlight = run.then(
-		() => {
-			if (pendingPromise === run) {
-				pendingKey = undefined;
-				pendingPromise = undefined;
-				inFlight = undefined;
-			}
-		},
-		() => {
-			if (pendingPromise === run) {
-				pendingKey = undefined;
-				pendingPromise = undefined;
-				inFlight = undefined;
-			}
-		},
-	);
+	const clear = () => {
+		if (pendingPromise === run) {
+			pendingKey = undefined;
+			pendingPromise = undefined;
+			inFlight = undefined;
+		}
+	};
+	inFlight = run.then(clear, clear);
 	return run;
 }
 
@@ -349,8 +339,7 @@ function offerTurns(ctx: ExtensionContext): void {
 	try {
 		jobs = readJobs(binding.store);
 	} catch (e) {
-		lastHomeError = e instanceof Error ? e.message : String(e);
-		renderStatus();
+		reportError(e);
 		return;
 	}
 	for (const job of jobs) {
@@ -366,10 +355,7 @@ export function tick(_at: Date = new Date(), ctx?: ExtensionContext): Promise<vo
 			flushBound();
 			offerTurns(target);
 		})
-		.catch((e) => {
-			lastHomeError = e instanceof Error ? e.message : String(e);
-			renderStatus();
-		});
+		.catch(reportError);
 }
 
 interface EndedMessage {
@@ -403,8 +389,7 @@ export function settleEndedTurn(ev?: { messages?: EndedMessage[]; willContinue?:
 			settleTurnFire(binding.store, job.name, tf.fire, "running", tf.attempts, outcome);
 		}
 	} catch (e) {
-		lastHomeError = e instanceof Error ? e.message : String(e);
-		renderStatus();
+		reportError(e);
 	}
 }
 
@@ -416,10 +401,7 @@ export function onAgentEnd(ev?: { messages?: EndedMessage[] }, ctx?: ExtensionCo
 		if (!target) return;
 		void syncHome(target)
 			.then(() => flushBound())
-			.catch((e) => {
-				lastHomeError = e instanceof Error ? e.message : String(e);
-				renderStatus();
-			});
+			.catch(reportError);
 	}, 0);
 	timer.unref?.();
 }

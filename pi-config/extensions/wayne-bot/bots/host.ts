@@ -143,63 +143,57 @@ export function createHost(bot: BotProfile, deps: HostDeps): BotHost {
 		store,
 		tick(at: Date, _gap: ClockGap | undefined): void {
 			if (closed) return;
-			try {
-				const { promise, resolve } = Promise.withResolvers<void>();
-				track(promise);
-				queueMicrotask(() => {
-					try {
-						if (closed) return;
-						runThens();
-						// Detached beside runDue: a long job must not hold back expiry, recovery or the next tick's
-						// fires. The jobs are read only after runDue's synchronous part, so a fire this tick creates
-						// is already tended by this tick's pass.
-						void track(tendTurns(at));
-						void track(tailer.tick());
-						void track(
-							runDue(
-								store,
-								{
-									session: true,
-									judge: (prompt, output) => {
-										const ctx = deps.getCtx();
-										if (!ctx) return Promise.reject(new Error("judge needs an active session"));
-										return judgeOutput(ctx, prompt, output);
-									},
-									agent: deps.agent,
+			const { promise, resolve } = Promise.withResolvers<void>();
+			track(promise);
+			queueMicrotask(() => {
+				try {
+					if (closed) return;
+					runThens();
+					// Detached beside runDue: a long job must not hold back expiry, recovery or the next tick's
+					// fires. The jobs are read only after runDue's synchronous part, so a fire this tick creates
+					// is already tended by this tick's pass.
+					void track(tendTurns(at));
+					void track(tailer.tick());
+					void track(
+						runDue(
+							store,
+							{
+								session: true,
+								judge: (prompt, output) => {
+									const ctx = deps.getCtx();
+									if (!ctx) return Promise.reject(new Error("judge needs an active session"));
+									return judgeOutput(ctx, prompt, output);
 								},
-								at,
-							)
-								.then((lines) => {
-									for (const line of lines) {
-										const name = line.split(" ")[1] ?? "";
-										if (line.startsWith("fail ")) jobFailures.set(name, line);
-										else if (line.startsWith("ok ") || line.startsWith("skip ")) jobFailures.delete(name);
-									}
-									const failed = [...jobFailures.values()];
-									schedError = failed.length ? `schedule: ${failed.join("; ").slice(0, 200)}` : "";
-								})
-								.catch((e) => {
-									schedError = `schedule: ${e instanceof Error ? e.message : String(e)}`;
-									console.error(`[wayne-bot ${bot.slug}] runDue failed:`, e);
-								})
-								.finally(() => {
-									deps.onUpdate?.();
-								}),
-						);
-					} catch (e) {
-						tickError = e instanceof Error ? e.message : String(e);
-						console.error(`[wayne-bot ${bot.slug}] host tick error:`, e);
-						deps.onUpdate?.();
-					} finally {
-						resolve();
-					}
-				});
-				tickError = "";
-			} catch (e) {
-				tickError = e instanceof Error ? e.message : String(e);
-				console.error(`[wayne-bot ${bot.slug}] host tick error:`, e);
-				deps.onUpdate?.();
-			}
+								agent: deps.agent,
+							},
+							at,
+						)
+							.then((lines) => {
+								for (const line of lines) {
+									const name = line.split(" ")[1] ?? "";
+									if (line.startsWith("fail ")) jobFailures.set(name, line);
+									else if (line.startsWith("ok ") || line.startsWith("skip ")) jobFailures.delete(name);
+								}
+								const failed = [...jobFailures.values()];
+								schedError = failed.length ? `schedule: ${failed.join("; ").slice(0, 200)}` : "";
+							})
+							.catch((e) => {
+								schedError = `schedule: ${e instanceof Error ? e.message : String(e)}`;
+								console.error(`[wayne-bot ${bot.slug}] runDue failed:`, e);
+							})
+							.finally(() => {
+								deps.onUpdate?.();
+							}),
+					);
+				} catch (e) {
+					tickError = e instanceof Error ? e.message : String(e);
+					console.error(`[wayne-bot ${bot.slug}] host tick error:`, e);
+					deps.onUpdate?.();
+				} finally {
+					resolve();
+				}
+			});
+			tickError = "";
 		},
 		async idle(): Promise<void> {
 			while (pending.size > 0) await Promise.allSettled([...pending]);

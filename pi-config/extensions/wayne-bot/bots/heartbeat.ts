@@ -141,9 +141,7 @@ export class Heartbeat {
 					continue;
 				}
 				if (!entry.enabled) {
-					this.closeHost(entry.slug);
-					this.owners.delete(entry.slug);
-					this.hostErrors.delete(entry.slug);
+					this.forget(entry.slug);
 					continue;
 				}
 				activeSlugs.add(entry.slug);
@@ -166,11 +164,7 @@ export class Heartbeat {
 			this.lastBots = nextBots;
 
 			for (const slug of [...this.hosts.keys()]) {
-				if (!activeSlugs.has(slug)) {
-					this.closeHost(slug);
-					this.owners.delete(slug);
-					this.hostErrors.delete(slug);
-				}
+				if (!activeSlugs.has(slug)) this.forget(slug);
 			}
 
 			for (const [slug, rec] of this.hosts) {
@@ -349,6 +343,12 @@ export class Heartbeat {
 		} catch (e) {
 			console.error(`[wayne-bot ${rec.bot.slug}] fs.watch failed:`, e);
 		}
+	}
+
+	private forget(slug: string): void {
+		this.closeHost(slug);
+		this.owners.delete(slug);
+		this.hostErrors.delete(slug);
 	}
 
 	private closeHost(slug: string): void {
