@@ -1,7 +1,8 @@
 /**
- * The wake drain: one bot's pending board wakes become one `board-wake` message, sent once, then marked
- * delivered. The caller (HomeBinding) owns the session and the send; this module owns the message and the
- * order of send and mark, so a crash between them re-sends nothing the session already holds.
+ * The wake drain: one bot's pending board wakes become one `board-wake` message, sent once per binding,
+ * and marked delivered once the session branch holds that message. The caller (HomeBinding) owns the
+ * session and the send; this module owns the message and the two-phase ack, so a crash before
+ * persistence re-sends on the next binding while an appended wake is never sent twice.
  */
 import type { DatabaseSync } from "node:sqlite";
 import type { BellReply } from "./bell.ts";
@@ -69,32 +70,33 @@ export function wakeIdsInBranch(entries: ReadonlyArray<unknown>): Set<number> {
 }
 
 /**
- * Deliver every pending wake of `slug` once. Rows this process already sent, or the session branch already
- * holds, are marked delivered without a second send. The fresh rows go out in one message; their ids enter
- * `sent` before the mark, so a failed mark leaves them pending but never re-sent by this process.
+ * Deliver every pending wake of `slug` with two-phase acknowledgement. Rows already present in the
+ * session branch are marked delivered without sending; rows this binding already sent stay in flight;
+ * remaining rows go out in one `board-wake` message and enter `sent` without being marked yet.
  */
 export function drainWakes(db: DatabaseSync, slug: string, send: WakeSend, sent: Set<number>, seenInSession: () => ReadonlySet<number>): BellReply {
 	const rows = pendingWakes(db, slug);
 	if (rows.length === 0) return { state: "idle-empty", delivered: [] };
 	const seen = seenInSession();
-	const skip = rows.filter((r) => sent.has(r.wakeId) || seen.has(r.wakeId));
-	const fresh = rows.filter((r) => !sent.has(r.wakeId) && !seen.has(r.wakeId));
-	if (fresh.length > 0) {
-		send(
-			{
-				customType: "board-wake",
-				content: renderWake(fresh),
-				display: true,
-				details: {
-					wakeIds: fresh.map((r) => r.wakeId),
-					eventIds: fresh.map((r) => r.eventId),
-					cardIds: [...new Set(fresh.map((r) => r.cardId))],
-				},
-			},
-			{ triggerTurn: true },
-		);
-		for (const r of fresh) sent.add(r.wakeId);
+	const ack = rows.filter((r) => seen.has(r.wakeId));
+	if (ack.length > 0) {
+		markDelivered(db, ack.map((r) => r.wakeId), new Date().toISOString());
 	}
-	markDelivered(db, [...skip, ...fresh].map((r) => r.wakeId), new Date().toISOString());
+	const fresh = rows.filter((r) => !seen.has(r.wakeId) && !sent.has(r.wakeId));
+	if (fresh.length === 0) return { state: "idle-empty", delivered: [] };
+	send(
+		{
+			customType: "board-wake",
+			content: renderWake(fresh),
+			display: true,
+			details: {
+				wakeIds: fresh.map((r) => r.wakeId),
+				eventIds: fresh.map((r) => r.eventId),
+				cardIds: [...new Set(fresh.map((r) => r.cardId))],
+			},
+		},
+		{ triggerTurn: true },
+	);
+	for (const r of fresh) sent.add(r.wakeId);
 	return { state: "delivered", delivered: fresh.map((r) => r.eventId) };
 }

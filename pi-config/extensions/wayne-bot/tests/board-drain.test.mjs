@@ -1,5 +1,5 @@
 /**
- * U25-U28: the wake drain (`board/wake.ts`) called directly with a fake `send` on a temp store.
+ * U25-U28, U30: the wake drain (`board/wake.ts`) called directly with a fake `send` on a temp store.
  *
  * The board file lives under a mkdtemp root; HOME and WAYNE_BOTS_DIR point there, nothing touches ~/.wayne,
  * and nothing reaches the network. No HomeBinding is involved.
@@ -48,7 +48,7 @@ async function check(label, fn) {
 }
 
 try {
-	await check("U25: three pending wakes drain into one board-wake message, bodies cut at 1500, rows delivered, second drain silent", () => {
+	await check("U25: three pending wakes drain into one board-wake message, bodies cut at 1500, stay pending until branch holds them", () => {
 		const { db } = freshBoard();
 		createCard(db, BOTS, "trace-dev", { title: "Fix CI flake", owner: "alfred" });
 		updateCard(db, BOTS, "trace-dev", 1, { status: "waiting" });
@@ -72,32 +72,50 @@ try {
 		ok(!message.content.includes("x".repeat(1501)), "comment body must be cut at 1500 chars");
 		ok(message.content.includes("board_show 1"));
 		deepStrictEqual(first, { state: "delivered", delivered: message.details.eventIds });
-		strictEqual(pendingWakes(db, "alfred").length, 0);
+		strictEqual(pendingWakes(db, "alfred").length, 3, "fresh rows stay pending until seen in branch");
 
 		const second = drainWakes(db, "alfred", send, sent, noSeen);
-		strictEqual(calls.length, 1, "second drain must not send");
+		strictEqual(calls.length, 1, "second drain with same sent must not send");
 		deepStrictEqual(second, { state: "idle-empty", delivered: [] });
+		strictEqual(pendingWakes(db, "alfred").length, 3, "in-flight rows stay pending while branch is empty");
+
+		const third = drainWakes(db, "alfred", send, sent, () => new Set(ids));
+		strictEqual(calls.length, 1, "third drain with branch holding ids must not send");
+		deepStrictEqual(third, { state: "idle-empty", delivered: [] });
+		strictEqual(pendingWakes(db, "alfred").length, 0, "rows are delivered once branch holds them");
+
+		const fourth = drainWakes(db, "alfred", send, sent, noSeen);
+		strictEqual(calls.length, 1);
+		deepStrictEqual(fourth, { state: "idle-empty", delivered: [] });
 		db.close();
 	});
 
-	await check("U26: send then a failed mark leaves ids in sent; next drain with the lock released marks without a second send", () => {
+	await check("U26: send then a failed ack (busy lock) leaves rows pending; next drain with lock released marks without a second send", () => {
 		const { root, db } = freshBoard(100);
 		createCard(db, BOTS, "trace-dev", { title: "Rotate token", owner: "alfred" });
+		const ids = pendingWakes(db, "alfred").map((r) => r.wakeId);
+		strictEqual(ids.length, 1);
+
 		const other = openBoard({ root, busyTimeoutMs: 100, create: false });
 		const { calls, send } = fakeSend();
 		const sent = new Set();
 
-		other.exec("BEGIN IMMEDIATE");
-		throws(() => drainWakes(db, "alfred", send, sent, noSeen), /locked|BUSY/i);
-		strictEqual(calls.length, 1, "send ran before the mark failed");
-		const ids = pendingWakes(db, "alfred").map((r) => r.wakeId);
-		strictEqual(ids.length, 1);
+		const first = drainWakes(db, "alfred", send, sent, noSeen);
+		strictEqual(calls.length, 1);
+		strictEqual(first.state, "delivered");
 		deepStrictEqual([...sent], ids);
+		strictEqual(pendingWakes(db, "alfred").length, 1);
+
+		const branchSeen = () => new Set(ids);
+		other.exec("BEGIN IMMEDIATE");
+		throws(() => drainWakes(db, "alfred", send, sent, branchSeen), /locked|BUSY/i);
+		strictEqual(calls.length, 1, "failed ack must not send");
+		strictEqual(pendingWakes(db, "alfred").length, 1);
 		other.exec("ROLLBACK");
 
-		const res = drainWakes(db, "alfred", send, sent, noSeen);
-		strictEqual(calls.length, 1, "retry must not send again");
-		strictEqual(res.state, "delivered");
+		const res = drainWakes(db, "alfred", send, sent, branchSeen);
+		strictEqual(calls.length, 1, "retry after lock release must not send again");
+		deepStrictEqual(res, { state: "idle-empty", delivered: [] });
 		strictEqual(pendingWakes(db, "alfred").length, 0);
 		other.close();
 		db.close();
@@ -127,7 +145,7 @@ try {
 		const res = drainWakes(db, "alfred", send, new Set(), seen);
 		strictEqual(calls.length, 0);
 		strictEqual(seenCalls, 1);
-		strictEqual(res.state, "delivered");
+		deepStrictEqual(res, { state: "idle-empty", delivered: [] });
 		strictEqual(pendingWakes(db, "alfred").length, 0);
 
 		const emptyCalls = { n: 0 };
@@ -148,18 +166,47 @@ try {
 		const eventId = Number(
 			db.prepare("INSERT INTO board_events (card_id, kind, actor, comment_id, payload, created_at) VALUES (?, 'future', 'trace-dev', NULL, '{}', ?)").run(cardId, at).lastInsertRowid,
 		);
-		db.prepare("INSERT INTO wakes (event_id, target_bot, card_id, created_at) VALUES (?, 'alfred', ?, ?)").run(eventId, cardId, at);
+		const wakeId = Number(
+			db.prepare("INSERT INTO wakes (event_id, target_bot, card_id, created_at) VALUES (?, 'alfred', ?, ?)").run(eventId, cardId, at).lastInsertRowid,
+		);
 
 		const rows = pendingWakes(db, "alfred");
 		const text = renderWake(rows);
 		ok(text.split("\n").includes(`#1 [open] "Future kind" (owner alfred): event future by trace-dev`), text);
 
 		const { calls, send } = fakeSend();
-		const res = drainWakes(db, "alfred", send, new Set(), noSeen);
+		const sent = new Set();
+		const res = drainWakes(db, "alfred", send, sent, noSeen);
 		strictEqual(calls.length, 1);
 		strictEqual(res.state, "delivered");
 		deepStrictEqual(res.delivered, [eventId]);
+
+		const ack = drainWakes(db, "alfred", send, sent, () => new Set([wakeId]));
+		strictEqual(calls.length, 1);
+		deepStrictEqual(ack, { state: "idle-empty", delivered: [] });
 		strictEqual(pendingWakes(db, "alfred").length, 0);
+		db.close();
+	});
+
+	await check("U30: D13 crash window — unpersisted send stays pending and a fresh sent set re-sends once", () => {
+		const { db } = freshBoard();
+		createCard(db, BOTS, "trace-dev", { title: "Check logs", owner: "alfred" });
+		updateCard(db, BOTS, "trace-dev", 1, { status: "working" });
+		const ids = pendingWakes(db, "alfred").map((r) => r.wakeId);
+		strictEqual(ids.length, 2);
+
+		const { calls, send } = fakeSend();
+		const first = drainWakes(db, "alfred", send, new Set(), noSeen);
+		strictEqual(calls.length, 1);
+		strictEqual(first.state, "delivered");
+		deepStrictEqual(calls[0].message.details.wakeIds, ids);
+		strictEqual(pendingWakes(db, "alfred").length, 2, "rows stay pending when branch never receives the message");
+
+		const second = drainWakes(db, "alfred", send, new Set(), noSeen);
+		strictEqual(calls.length, 2, "new binding with fresh sent set and empty branch must re-send once");
+		strictEqual(second.state, "delivered");
+		deepStrictEqual(calls[1].message.details.wakeIds, ids);
+		strictEqual(pendingWakes(db, "alfred").length, 2);
 		db.close();
 	});
 } finally {

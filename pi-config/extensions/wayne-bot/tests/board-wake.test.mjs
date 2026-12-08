@@ -62,8 +62,14 @@ const until = async (pred, ms = 6000) => {
 	}
 };
 
-/** A fake main session in `cwd`: an idle flag, a settable id, and a branch the test controls. */
-function makeCtx({ cwd, id, idle = true, branch = [] }) {
+/**
+ * A fake main session in `cwd`: an idle flag, a settable id, and a branch the test controls. A sent `custom_message`
+ * reaches the branch only while `persists` is true, as omp appends it when the triggered run starts; a send made while
+ * `persists` is false waits in `pendingAppend` and joins the branch on the first read once it is true.
+ */
+function makeCtx({ cwd, id, idle = true, branch = [], persists = true }) {
+	const session = { branch, persists, pendingAppend: [] };
+	fakeSession = session;
 	let sessionId = id;
 	const ctx = {
 		agent: { kind: "main" },
@@ -71,7 +77,10 @@ function makeCtx({ cwd, id, idle = true, branch = [] }) {
 		sessionManager: {
 			getSessionId: () => sessionId,
 			getCwd: () => ctx.cwd,
-			getBranch: () => branch,
+			getBranch: () => {
+				if (session.persists) session.branch.push(...session.pendingAppend.splice(0));
+				return session.branch;
+			},
 		},
 		isIdle: () => idle,
 		appendEntry: () => {},
@@ -81,9 +90,11 @@ function makeCtx({ cwd, id, idle = true, branch = [] }) {
 	return ctx;
 }
 
-// The send log: `configureHome` is process-wide, so every home send in this file lands here.
+// The send log: `configureHome` is process-wide, so every home send in this file lands here. Each successful send
+// goes to the session of the latest `makeCtx`, where it waits to be appended (see `makeCtx`).
 let sent = [];
 let failNextSend = false;
+let fakeSession;
 configureHome({
 	send: (message, options) => {
 		if (failNextSend) {
@@ -91,6 +102,7 @@ configureHome({
 			throw new Error("send exploded");
 		}
 		sent.push({ message, options });
+		fakeSession.pendingAppend.push({ type: "custom_message", customType: message.customType, details: message.details });
 	},
 	status: () => {},
 });
@@ -144,10 +156,11 @@ try {
 			strictEqual(options.triggerTurn, true);
 			deepStrictEqual(message.details.wakeIds, ids);
 			strictEqual(message.details.eventIds.length, 3);
-			strictEqual(pendingWakes(db, "alfred").length, 0, "all three rows delivered");
+			strictEqual(pendingWakes(db, "alfred").length, 3, "sent but not delivered until the branch holds the message");
 
 			await tick(new Date(), ctx);
 			strictEqual(sent.length, 1, "the next tick sends zero messages");
+			strictEqual(pendingWakes(db, "alfred").length, 0, "all three rows delivered once the branch holds the message");
 		} finally {
 			db.close();
 			releaseHome();
@@ -184,8 +197,12 @@ try {
 			onAgentEnd({ messages: [] }, ctx);
 			await until(() => sent.length === 1);
 			strictEqual(sent.length, 1);
-			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered after the turn ends");
 			deepStrictEqual(sent[0].message.details.wakeIds, ids);
+			strictEqual(pendingWakes(db, "alfred").length, 1, "sent, not yet delivered");
+
+			onAgentEnd({ messages: [] }, ctx);
+			await until(() => pendingWakes(db, "alfred").length === 0);
+			strictEqual(sent.length, 1, "the next turn end marks the persisted message delivered and sends nothing");
 		} finally {
 			db.close();
 			releaseHome();
@@ -236,37 +253,43 @@ try {
 			strictEqual(sent.length, 0);
 
 			await tick(new Date(), ctx);
-			strictEqual(sent.length, 1, "the next tick delivers once");
-			strictEqual(pendingWakes(db, "alfred").length, 0);
+			strictEqual(sent.length, 1, "the next tick sends once");
 			strictEqual(homeError(), undefined, "the board error is gone");
+			strictEqual(pendingWakes(db, "alfred").length, 1, "sent, awaiting the branch");
+
+			await tick(new Date(), ctx);
+			strictEqual(sent.length, 1, "the following tick sends nothing more");
+			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered once the branch holds the message");
 		} finally {
 			db.close();
 			releaseHome();
 		}
 	});
 
-	await check("U17: a board locked by another connection defers the drain; releasing the lock and a tick deliver once", async () => {
+	await check("U17: a board locked during the acknowledging drain keeps rows pending with the busy error; releasing the lock and a tick deliver with no second send", async () => {
 		reset();
 		const db = writer();
 		const locker = openBoard({ busyTimeoutMs: 100, create: false });
 		try {
 			seedCard(db, "Locked");
 			strictEqual(pendingWakes(db, "alfred").length, 1);
-			locker.exec("BEGIN IMMEDIATE");
 
 			const ctx = makeCtx({ cwd: alfredFolder, id: "u17" });
 			await syncHome(ctx);
-			// the drain reads and sends; its mark is the write that the lock refuses
-			await until(() => /locked|busy/i.test(homeError() ?? ""));
-			ok(/locked|busy/i.test(homeError()), `homeError: ${homeError()}`);
-			strictEqual(sent.length, 1, "one send while the board is locked");
+			strictEqual(sent.length, 1, "the bind sends once; the branch now holds the message");
+			strictEqual(pendingWakes(db, "alfred").length, 1, "sent, not yet acknowledged");
+
+			locker.exec("BEGIN IMMEDIATE");
+			await tick(new Date(), ctx);
+			// the acknowledging drain's mark is the write that the lock refuses
+			ok(/locked|busy/i.test(homeError() ?? ""), `homeError: ${homeError()}`);
+			strictEqual(sent.length, 1, "no second send while the board is locked");
 			strictEqual(pendingWakes(db, "alfred").length, 1, "rows still pending: the mark was refused");
 
 			locker.exec("ROLLBACK");
 			await tick(new Date(), ctx);
-			strictEqual(sent.length, 1, "the tick marks the sent row delivered without a second send");
+			strictEqual(homeError(), undefined, "the busy error is gone");
 			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered once the lock is released");
-			await tick(new Date(), ctx);
 			strictEqual(sent.length, 1, "zero further sends");
 		} finally {
 			locker.close();
@@ -316,11 +339,13 @@ try {
 			const db = writer();
 			try {
 				seedCard(db, "Bell clash");
-				const res = await syncHome(makeCtx({ cwd: alfredFolder, id: "u23b" }));
+				const ctx = makeCtx({ cwd: alfredFolder, id: "u23b" });
+				const res = await syncHome(ctx);
 				strictEqual(res.bound?.slug, "alfred", "the home still binds with the bell held");
 				ok(homeError()?.includes("already in use"), `homeError: ${homeError()}`);
 				// the bind's own drain runs after the failed listen: it must not clear the bell error
-				await until(() => sent.length === 1);
+				strictEqual(sent.length, 1, "the bind's drain sent");
+				await tick(new Date(), ctx);
 				strictEqual(pendingWakes(db, "alfred").length, 0, "the drain still delivered");
 				ok(homeError()?.includes("already in use"), `bell error survived the drain: ${homeError()}`);
 			} finally {
@@ -360,6 +385,41 @@ try {
 		strictEqual(reply.kind, "answered", JSON.stringify(reply));
 		ok(!homeError()?.includes("already in use"), homeError());
 		releaseHome();
+	});
+
+	await check("U31: a send the session never persists is re-sent once by the next binding; the persisted message then delivers on a tick with no further send", async () => {
+		reset();
+		const db = writer();
+		try {
+			seedCard(db, "Crash window");
+			const ids = pendingWakes(db, "alfred").map((r) => r.wakeId);
+			strictEqual(ids.length, 1);
+
+			const first = makeCtx({ cwd: alfredFolder, id: "u31a", persists: false });
+			await syncHome(first);
+			strictEqual(sent.length, 1, "the bind sends once");
+			await tick(new Date(), first);
+			strictEqual(sent.length, 1, "a tick sends nothing: this binding already sent the id");
+			strictEqual(pendingWakes(db, "alfred").length, 1, "rows pending: the branch never held the message");
+			releaseHome();
+
+			// the new binding starts on an empty branch; its recorder does not append yet
+			const second = makeCtx({ cwd: alfredFolder, id: "u31b", persists: false });
+			await syncHome(second);
+			strictEqual(sent.length, 2, "the new binding re-sends exactly once");
+			deepStrictEqual(sent[1].message.details.wakeIds, ids);
+			await tick(new Date(), second);
+			strictEqual(sent.length, 2, "a tick sends nothing: the new binding already sent the id");
+			strictEqual(pendingWakes(db, "alfred").length, 1, "rows pending: the branch does not hold the message yet");
+
+			fakeSession.persists = true;
+			await tick(new Date(), second);
+			strictEqual(sent.length, 2, "the tick that finds the appended message sends nothing");
+			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered once the branch holds the message");
+		} finally {
+			db.close();
+			releaseHome();
+		}
 	});
 } finally {
 	releaseHome();
