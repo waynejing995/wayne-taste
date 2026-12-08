@@ -5,7 +5,6 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { InboxError, parseYaml, readTsv } from "../inbox/cli/ledger.ts";
 import { BotConfigError, BotNotFound, botsRoot, createBot, expandHome, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
@@ -166,7 +165,3 @@ export async function main(argv: string[]): Promise<number> {
 	}
 }
 
-// `bin/bot` runs this file directly; a test importing it never runs main.
-const self = fileURLToPath(import.meta.url);
-const entry = process.argv[1] ? path.resolve(process.argv[1]) : undefined;
-if (entry && (entry === self || (fs.existsSync(entry) && fs.realpathSync(entry) === self))) process.exitCode = await main(process.argv.slice(2));

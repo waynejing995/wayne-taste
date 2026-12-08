@@ -19,6 +19,7 @@ export const groups = [
 	{ label: "bot home", script: join(root, "tests", "home.test.mjs"), local: false, isolated: true },
 	{ label: "bot identity", script: join(root, "tests", "identity.test.mjs"), local: false },
 	{ label: "bot identity live", script: join(root, "tests", "identity-live.test.mjs"), local: true },
+	{ label: "bot load live", script: join(root, "tests", "load-live.test.mjs"), local: true },
 	{ label: "bot lease", script: join(root, "tests", "lease.test.mjs"), local: false, isolated: true },
 	{ label: "package load", script: join(root, "tests", "load.test.mjs"), local: false, isolated: true },
 	{ label: "inbox jobs", script: join(root, "inbox", "tests", "jobs.test.mjs"), local: false },
