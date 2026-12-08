@@ -129,6 +129,7 @@ function planSplit(text: string): { targetText: string; half: string; split: Rul
 	const targetText = replaceBlock(text, "teams_watch", TEAMS_HEADER, "");
 	let cut = 0;
 	while (cut < text.length && cut < targetText.length && text.charCodeAt(cut) === targetText.charCodeAt(cut)) cut++;
+	if (cut > 0 && text.charCodeAt(cut - 1) !== 10) cut = text.lastIndexOf("\n", cut - 1) + 1;
 	const half = text.slice(cut, cut + (text.length - targetText.length));
 	if (targetText.slice(0, cut) + half + targetText.slice(cut) !== text) throw new InboxError("rules.yaml: the teams_watch split did not reassemble");
 	const rest = targetText.slice(cut);
@@ -141,12 +142,23 @@ function planSplit(text: string): { targetText: string; half: string; split: Rul
 
 /** The split must hold only `teams_watch` on the source side and change no other key on the target side. */
 function checkSplitYaml(text: string, half: string, targetText: string): void {
-	const halfKeys = Object.keys((parseYaml(half) ?? {}) as Record<string, unknown>);
+	const parseSide = (yamlText: string, side: string): Record<string, unknown> => {
+		try {
+			const parsed = parseYaml(yamlText) ?? {};
+			if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+				throw new InboxError(`rules.yaml: ${side} must be a mapping`);
+			return parsed as Record<string, unknown>;
+		} catch (err) {
+			if (err instanceof InboxError) throw err;
+			throw new InboxError(`rules.yaml: failed to parse ${side}: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	};
+	const halfKeys = Object.keys(parseSide(half, "the teams_watch half"));
 	if (halfKeys.length !== 1 || halfKeys[0] !== "teams_watch")
 		throw new InboxError(`rules.yaml: the teams_watch half must hold only teams_watch, got [${halfKeys.join(", ")}]`);
-	const want = { ...((parseYaml(text) ?? {}) as Record<string, unknown>) };
+	const want = { ...parseSide(text, "source") };
 	delete want.teams_watch;
-	const got = (parseYaml(targetText) ?? {}) as Record<string, unknown>;
+	const got = parseSide(targetText, "the target half");
 	if (JSON.stringify(want) !== JSON.stringify(got)) throw new InboxError("rules.yaml: the split would change another section");
 }
 

@@ -46,14 +46,13 @@ schedule:
     enabled: true
     quiet: true
     every: 5
-
-# Teams watches to resume in a new session. Written by the m365 extension on every start / stop / interval change.
+# Teams watches to resume in a new session. Written by the m365 extension on every start, stop and interval change.
 teams_watch:
   chats:
     - chat_id: "19:meeting_x"
       label: Team chat
 
-# Agent sessions to watch, written by the inbox probe.
+# Agent sessions to watch (inbox agent add/close; the probe reads this list).
 agent_watch:
   - session: abc
     place: trace
@@ -207,6 +206,7 @@ const refusalCases = [
 	["--to is the source", null, /is the source inbox/, { to: "__source__" }],
 	["the source has no rules.yaml", (f) => rmSync(join(f.legacy, "rules.yaml")), /no rules\.yaml/, { to: undefined }],
 	["an entry is unclassified", (f) => writeFileSync(join(f.legacy, "weird.txt"), "x"), /unclassified entry weird\.txt/, { to: undefined }],
+	["rules.yaml has invalid YAML in the teams_watch block", (f) => writeFileSync(join(f.legacy, "rules.yaml"), "schedule: []\nteams_watch:\n  chats: [unclosed\n"), /rules\.yaml/, { to: undefined }],
 ];
 for (const [label, prepare, re, opt] of refusalCases) {
 	await check(`U31: refuses when ${label}, changing nothing`, async () => {
@@ -306,12 +306,46 @@ await check("U39: migrate then rollback with no write in between restores every 
 		const half = readFileSync(join(legacy, "rules.yaml"), "utf8");
 		ok(half.startsWith("# Teams watches"), half);
 		deepStrictEqual(Object.keys(parseYaml(half)), ["teams_watch"], "the legacy half must hold only teams_watch");
-		ok(!("teams_watch" in parseYaml(readFileSync(join(target, "rules.yaml"), "utf8"))), "the target must not hold teams_watch");
+		const targetRulesText = readFileSync(join(target, "rules.yaml"), "utf8");
+		ok(!("teams_watch" in parseYaml(targetRulesText)), "the target must not hold teams_watch");
+		ok(targetRulesText.includes("# Agent sessions to watch (inbox agent add/close; the probe reads this list)."), targetRulesText);
 		await rollbackInbox("alfred", { root });
 		strictEqual(readFileSync(join(legacy, "rules.yaml"), "utf8"), rulesBefore, "rules.yaml must be byte-equal");
 		strictEqual(readFileSync(join(root, "alfred", "bot.yaml"), "utf8"), yamlBefore.alfred);
 		strictEqual(readFileSync(join(root, "wayne", "bot.yaml"), "utf8"), yamlBefore.wayne);
 		deepStrictEqual(tree(legacy), legacyBefore, "every source byte must be restored");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("U39b: line-start back-off when the text after the teams_watch block starts with '# T'", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	const target = join(root, "alfred", "inbox");
+	const rules = `schedule:
+  - name: github-prs
+    every: 5
+# Teams watches to resume in a new session. Written by the m365 extension on every start, stop and interval change.
+teams_watch:
+  chats:
+    - chat_id: "19:meeting_x"
+      label: Team chat
+# Tracked agent sessions.
+agent_watch:
+  - session: abc
+    place: trace
+`;
+	try {
+		writeFileSync(join(legacy, "rules.yaml"), rules);
+		await migrateInbox("alfred", { root });
+		const half = readFileSync(join(legacy, "rules.yaml"), "utf8");
+		ok(half.startsWith("# Teams watches"), half);
+		deepStrictEqual(Object.keys(parseYaml(half)), ["teams_watch"], "the legacy half must hold only teams_watch");
+		const targetRulesText = readFileSync(join(target, "rules.yaml"), "utf8");
+		ok(!("teams_watch" in parseYaml(targetRulesText)), "the target must not hold teams_watch");
+		ok(targetRulesText.includes("# Tracked agent sessions."), targetRulesText);
+		await rollbackInbox("alfred", { root });
+		strictEqual(readFileSync(join(legacy, "rules.yaml"), "utf8"), rules, "rules.yaml must be byte-equal");
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
