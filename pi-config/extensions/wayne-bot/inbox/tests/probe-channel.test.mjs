@@ -2,8 +2,8 @@
  * The agent probe's personal-channel routing (inbox/cli/probe.ts): with a `mode: personal` channel in rules.yaml,
  * each changed session's progress goes to its own thread, not the self-chat digest.
  *
- * Offline and deterministic: the Teams send is a mock behind the real teamsSender, WAYNE_INBOX_DIR is a temp
- * directory, and nothing reaches Graph.
+ * Offline and deterministic: the Teams send is a mock behind the real teamsSender, WAYNE_INBOX_DIR (the m365
+ * dir the personal channel is read from) is a temp directory, and nothing reaches Graph.
  *
  *   node inbox/tests/probe-channel.test.mjs
  */
@@ -16,7 +16,7 @@ import YAML from "yaml";
 
 // Point WAYNE_INBOX_DIR and HOME at a throwaway root before importing modules so no module-load read can touch live files.
 const BOOT_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-probe-channel-boot-"));
-const SAVED_ENV = { WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR, HOME: process.env.HOME };
+const SAVED_ENV = { WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR, WAYNE_BOT_INBOX: process.env.WAYNE_BOT_INBOX, HOME: process.env.HOME };
 process.env.WAYNE_INBOX_DIR = BOOT_ROOT;
 process.env.HOME = path.join(BOOT_ROOT, "home");
 
@@ -98,9 +98,13 @@ function makeFixture(dir) {
 			f.agents[name] = { behaviour, fields };
 			const rows = Object.entries(f.agents).map(([n, a]) => ({ name: n, mux: "tern", pane: "1", host: "local", result: "", ...a.fields }));
 			const rules = { agents: { "*": [{ action: "notify", tag: "agent" }] }, agent_watch: rows };
-			if (f.personal)
-				rules.teams_watch = { chats: [], channels: [{ channel: "personal-fixture", team_id: TEAM, channel_id: CHANNEL, mode: "personal", policy: "", ...(f.board ? { board: f.board } : {}) }] };
+			const channel = { chats: [], channels: [{ channel: "personal-fixture", team_id: TEAM, channel_id: CHANNEL, mode: "personal", policy: "", ...(f.board ? { board: f.board } : {}) }] };
+			// teams_watch is m365's section: personalChannel reads it from the m365 dir (WAYNE_INBOX_DIR), not the bot store.
+			if (f.personal) rules.teams_watch = channel;
 			fs.writeFileSync(path.join(dir, "rules.yaml"), YAML.stringify(rules));
+			const m365Rules = path.join(process.env.WAYNE_INBOX_DIR, "rules.yaml");
+			if (m365Rules !== path.join(dir, "rules.yaml"))
+				fs.writeFileSync(m365Rules, YAML.stringify(f.personal ? { teams_watch: channel } : {}));
 		},
 		run(sender = teamsSender(fakeTransport(f))) {
 			return probeAgents(store, {
@@ -356,6 +360,24 @@ try {
 			const probe = async () => ({ alive: true, agent: "omp", agent_pid: 1, session: "/s.jsonl", smtime: T0, state: "", waiting: false, text: "", rmtime: 0, rstatus: "", now: T0 });
 			await addAgent(f.store, { name: "tau", mux: "tern", pane: "9", thread: "   " }, probe);
 			strictEqual(readAgents(f.store).find((a) => a.name === "tau")?.thread, undefined);
+		}),
+	);
+
+	await check("15b. the personal channel is read from the m365 dir even when the bot store has no teams_watch", () =>
+		withFixture(async (f) => {
+			// The bot store and the m365 dir are different directories here: teams_watch lives only in the m365 dir.
+			const botDir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-probe-channel-bot-"));
+			const bot = makeFixture(botDir);
+			try {
+				bot.watch("upsilon", ompLive, { thread: "thread-m365" });
+				fs.writeFileSync(path.join(botDir, "rules.yaml"), YAML.stringify({ agents: { "*": [{ action: "notify", tag: "agent" }] }, agent_watch: [{ name: "upsilon", mux: "tern", pane: "1", host: "local", result: "", thread: "thread-m365" }] }));
+				bot.seedCursor({});
+				await bot.run();
+				deepStrictEqual(bot.channelSends().map(threadOf), ["thread-m365"]);
+				strictEqual(bot.selfSends().length, 0, "routed from the m365 dir, not the bot store");
+			} finally {
+				fs.rmSync(botDir, { recursive: true, force: true });
+			}
 		}),
 	);
 

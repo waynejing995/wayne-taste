@@ -85,6 +85,7 @@ const savedEnv = {
 	WAYNE_BOTS_DIR: process.env.WAYNE_BOTS_DIR,
 	WAYNE_BOT: process.env.WAYNE_BOT,
 	WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR,
+	WAYNE_BOT_INBOX: process.env.WAYNE_BOT_INBOX,
 	INBOX_AGENT: process.env.INBOX_AGENT,
 	PATH: process.env.PATH,
 };
@@ -103,11 +104,11 @@ try {
 		const store = openStore(dir);
 		strictEqual(store.dir, dir);
 		strictEqual(store.file("cursors", "session-push.id"), join(dir, "cursors", "session-push.id"));
-		deepStrictEqual(store.env(), { WAYNE_INBOX_DIR: dir });
+		deepStrictEqual(store.env(), { WAYNE_BOT_INBOX: dir });
 		throws(() => openStore("rel/dir"), (e) => e instanceof InboxError && /absolute/.test(e.message));
 	});
 
-	await check("U32: cliStore precedence (--bot > WAYNE_INBOX_DIR > default bot) and missing default BotNotFound", () => {
+	await check("U32: cliStore precedence (--bot > WAYNE_BOT_INBOX > WAYNE_INBOX_DIR > default bot) and missing default BotNotFound", () => {
 		const botsDir = join(tmp, "bots");
 		const homeDir = join(tmp, "home-u32");
 		mkdirSync(homeDir, { recursive: true });
@@ -115,6 +116,7 @@ try {
 		process.env.WAYNE_BOTS_DIR = botsDir;
 		delete process.env.WAYNE_BOT;
 		delete process.env.WAYNE_INBOX_DIR;
+		delete process.env.WAYNE_BOT_INBOX;
 
 		throws(
 			() => cliStore({}),
@@ -128,8 +130,11 @@ try {
 		process.env.WAYNE_INBOX_DIR = envInbox;
 		strictEqual(cliStore({ bot: "two" }).dir, two.inbox, "--bot overrides WAYNE_INBOX_DIR");
 		strictEqual(cliStore({}).dir, envInbox, "WAYNE_INBOX_DIR overrides default bot");
+		process.env.WAYNE_BOT_INBOX = join(tmp, "bot-inbox-first");
+		strictEqual(cliStore({}).dir, process.env.WAYNE_BOT_INBOX, "WAYNE_BOT_INBOX overrides WAYNE_INBOX_DIR");
 
 		delete process.env.WAYNE_INBOX_DIR;
+		delete process.env.WAYNE_BOT_INBOX;
 		strictEqual(cliStore({}).dir, wayne.inbox, "falls back to default bot");
 	});
 
@@ -174,7 +179,7 @@ try {
 		strictEqual(readTsv(storeB.file("ledger.tsv"))[0]?.note, "fast-b");
 	});
 
-	await check("U32: shell and headless prompt jobs for B see WAYNE_INBOX_DIR === B.inbox and bin/ first on PATH", async () => {
+	await check("U32: shell and headless prompt jobs for B see WAYNE_BOT_INBOX === B.inbox and bin/ first on PATH", async () => {
 		const dirB = join(tmp, "child-b");
 		const fakeBin = join(tmp, "fake-omp-bin");
 		const decoyBin = join(tmp, "decoy-bin");
@@ -184,7 +189,7 @@ try {
 		const storeB = openStore(dirB);
 
 		const fakeOmp = join(fakeBin, "omp");
-		writeFileSync(fakeOmp, '#!/usr/bin/env node\nconsole.log(JSON.stringify({ dir: process.env.WAYNE_INBOX_DIR, path0: (process.env.PATH || "").split(":")[0] }));\n');
+		writeFileSync(fakeOmp, '#!/usr/bin/env node\nconsole.log(JSON.stringify({ dir: process.env.WAYNE_BOT_INBOX, m365: process.env.WAYNE_INBOX_DIR, path0: (process.env.PATH || "").split(":")[0] }));\n');
 		chmodSync(fakeOmp, 0o755);
 
 		// A decoy watch-prs.sh earlier on PATH must be shadowed by wayne-bot/bin/
@@ -203,7 +208,7 @@ try {
 				enabled: true,
 				every: 1,
 				next_fire: dueAt,
-				action: { kind: "shell", argv: ["node", "-e", 'console.log(JSON.stringify({ dir: process.env.WAYNE_INBOX_DIR, path0: (process.env.PATH || "").split(":")[0] }))'] },
+				action: { kind: "shell", argv: ["node", "-e", 'console.log(JSON.stringify({ dir: process.env.WAYNE_BOT_INBOX, m365: process.env.WAYNE_INBOX_DIR, path0: (process.env.PATH || "").split(":")[0] }))'] },
 			},
 			{
 				name: "prompt-env",
@@ -221,13 +226,14 @@ try {
 		strictEqual(rows.length, 2);
 		for (const row of rows) {
 			const parsed = JSON.parse(row.note);
-			strictEqual(parsed.dir, storeB.dir, `${row.key} saw WAYNE_INBOX_DIR === B.inbox`);
+			strictEqual(parsed.dir, storeB.dir, `${row.key} saw WAYNE_BOT_INBOX === B.inbox`);
+			strictEqual(parsed.m365, join(tmp, "unrelated-parent-env"), `${row.key} kept the inherited WAYNE_INBOX_DIR`);
 			strictEqual(parsed.path0, BIN_DIR, `${row.key} saw wayne-bot/bin first on PATH`);
 		}
 		strictEqual(readJobs(storeB).length, 2);
 	});
 
-	await check("U33: source scan verifies zero inboxDir/inboxFile, zero delivery DIR, and WAYNE_INBOX_DIR confined to cliStore & InboxStore.env", () => {
+	await check("U33: source scan verifies zero inboxDir/inboxFile, zero delivery DIR, WAYNE_BOT_INBOX confined to cliStore & InboxStore.env, and WAYNE_INBOX_DIR confined to cliStore & m365Dir", () => {
 		const tsFiles = walkTsFiles(WAYNE_BOT);
 		ok(tsFiles.length > 10);
 		for (const file of tsFiles) {
@@ -246,9 +252,18 @@ try {
 					if (rel !== "inbox/cli/store.ts") {
 						throw new Error(`${rel}:${lineno} reads process.env.WAYNE_INBOX_DIR outside store.ts: ${line.trim()}`);
 					}
+					const m365Start = text.indexOf("export function m365Dir");
 					const cliStart = text.indexOf("export function cliStore");
 					const pos = text.indexOf(line);
-					ok(cliStart >= 0 && pos > cliStart, `${rel}:${lineno} reads process.env.WAYNE_INBOX_DIR outside cliStore()`);
+					ok((m365Start >= 0 && pos > m365Start && pos < cliStart) || (cliStart >= 0 && pos > cliStart), `${rel}:${lineno} reads process.env.WAYNE_INBOX_DIR outside m365Dir() and cliStore()`);
+				}
+				if (line.includes("process.env.WAYNE_BOT_INBOX")) {
+					if (rel !== "inbox/cli/store.ts") {
+						throw new Error(`${rel}:${lineno} reads process.env.WAYNE_BOT_INBOX outside store.ts: ${line.trim()}`);
+					}
+					const cliStart = text.indexOf("export function cliStore");
+					const pos = text.indexOf(line);
+					ok(cliStart >= 0 && pos > cliStart, `${rel}:${lineno} reads process.env.WAYNE_BOT_INBOX outside cliStore()`);
 				}
 				if (/\bWAYNE_INBOX_DIR\s*:/.test(line)) {
 					if (rel !== "inbox/cli/store.ts") {
@@ -258,6 +273,15 @@ try {
 					const cliStart = text.indexOf("export function cliStore");
 					const pos = text.indexOf(line);
 					ok(openStart >= 0 && pos > openStart && pos < cliStart, `${rel}:${lineno} has WAYNE_INBOX_DIR key outside InboxStore.env()`);
+				}
+				if (/\bWAYNE_BOT_INBOX\s*:/.test(line)) {
+					if (rel !== "inbox/cli/store.ts") {
+						throw new Error(`${rel}:${lineno} has WAYNE_BOT_INBOX object key outside store.ts: ${line.trim()}`);
+					}
+					const openStart = text.indexOf("export function openStore");
+					const cliStart = text.indexOf("export function cliStore");
+					const pos = text.indexOf(line);
+					ok(openStart >= 0 && pos > openStart && pos < cliStart, `${rel}:${lineno} has WAYNE_BOT_INBOX key outside InboxStore.env()`);
 				}
 			});
 		}

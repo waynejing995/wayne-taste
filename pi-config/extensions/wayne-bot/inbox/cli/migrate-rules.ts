@@ -5,7 +5,7 @@
  * fills in. Anything older is rewritten from the template. The watched-chats prompt never read unwatched chats,
  * so only that family gets backfill_since for its first all-chat scan; the job keeps the rest of the user's config.
  *
- * `inbox rules-migrate` is the way to run this; it honours WAYNE_INBOX_DIR.
+ * `inbox rules-migrate` is the way to run this; it honours WAYNE_BOT_INBOX (WAYNE_INBOX_DIR as fallback).
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
