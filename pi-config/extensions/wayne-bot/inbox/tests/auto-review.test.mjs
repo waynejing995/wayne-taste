@@ -69,6 +69,24 @@ const cases = [
 		"**Correction: this comment replaces my earlier summary (issuecomment-111).** ",
 		"abcdef0",
 	],
+	[
+		"previous CRITICAL not fully fixed is critical",
+		"The previous CRITICAL is not fully fixed.\n",
+		"critical",
+		"Multi-source auto-review @ abcdef0\n\n",
+	],
+	[
+		"previous CRITICAL not yet been addressed is critical",
+		"The previous CRITICAL has not yet been addressed.\n",
+		"critical",
+		"Multi-source auto-review @ abcdef0\n\n",
+	],
+	[
+		"previous CRITICAL partially resolved is critical",
+		"The previous CRITICAL is partly resolved.\n",
+		"critical",
+		"Multi-source auto-review @ abcdef0\n\n",
+	],
 ];
 
 let failed = 0;

@@ -73,7 +73,11 @@ const IS_ARE_OPEN = /\b(?:is|are)\s+(?:\w+\s+)?(?:open|present|unresolved|unaddr
 const RESOLVED_PREVIOUS_CRITICAL = /\bCRITICALs?\b/;
 const PREVIOUS_ROUND = /\b(?:previous|prior|earlier|last\s+round|rounds?[\s-]*[0-9]+)\b/i;
 const RESOLVED_VERB = /\b(?:resolved|fixed|addressed)\b/i;
-const NEGATED_RESOLVED = /\b(?:not|never)\s+(?:been\s+|yet\s+)?(?:resolved|fixed|addressed)\b/i;
+// Negated resolution: "not/never [yet|fully|completely|entirely] [been] [adverb] resolved/fixed/addressed"
+// (adverb before or after the auxiliary) and a partial resolution ("partially|partly resolved")
+// both mean the finding is NOT resolved, so its clause must not be stripped.
+const NEGATED_RESOLVED =
+	/\b(?:(?:not|never)\s+(?:(?:yet|fully|completely|entirely)\s+)?(?:been\s+)?(?:(?:yet|fully|completely|entirely)\s+)?(?:resolved|fixed|addressed)|(?:partially|partly)\s+(?:resolved|fixed|addressed))\b/i;
 
 const COMMIT_PATTERNS: readonly RegExp[] = [
 	/\breviewed\s+commit:?\s*`?([0-9a-f]{7,40})\b/i,
