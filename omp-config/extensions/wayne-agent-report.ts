@@ -1,6 +1,6 @@
 // Session reporter for omp sessions a coordinator may watch.
 //
-// A coordinator tails agent-events.jsonl under WAYNE_INBOX_DIR (else ~/.wayne/inbox).
+// A coordinator tails ~/.wayne/inbox/agent-events.jsonl (the host-wide events file).
 // This extension runs inside the omp session and appends one JSON line per state
 // change so the coordinator does not have to poll the pane. It reports for every
 // root UI session that runs in a mux pane (TERN_PANE, TMUX_PANE or HERDR_PANE_ID)
@@ -17,7 +17,7 @@ import path from "node:path";
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
-// Same as the m365 plugin's `inbox agent probe` (inbox/cli/probe.sh): last matching line; a `|` is the template, never a status.
+// Same as the wayne-bot tailer's status parse: last matching line; a `|` is the template, never a status.
 const STATUS_RE =
 	/^ *(?:[-*] )?(?:\*\*status(?:\*\*:?|:\*\*)|`status`:|`status:`|status:) *([a-z_][a-z_]*)/;
 const OPEN_RE = /^ *(?:[-*] )?(?:\*\*open(?:\*\*:?|:\*\*)|`open`:|`open:`|open:) *(.*)$/;
@@ -36,10 +36,7 @@ const [mux, pane] = (
 	] as const
 ).find(([, id]) => id) ?? ["", ""];
 
-const eventFile = path.join(
-	process.env.WAYNE_INBOX_DIR || path.join(os.homedir(), ".wayne", "inbox"),
-	"agent-events.jsonl",
-);
+const eventFile = path.join(os.homedir(), ".wayne", "inbox", "agent-events.jsonl");
 
 /** A turn end settles this long after agent_end, unless an agent_start (a retry, a new prompt) comes first. */
 const SETTLE_MS = 2500;

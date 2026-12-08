@@ -5,7 +5,7 @@
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -83,7 +83,14 @@ function events(file) {
 /** `pane`: `{ tern: "42" }` puts the session in that mux pane; none is a session outside any pane. */
 async function load({ watch, result, inbox, pane = {} } = {}) {
 	installTimers();
-	const dir = inbox || mkdtempSync(path.join(os.tmpdir(), "wayne-agent-report-"));
+	// The writer appends to $HOME/.wayne/inbox/agent-events.jsonl: a fresh home per load keeps loads apart,
+	// and a load given `inbox` shares that home with the load that made it.
+	const home = inbox || mkdtempSync(path.join(os.tmpdir(), "wayne-agent-report-"));
+	const dir = path.join(home, ".wayne", "inbox");
+	mkdirSync(dir, { recursive: true });
+	process.env.HOME = home;
+	// A stray WAYNE_INBOX_DIR must not move the events file: the tailer reads $HOME/.wayne/inbox only.
+	process.env.WAYNE_INBOX_DIR = path.join(home, "elsewhere");
 	if (watch === undefined) delete process.env.WAYNE_AGENT_WATCH;
 	else process.env.WAYNE_AGENT_WATCH = watch;
 	if (result === undefined) delete process.env.WAYNE_AGENT_RESULT;
@@ -92,7 +99,6 @@ async function load({ watch, result, inbox, pane = {} } = {}) {
 		if (pane[mux] === undefined) delete process.env[key];
 		else process.env[key] = pane[mux];
 	}
-	process.env.WAYNE_INBOX_DIR = dir;
 	const handlers = {};
 	const factory = (await import(EXT + "?" + ++n)).default;
 	factory({
@@ -101,7 +107,7 @@ async function load({ watch, result, inbox, pane = {} } = {}) {
 		},
 		events: { on() {} },
 	});
-	return { handlers, dir, file: path.join(dir, "agent-events.jsonl") };
+	return { handlers, dir, home, file: path.join(dir, "agent-events.jsonl") };
 }
 
 const ui = ctx(true);
@@ -115,7 +121,8 @@ await check("1. a session outside a pane with no name does not report: no handle
 
 await check("1b. an unnamed session in a mux pane reports, with an empty name and where it runs", async () => {
 	for (const [mux, id] of [["tern", "3440268804099"], ["tmux", "%7"], ["herdr", "h-12"]]) {
-		const { handlers, file } = await load({ pane: { [mux]: id } });
+		const { handlers, file, home } = await load({ pane: { [mux]: id } });
+		strictEqual(file, path.join(home, ".wayne", "inbox", "agent-events.jsonl"), "the host-wide events file under $HOME");
 		handlers.session_start({}, ui);
 		handlers.agent_start({}, ui);
 		handlers.agent_end(said("hello"), ui);
