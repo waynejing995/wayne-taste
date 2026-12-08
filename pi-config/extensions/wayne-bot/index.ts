@@ -11,6 +11,7 @@ import {
 	homeCtx,
 	homeError,
 	homeOwner,
+	liveCwd,
 	onAgentEnd,
 	releaseHome,
 	setCompacting,
@@ -53,7 +54,7 @@ function getHeartbeat(): Heartbeat {
 					label: `wayne-bot heartbeat ${bot?.slug ?? "unknown"}`,
 					pid: process.pid,
 					sessionId: ctx?.sessionManager?.getSessionId?.() ?? "",
-					cwd: ctx?.cwd ?? process.cwd(),
+					cwd: ctx ? liveCwd(ctx) : process.cwd(),
 					since: new Date().toISOString(),
 				});
 				return "owner" in res ? { owner: describeOwner(res.owner) } : res.lease;

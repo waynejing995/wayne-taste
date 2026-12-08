@@ -99,7 +99,7 @@ if (process.argv[2] === "--role") {
 	const ctx = {
 		agent: { kind: "main" },
 		cwd: bot.home,
-		sessionManager: { getSessionId: () => sessionId },
+		sessionManager: { getSessionId: () => sessionId, getCwd: () => ctx.cwd },
 		isIdle: () => true,
 		ui: { notify: () => {} },
 	};
@@ -200,7 +200,7 @@ function ctxFor(bot, { idle = true, id = "s1" } = {}) {
 	const ctx = {
 		agent: { kind: "main" },
 		cwd: bot.home,
-		sessionManager: { getSessionId: () => id },
+		sessionManager: { getSessionId: () => id, getCwd: () => ctx.cwd },
 		isIdle: () => idle,
 		ui: { notify: () => {} },
 	};

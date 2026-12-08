@@ -3,7 +3,7 @@
  * is that bot's home. Binds the `wayne-inbox:<inbox>` lease, watches that bot's inbox dir, delivers
  * `notify`/`do` ledger rows as `inbox` cards when idle and not compacting, and releases on leaving.
  *
- * Every consumer calls `await syncHome(ctx)` against live `ctx.cwd` before reading `homeBot()`, so a
+ * Every consumer calls `await syncHome(ctx)` against the live cwd (`sessionManager.getCwd()`) before reading `homeBot()`, so a
  * `/move` between bot folders never uses the previous bot's store, lease, or rows.
  */
 import * as fs from "node:fs";
@@ -66,6 +66,11 @@ export function homeError(): string | undefined {
 
 export function homeCtx(): ExtensionContext | undefined {
 	return lastCtx;
+}
+
+/** Live cwd for `ctx`: `sessionManager.getCwd()` reflects `/move` even on a cached `ctx`. */
+export function liveCwd(ctx: ExtensionContext): string {
+	return ctx.sessionManager.getCwd();
 }
 
 export function setCompacting(value: boolean): void {
@@ -170,7 +175,7 @@ function startWatcher(b: Binding): void {
 
 function flushBound(): void {
 	if (!binding || !lastCtx || !sendFn || compacting) return;
-	if (homeSlugFor(lastCtx.cwd) !== binding.bot.slug) {
+	if (homeSlugFor(liveCwd(lastCtx)) !== binding.bot.slug) {
 		void syncHome(lastCtx);
 		return;
 	}
@@ -205,7 +210,7 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 		if (binding.sessionId === sessionId) return { bound: binding.bot };
 		const b = binding;
 		closeLease(b.lease);
-		const res = await claimHome(b.bot, sessionId, ctx.cwd);
+		const res = await claimHome(b.bot, sessionId, liveCwd(ctx));
 		if (gen !== syncGen) {
 			if ("lease" in res) closeLease(res.lease);
 			if (binding === b) releaseBinding();
@@ -236,7 +241,7 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 		return { none: true };
 	}
 
-	const res = await claimHome(bot, sessionId, ctx.cwd);
+	const res = await claimHome(bot, sessionId, liveCwd(ctx));
 
 	if (gen !== syncGen) {
 		if ("lease" in res) closeLease(res.lease);
@@ -261,13 +266,13 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 }
 
 /**
- * Align the process's HomeBinding with `ctx.cwd`. Main interactive sessions only (`kind === "main"`
+ * Align the process's HomeBinding with live cwd. Main interactive sessions only (`kind === "main"`
  * and `hasUI !== false`). Releases a moved-away binding synchronously so stale bot state is never used.
  */
 export function syncHome(ctx: ExtensionContext): Promise<SyncHomeResult> {
 	if (ctx.agent?.kind !== "main" || ctx.hasUI === false) return Promise.resolve({ none: true });
 	lastCtx = ctx;
-	const slug = homeSlugFor(ctx.cwd);
+	const slug = homeSlugFor(liveCwd(ctx));
 	const sessionId = ctx.sessionManager?.getSessionId?.() ?? "";
 
 	if (binding && binding.bot.slug !== slug) {
@@ -313,6 +318,10 @@ export type TurnDelivery = "sent" | "waiting" | "no-home";
 /** Offer one waiting fire to this process's home. Sends only after the running mark applied. */
 export function deliverTurn(bot: BotProfile, job: Job, fire: string, ctx: ExtensionContext = lastCtx!): TurnDelivery {
 	if (!binding || binding.bot.slug !== bot.slug || job.turn_fire?.fire !== fire) return "no-home";
+	if (ctx && homeSlugFor(liveCwd(ctx)) !== binding.bot.slug) {
+		void syncHome(ctx);
+		return "no-home";
+	}
 	if (compacting || (typeof ctx?.isIdle === "function" && !ctx.isIdle())) return "waiting";
 	const attempts = job.turn_fire.attempts;
 	const applied = markTurnRunning(binding.store, job.name, fire, attempts, {
@@ -334,7 +343,7 @@ export function deliverTurn(bot: BotProfile, job: Job, fire: string, ctx: Extens
 
 function offerTurns(ctx: ExtensionContext): void {
 	if (!binding || !sendFn) return;
-	if (homeSlugFor(ctx.cwd) !== binding.bot.slug) return;
+	if (homeSlugFor(liveCwd(ctx)) !== binding.bot.slug) return;
 	let jobs: Job[];
 	try {
 		jobs = readJobs(binding.store);

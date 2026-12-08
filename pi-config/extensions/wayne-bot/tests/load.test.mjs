@@ -123,7 +123,7 @@ try {
 			agent: { kind: "main" },
 			hasUI: true,
 			cwd: tmp,
-			sessionManager: { getSessionId: () => "load-sess" },
+			sessionManager: { getSessionId: () => "load-sess", getCwd: () => tmp },
 			ui: {
 				setStatus: (k, v) => statuses.set(k, v),
 				notify: () => {},

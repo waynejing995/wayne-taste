@@ -52,12 +52,13 @@ globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
 };
 
-const { homeSlugFor, syncHome, homeBot, homeOwner, homeError, tick: homeTick, configureHome } = await jiti.import("../bots/home.ts");
+const { homeSlugFor, syncHome, homeBot, homeOwner, homeError, tick: homeTick, configureHome, deliverTurn } = await jiti.import("../bots/home.ts");
 const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { writeJobs, readJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { readCursor, LAUNCHER } = await jiti.import("../inbox/delivery.ts");
 const { recordDirect, readTsv } = await jiti.import("../inbox/cli/ledger.ts");
 const { claim, listOwners } = await jiti.import("pi-ext-m365/lease");
@@ -100,10 +101,10 @@ let appendCalls = 0;
 
 function makeCtx({ kind = "main", cwd, id = "c1" } = {}) {
 	let sessionId = id;
-	return {
+	const ctx = {
 		agent: { kind },
 		cwd,
-		sessionManager: { getSessionId: () => sessionId },
+		sessionManager: { getSessionId: () => sessionId, getCwd: () => ctx.cwd },
 		isIdle: () => true,
 		setSession: (s) => (sessionId = s),
 		appendEntry: () => {
@@ -111,6 +112,7 @@ function makeCtx({ kind = "main", cwd, id = "c1" } = {}) {
 		},
 		ui: { notify: () => {} },
 	};
+	return ctx;
 }
 
 const cards = [];
@@ -449,7 +451,7 @@ try {
 				agent: { kind: "main" },
 				hasUI: true,
 				cwd: tmp,
-				sessionManager: { getSessionId: () => "audit-s1" },
+				sessionManager: { getSessionId: () => "audit-s1", getCwd: () => tmp },
 				isIdle: () => true,
 				ui: { setStatus: (k, v) => statuses.set(k, v), notify: () => {}, theme: { fg: (_c, s) => s } },
 				setInterval: () => 1,
@@ -515,7 +517,7 @@ try {
 			agent: { kind: "main" },
 			hasUI: true,
 			cwd: join(root, "reg"),
-			sessionManager: { getSessionId: () => "reg-main" },
+			sessionManager: { getSessionId: () => "reg-main", getCwd: () => join(root, "reg") },
 			isIdle: () => true,
 			ui: { setStatus: () => {}, notify: () => {}, theme: { fg: (_c, s) => s } },
 			setInterval: () => 1,
@@ -525,7 +527,7 @@ try {
 			agent: { kind: "sub" },
 			hasUI: false,
 			cwd: join(root, "reg"),
-			sessionManager: { getSessionId: () => "reg-sub" },
+			sessionManager: { getSessionId: () => "reg-sub", getCwd: () => join(root, "reg") },
 			isIdle: () => true,
 			ui: { setStatus: () => {}, notify: () => {}, theme: { fg: (_c, s) => s } },
 			setInterval: () => 2,
@@ -557,6 +559,86 @@ try {
 				status: (line) => statusLines.push(line),
 			});
 		}
+	});
+
+	await check("E16 regression: /move into bot folder binds home and delivers cards on one tick even with stale ctx.cwd", async () => {
+		const bot = createBot("e16bot");
+		const store = openStore(bot.inbox);
+		let liveDir = tmp;
+		const cachedCtx = {
+			agent: { kind: "main" },
+			hasUI: true,
+			cwd: tmp, // stays stale after /move, as in omp
+			sessionManager: { getSessionId: () => "e16-sess", getCwd: () => liveDir },
+			isIdle: () => true,
+			ui: { notify: () => {} },
+		};
+		deepStrictEqual(await syncHome(cachedCtx), { none: true });
+		strictEqual(homeBot(), undefined);
+
+		// Simulate /move into bot folder: sessionManager.getCwd() updates, cachedCtx.cwd stays stale
+		liveDir = join(root, "e16bot");
+		recordDirect(store, "test", "notify", "e16-r1", "After move in", "test");
+		cards.length = 0;
+
+		await homeTick(new Date(), cachedCtx);
+		strictEqual(homeBot()?.slug, "e16bot", "one tick must bind the new home bot via live cwd");
+		const owner = await ownerOf(leaseIds(bot).home);
+		ok(owner && owner.sessionId === "e16-sess", "home lease must be claimed");
+		strictEqual(owner.cwd, join(root, "e16bot"), "home lease cwd must reflect live cwd");
+		strictEqual(cards.length, 1, "pending row must be delivered on the tick after /move");
+		ok(cards[0].message.content.includes("After move in"), cards[0].message.content);
+
+		liveDir = tmp;
+		await syncHome(cachedCtx);
+	});
+
+	await check("E17 regression: /move out of bot folder releases home on one tick and blocks old cards and turns", async () => {
+		const bot = createBot("e17bot");
+		const store = openStore(bot.inbox);
+		let liveDir = join(root, "e17bot");
+		const cachedCtx = {
+			agent: { kind: "main" },
+			hasUI: true,
+			cwd: join(root, "e17bot"), // stays stale after /move, as in omp
+			sessionManager: { getSessionId: () => "e17-sess", getCwd: () => liveDir },
+			isIdle: () => true,
+			ui: { notify: () => {} },
+		};
+		deepStrictEqual(await syncHome(cachedCtx), { bound: bot });
+		strictEqual(homeBot()?.slug, "e17bot");
+
+		// Simulate /move out: sessionManager.getCwd() updates to tmp, cachedCtx.cwd stays stale
+		liveDir = tmp;
+		recordDirect(store, "test", "notify", "e17-r1", "After move out", "test");
+		cards.length = 0;
+
+		await homeTick(new Date(), cachedCtx);
+		strictEqual(homeBot(), undefined, "one tick must release the old home bot");
+		strictEqual(await ownerOf(leaseIds(bot).home), undefined, "old home lease must be released");
+		strictEqual(cards.length, 0, "moved-out session must receive no card from the old bot");
+		strictEqual(readCursor(store), null, "old bot cursor must stay untouched");
+
+		// Direct deliverTurn on a moved-out cached ctx must also refuse and not mark the fire running
+		liveDir = join(root, "e17bot");
+		deepStrictEqual(await syncHome(cachedCtx), { bound: bot });
+		writeJobs(store, [
+			{
+				name: "wake",
+				enabled: true,
+				every: 60,
+				fires: 0,
+				next_fire: "2026-11-10 12:00",
+				action: { kind: "turn", text: "say done" },
+				turn_fire: { fire: "2026-11-10 12:00", state: "waiting", attempts: 0, since: "2026-11-10 12:00" },
+			},
+		]);
+		liveDir = tmp;
+		const [waitingJob] = readJobs(store);
+		strictEqual(deliverTurn(bot, waitingJob, "2026-11-10 12:00", cachedCtx), "no-home");
+		strictEqual(readJobs(store)[0].turn_fire?.state, "waiting", "waiting turn fire must not be marked running after move out");
+
+		await syncHome(cachedCtx);
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
