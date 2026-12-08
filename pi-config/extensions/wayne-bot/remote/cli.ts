@@ -11,7 +11,9 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { type BotConfigError, listBots } from "../bots/registry.ts";
+// BotConfigError is used as a value (instanceof in bots()); a `type` import is erased by
+// strip-types and breaks ask with a ReferenceError at runtime.
+import { BotConfigError, listBots } from "../bots/registry.ts";
 import { DEFAULT_PORT, serveBridge, spawnBoard } from "./bridge.ts";
 import { HOST_NAME, newToken, revokeToken, scanTokens, storeTokenHash, tokenDir } from "./tokens.ts";
 
