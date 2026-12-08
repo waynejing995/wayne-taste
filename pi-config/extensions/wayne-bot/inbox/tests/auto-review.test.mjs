@@ -9,7 +9,6 @@ const { AUTO, isAutoReview, isCorrection, latestAutoReview, parseAutoReview } = 
 }).import("../cli/github/auto-review.ts");
 
 const root = dirname(fileURLToPath(import.meta.url));
-const script = join(root, "../../bin/auto-review.sh");
 const inboxBin = join(root, "../../bin/inbox");
 const prefix = "Multi-source auto-review @ abcdef0: No new CRITICAL issues.\n\n";
 const cases = [
@@ -28,24 +27,51 @@ const cases = [
 	["summary persistence", "Prior CRITICALs are still present.\n\n### INFORMATIONAL\n\nNotes.\n", "critical"],
 	["persistence after informational section", "### INFORMATIONAL\n\nNotes.\n\n### Summary\n\nThe findings remain open.\n", "critical"],
 	["nested subsection stays informational", "### INFORMATIONAL\n\n#### Details\n\nThe item is still open.\n", "clean"],
+	[
+		"leading Auto-review @ sha before Multi-source",
+		"| Finding | Reason |\n| Commit 07815dfad defers landing | later |\n",
+		"clean",
+		"**Auto-review @ af481eda** (approval not possible: the review identity is the PR author).\n\nMulti-source auto-review: no critical issues found (Primary + Voice 1 + Voice 2).\n\n",
+		"af481eda",
+	],
+	[
+		"no sha in header ignores body table commit",
+		"| Finding | Reason |\n| Commit 07815dfad defers landing | later |\n",
+		"clean",
+		"Multi-source auto-review: no critical issues found.\n\n",
+		"",
+	],
+	[
+		"on `<sha>` in the summary",
+		"| Finding | Reason |\n| Commit 07815dfad defers landing | later |\n",
+		"clean",
+		"Multi-source auto-review (Primary + Voice 1 + Voice 2 + design-conformance) on `8db87e9c9`: **no CRITICAL findings**.\n\n",
+		"8db87e9c9",
+	],
+	[
+		"on `<sha>` only in a body table yields no commit",
+		"| Reason |\n| deferred on `07815dfad` |\n",
+		"clean",
+		"Multi-source auto-review: no critical issues found.\n\n",
+		"",
+	],
+	[
+		"a correction without the marker parses its verdict (TRACE#1614)",
+		"Re-ruling the FIFO finding on impact, under the rule that a rare trigger which holds a resource indefinitely still counts as CRITICAL, gives **1 CRITICAL** finding. It is posted inline at backend/engai/routes.py:6987.\n\n### CRITICAL\n| Severity | File |\n",
+		"critical",
+		"**Correction: this comment replaces my earlier summary (issuecomment-7483758522).** ",
+		"",
+	],
+	[
+		"a correction to clean names its commit from the whole body",
+		"The lock is always released, so there are no critical issues at `abcdef0` (head).\n",
+		"clean",
+		"**Correction: this comment replaces my earlier summary (issuecomment-111).** ",
+		"abcdef0",
+	],
 ];
 
 let failed = 0;
-for (const [label, body, expected, heading = prefix] of cases) {
-	const result = spawnSync("bash", ["-c", 'source "$AUTO_REVIEW"; jq -r --arg auto "$AUTO" "$AUTO_JQ"'], {
-		input: JSON.stringify({ body: heading + body }),
-		encoding: "utf8",
-		env: { ...process.env, AUTO_REVIEW: script },
-	});
-	try {
-		strictEqual(result.status, 0, result.stderr);
-		strictEqual(result.stdout, `verdict=${expected}\ncommit=abcdef0\n`);
-		console.log(`PASS ${label}`);
-	} catch (error) {
-		failed++;
-		console.error(`FAIL ${label}: ${error.message}`);
-	}
-}
 
 function check(label, fn) {
 	try {

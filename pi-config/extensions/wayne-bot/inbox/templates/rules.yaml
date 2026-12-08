@@ -6,7 +6,9 @@
 # owner:  optional default handler written into the ledger row.
 # The lists at the end (`schedule`, and `agent_watch` / `teams_watch` once used) are written by the inbox CLI and the plugin.
 
-github: # fields: number (PR number), event (review | check | merged), state, actor (reviewer login, or auto-review; review only), verdict (clean | critical) and commit (auto-review only)
+github: # PR fields: number, event (review | check | merged | conflict), state, actor (login or auto-review; review only), verdict (clean | critical), commit
+  # Repo event rules on a repo place also enable its events feed: event (pr_opened | pr_ready | pr_pushed | pr_merged | pr_closed | issue_opened | issue_closed | labeled | issue_comment | pr_review | pr_review_comment), actor, number
+  # Place `notifications` enables the notifications feed: event (mention | review_requested | assigned | comment | ci_activity | state_change), reason, repo, type, number
   example-org/example-repo: # replace with your repos, then `inbox schedule enable github-prs`
     - when: { event: review, actor: [your-github-login, auto-review] }
       action: ignore
@@ -19,7 +21,15 @@ github: # fields: number (PR number), event (review | check | merged), state, ac
     - when: { event: merged }
       tag: pr-merged
       action: log
+    # - when: { event: [pr_opened, pr_ready] }
+    #   tag: repo-event
+    #   action: notify
     - action: ignore
+  # notifications:
+  #   - when: { event: [mention, review_requested], repo: example-org/example-repo }
+  #     tag: gh-notif
+  #     action: notify
+  #   - action: ignore
 
 agents: # fields: event (result | idle | ask | ended | stalled), state, mux, host. Place = session name; "*" = any session
   "*":

@@ -19,7 +19,7 @@ export const TEMPLATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 /** Node the `inbox` launcher needs: stripTypeScriptTypes and module.register. */
 const NODE_MIN = [22, 13];
 /** What a shell job's program needs beyond itself. */
-const NEEDS: Record<string, string[]> = { "watch-prs.sh": ["gh", "jq"], "pr-ready.sh": ["gh", "jq"], inbox: ["node", "bash"] };
+const NEEDS: Record<string, string[]> = { "watch-prs.sh": ["gh"], "pr-ready.sh": ["gh", "jq"], inbox: ["node", "bash"] };
 
 export function isSetUp(store: InboxStore): boolean {
 	return fs.existsSync(store.file("rules.yaml"));

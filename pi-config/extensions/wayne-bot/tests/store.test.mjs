@@ -379,12 +379,12 @@ try {
 			enabled: true,
 			every: 1,
 			next_fire: dueAt,
-			action: { kind: "shell", argv: ["bash", "-c", "command -v watch-prs.sh auto-review.sh pr-ready.sh"] },
+			action: { kind: "shell", argv: ["bash", "-c", "command -v watch-prs.sh pr-ready.sh"] },
 		}]);
 		const binOut = await runDue(storeBin, { session: false }, parseStamp(dueAt));
 		ok(binOut[0]?.startsWith("ok which-bins "), binOut.join("\n"));
 		const resolved = readTsv(storeBin.file("ledger.tsv"))[0].note.split(/\s+/);
-		deepStrictEqual(resolved, [join(BIN_DIR, "watch-prs.sh"), join(BIN_DIR, "auto-review.sh"), join(BIN_DIR, "pr-ready.sh")]);
+		deepStrictEqual(resolved, [join(BIN_DIR, "watch-prs.sh"), join(BIN_DIR, "pr-ready.sh")]);
 
 		const oneArg = spawnSync(join(BIN_DIR, "pr-ready.sh"), ["o/r"], { encoding: "utf8" });
 		strictEqual(oneArg.status, 2);

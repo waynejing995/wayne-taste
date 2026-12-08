@@ -2,19 +2,19 @@
 # One-shot merge readiness of a PR (GitHub native Stacked PR aware): prints the merge gates for every unmerged PR
 # that merging `<pr>` would land into the default branch, then READY or NOT READY: <first blocking gate>.
 #   stack-base   when stacked/non-default base: verifies native GitHub stack membership (GraphQL PullRequest.stack)
-#                targeting the repo's default branch with no closed/missing lower PRs
-#   review-head  the latest TRACE auto-review (review or PR comment, see auto-review.sh) names the current head sha
-#   review-clean that review's verdict is clean
+#                targeting the repo's default branch with no closed/missing lower PRs; CLOSED/MERGED fail this gate immediately
+#   mergeable    GitHub reports MERGEABLE
+#   review-head  the latest TRACE auto-review or its correction (review or PR comment, see inbox github auto-review)
+#                names the current head sha
+#   review-clean that review's (or correction's) verdict is clean
 #   ci           at least one check on the head, every one completed with success, skipped or neutral
 #                (status contexts: success)
-#   mergeable    GitHub reports MERGEABLE
 # Each gate line is `<gate> ok|FAIL|pending <evidence>` (prefixed with `[#<pr>] ` for multi-PR native stacks).
 # Exit 0 only when READY (entire contiguous native stack passes every gate); 1 when not; 2 on bad usage.
 # Usage: pr-ready.sh <owner/repo> <pr>
 set -euo pipefail
 
 HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-source "$HERE/auto-review.sh"
 
 [ $# -eq 2 ] || { echo "usage: pr-ready.sh <owner/repo> <pr>" >&2; exit 2; }
 repo=$1 target_pr=$2
@@ -55,8 +55,9 @@ stack_base_gate=""
 stack_number=""
 
 if [ "$target_state" != "OPEN" ]; then
-  stack_base_gate="stack-base FAIL PR #$target_pr state is $target_state"
-  stack=("$target_pr")
+  printf '%-13s %-8s %s\n' "stack-base" "FAIL" "PR #$target_pr state is $target_state"
+  echo "NOT READY: stack-base"
+  exit 1
 elif [ "$has_stack" = "true" ]; then
   stack_number=$(jq -r '.data.repository.pullRequest.stack.number' <<<"$stack_meta")
   stack_target=$(jq -r '.data.repository.pullRequest.stack.baseRefName' <<<"$stack_meta")
@@ -124,19 +125,26 @@ for pr in "${stack[@]}"; do
   prefix=""
   [ "$is_stack" -eq 1 ] && prefix="[#$pr]"
 
-  latest=$(jq -c --arg auto "$AUTO" '
-    [(.reviews[]? | {at: .submittedAt, body, oid: (.commit.oid // "")}), (.comments[]? | {at: .createdAt, body, oid: ""})]
-    | map(select(.body // "" | contains($auto))) | sort_by(.at) | last' <<<"$data")
+  mergeable=$(jq -r .mergeable <<<"$data")
+  case $mergeable in
+    MERGEABLE) print_gate "$prefix" "mergeable" "ok" "MERGEABLE" ;;
+    UNKNOWN) print_gate "$prefix" "mergeable" "pending" "UNKNOWN (GitHub still computing)" ;;
+    *) print_gate "$prefix" "mergeable" "FAIL" "$mergeable" ;;
+  esac
 
-  if [ "$latest" = null ]; then
+  # The latest auto-review, or a later correction that supersedes one even without the marker phrase
+  # (see inbox/cli/github/auto-review.ts).
+  fields=$("$HERE/inbox" github auto-review <<<"$data")
+
+  if [ -z "$fields" ]; then
     print_gate "$prefix" "review-head" "pending" "no auto-review yet (head ${head:0:9})"
     print_gate "$prefix" "review-clean" "pending" "no auto-review yet"
   else
-    fields=$(jq -r --arg auto "$AUTO" "$AUTO_JQ" <<<"$latest")
     verdict=$(sed -n 's/^verdict=//p' <<<"$fields")
     commit=$(sed -n 's/^commit=//p' <<<"$fields")
-    [ -n "$commit" ] || commit=$(jq -r '.oid[0:9]' <<<"$latest")
-    at=$(jq -r .at <<<"$latest")
+    oid=$(sed -n 's/^oid=//p' <<<"$fields")
+    [ -n "$commit" ] || commit="${oid:0:9}"
+    at=$(sed -n 's/^at=//p' <<<"$fields")
     if [ -z "$commit" ]; then
       print_gate "$prefix" "review-head" "FAIL" "auto-review at $at names no commit (head ${head:0:9})"
     elif [[ $head == "$commit"* ]]; then
@@ -168,12 +176,6 @@ for pr in "${stack[@]}"; do
   read -r ci_status ci_evidence <<<"$ci"
   print_gate "$prefix" "ci" "$ci_status" "$ci_evidence"
 
-  mergeable=$(jq -r .mergeable <<<"$data")
-  case $mergeable in
-    MERGEABLE) print_gate "$prefix" "mergeable" "ok" "MERGEABLE" ;;
-    UNKNOWN) print_gate "$prefix" "mergeable" "pending" "UNKNOWN (GitHub still computing)" ;;
-    *) print_gate "$prefix" "mergeable" "FAIL" "$mergeable" ;;
-  esac
 done
 
 if [ -z "$blocking" ]; then echo READY; else echo "NOT READY: $blocking"; exit 1; fi
