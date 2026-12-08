@@ -143,10 +143,10 @@ export function openBoard(opts: { root?: string; busyTimeoutMs: number; create: 
 	if (!opts.create && !existsSync(file)) return undefined;
 	if (opts.create) mkdirSync(dirname(file), { recursive: true });
 	const db = new DatabaseSync(file);
+	db.exec(`PRAGMA busy_timeout=${opts.busyTimeoutMs}`);
 	db.exec("PRAGMA journal_mode=WAL");
 	db.exec("PRAGMA synchronous=NORMAL");
 	db.exec("PRAGMA foreign_keys=ON");
-	db.exec(`PRAGMA busy_timeout=${opts.busyTimeoutMs}`);
 	migrate(db);
 	return db;
 }
