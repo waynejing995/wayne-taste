@@ -111,7 +111,9 @@ async function ringTarget(target: string): Promise<RingOutcome | undefined> {
 }
 
 function wakeLine(db: DatabaseSync, eventId: number, target: string, outcome: RingOutcome | undefined): string {
-	if (wakeDelivered(db, eventId, target)) return "delivered";
+	if ((outcome?.kind === "answered" && outcome.reply.delivered.includes(eventId)) || wakeDelivered(db, eventId, target)) {
+		return "delivered";
+	}
 	if (outcome?.kind === "offline") return "queued (offline)";
 	if (outcome?.kind === "answered" && outcome.reply.state === "busy") return "queued (busy)";
 	if (outcome?.kind === "answered" && outcome.reply.state === "compacting") return "queued (compacting)";

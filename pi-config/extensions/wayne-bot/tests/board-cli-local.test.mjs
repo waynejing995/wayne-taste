@@ -26,7 +26,7 @@ mkdirSync(process.env.HOME, { recursive: true });
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { bellName } = await jiti.import("../board/bell.ts");
-const { boardPath, openBoard } = await jiti.import("../board/store.ts");
+const { boardPath, openBoard, wakeDelivered } = await jiti.import("../board/store.ts");
 
 const root = process.env.WAYNE_BOTS_DIR;
 for (const slug of ["alfred", "trace-dev"]) {
@@ -158,7 +158,7 @@ try {
 		ok((await authorOf(["--author", "alfred"], { author: "trace-dev" })).line.split(" ")[1] === "alfred");
 	});
 
-	await check("U24: a silent doorbell is queued (no answer); a busy reply is queued (busy); both exit 0", async () => {
+	await check("U24: a silent doorbell is queued (no answer); a busy reply is queued (busy); a delivered reply is delivered while still pending in the file", async () => {
 		const silent = await listen("alfred", () => {});
 		try {
 			const r = await board(["comment", "1", "--author", "trace-dev", "--", "@alfred silent check"]);
@@ -177,6 +177,32 @@ try {
 			ok(r.stdout.includes("wake alfred: queued (busy)"), r.stdout);
 		} finally {
 			await busy.close();
+		}
+
+		let deliveredEventId;
+		const delivered = await listen("alfred", (c) => {
+			c.once("data", () => {
+				const db = openBoard({ root, busyTimeoutMs: 5000, create: false });
+				try {
+					deliveredEventId = db.prepare("SELECT MAX(id) AS id FROM board_events").get().id;
+				} finally {
+					db.close();
+				}
+				c.end(`${JSON.stringify({ state: "delivered", delivered: [deliveredEventId] })}\n`);
+			});
+		});
+		try {
+			const r = await board(["comment", "1", "--author", "trace-dev", "--", "@alfred delivered check"]);
+			strictEqual(r.status, 0, r.stderr);
+			ok(r.stdout.includes("wake alfred: delivered"), r.stdout);
+			const db = openBoard({ root, busyTimeoutMs: 5000, create: false });
+			try {
+				strictEqual(wakeDelivered(db, deliveredEventId, "alfred"), false);
+			} finally {
+				db.close();
+			}
+		} finally {
+			await delivered.close();
 		}
 	});
 } finally {
