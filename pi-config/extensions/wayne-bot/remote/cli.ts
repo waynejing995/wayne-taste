@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 // strip-types and breaks ask with a ReferenceError at runtime.
 import { BotConfigError, listBots } from "../bots/registry.ts";
 import { DEFAULT_PORT, serveBridge, spawnBoard } from "./bridge.ts";
-import { HOST_NAME, newToken, revokeToken, scanTokens, storeTokenHash, tokenDir } from "./tokens.ts";
+import { HOST_NAME, listHashFiles, newToken, revokeToken, scanTokens, storeTokenHash, tokenDir } from "./tokens.ts";
 
 const USAGE =
 	"Usage: bridge serve [--port P] | bridge token issue <host> --out FILE | bridge token revoke <host> | bridge token ls | bridge install <host> [--port P] | bridge check <host> [--port P]";
@@ -35,24 +35,22 @@ function parsePort(raw: string | undefined): number {
 	return Number(raw);
 }
 
-/** One optional --port; throws on any other word. */
-function takePort(rest: string[]): string | undefined {
-	let port: string | undefined;
+/** One optional occurrence of `flag` with its value; any other word is an error. */
+function takeOption(rest: string[], flag: string): string | undefined {
 	for (let i = 0; i < rest.length; i++) {
-		if (rest[i] === "--port") {
-			if (i + 1 >= rest.length) throw usageError("--port needs a value");
-			port = rest[++i];
-		} else {
-			throw usageError(`No such option: ${rest[i]}`);
+		if (rest[i] === flag) {
+			if (i + 1 >= rest.length) throw usageError(`${flag} needs a value`);
+			return rest[++i];
 		}
+		throw usageError(`No such option: ${rest[i]}`);
 	}
-	return port;
+	return undefined;
 }
 
 /** A required host and an optional --port. */
 function takeHostPort(rest: string[]): { host: string; port: string | undefined } {
 	if (rest.length === 0 || rest[0]!.startsWith("--")) throw usageError("needs a host argument");
-	return { host: rest[0]!, port: takePort(rest.slice(1)) };
+	return { host: rest[0]!, port: takeOption(rest.slice(1), "--port") };
 }
 
 /**
@@ -107,15 +105,7 @@ function tokenIssue(rest: string[]): void {
 	if (rest.length === 0 || rest[0]!.startsWith("--")) throw usageError("token issue needs a host argument");
 	const host = rest[0]!;
 	if (!HOST_NAME.test(host)) throw usageError(`token issue host must match ${HOST_NAME}, got '${host}'`);
-	let out: string | undefined;
-	for (let i = 1; i < rest.length; i++) {
-		if (rest[i] === "--out") {
-			if (i + 1 >= rest.length) throw usageError("--out needs a value");
-			out = rest[++i];
-		} else {
-			throw usageError(`No such option: ${rest[i]}`);
-		}
-	}
+	const out = takeOption(rest.slice(1), "--out");
 	if (out === undefined) throw usageError("token issue needs --out FILE");
 	const token = newToken();
 	fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
@@ -138,23 +128,7 @@ function tokenRevoke(rest: string[]): void {
 
 function tokenLs(rest: string[]): void {
 	if (rest.length > 0) throw usageError("token ls takes no arguments");
-	const dir = tokenDir();
-	let names: string[];
-	try {
-		names = fs.readdirSync(dir);
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
-		throw e;
-	}
-	const rows: Array<[string, number]> = [];
-	for (const name of names) {
-		if (!name.endsWith(".sha256")) continue;
-		const host = name.slice(0, -".sha256".length);
-		if (!HOST_NAME.test(host)) continue;
-		const st = fs.statSync(path.join(dir, name));
-		if (!st.isFile()) continue;
-		rows.push([host, st.mode & 0o777]);
-	}
+	const rows: Array<[string, number]> = listHashFiles().map((f) => [f.host, f.mode]);
 	rows.sort((a, b) => a[0].localeCompare(b[0]));
 	for (const [host, mode] of rows) process.stdout.write(`${host} ${mode.toString(8)}\n`);
 }
@@ -250,7 +224,7 @@ async function run(argv: string[]): Promise<void> {
 	const [verb, ...rest] = argv;
 	switch (verb) {
 		case "serve":
-			return await serve(takePort(rest));
+			return await serve(takeOption(rest, "--port"));
 		case "token": {
 			const [sub, ...subRest] = rest;
 			switch (sub) {

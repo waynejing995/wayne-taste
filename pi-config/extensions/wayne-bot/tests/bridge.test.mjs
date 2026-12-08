@@ -18,10 +18,12 @@ import { createJiti } from "./host.mjs";
 
 if (!networkInterfaces().lo) execFileSync("ip", ["link", "set", "lo", "up"]);
 
-process.on("warning", (w) => {
-	if (w.name === "ExperimentalWarning" && w.message.includes("SQLite")) return;
-	console.warn(w);
-});
+const origEmitWarning = process.emitWarning;
+process.emitWarning = (warning, ...args) => {
+	const msg = typeof warning === "string" ? warning : warning?.message ?? "";
+	if (msg.includes("SQLite is an experimental feature")) return;
+	return origEmitWarning.call(process, warning, ...args);
+};
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bin = join(dirname(here), "bin", "board");

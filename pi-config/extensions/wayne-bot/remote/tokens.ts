@@ -67,21 +67,30 @@ function readHashFile(dir: string, name: string): HashFile | undefined {
 	return { host, mode: st.mode & 0o777, digest: HEX64.test(hex) ? Buffer.from(hex, "hex") : undefined };
 }
 
-/** Valid hosts, plus files whose mode has group or other bits. A missing dir is empty. */
-export function scanTokens(root?: string): { hosts: string[]; loose: Array<{ host: string; mode: number }> } {
+/** Every hash file for a valid host name, stat + content read. A missing dir is empty. */
+export function listHashFiles(root?: string): HashFile[] {
 	const dir = tokenDir(root);
 	let names: string[];
 	try {
 		names = fs.readdirSync(dir);
 	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "ENOENT") return { hosts: [], loose: [] };
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw e;
 	}
-	const hosts: string[] = [];
-	const loose: Array<{ host: string; mode: number }> = [];
+	const files: HashFile[] = [];
 	for (const name of names) {
 		const file = readHashFile(dir, name);
-		if (!file || !file.digest) continue;
+		if (file) files.push(file);
+	}
+	return files;
+}
+
+/** Valid hosts, plus files whose mode has group or other bits. A missing dir is empty. */
+export function scanTokens(root?: string): { hosts: string[]; loose: Array<{ host: string; mode: number }> } {
+	const hosts: string[] = [];
+	const loose: Array<{ host: string; mode: number }> = [];
+	for (const file of listHashFiles(root)) {
+		if (!file.digest) continue;
 		if ((file.mode & 0o077) !== 0) loose.push({ host: file.host, mode: file.mode });
 		else hosts.push(file.host);
 	}
@@ -93,26 +102,15 @@ export function scanTokens(root?: string): { hosts: string[]; loose: Array<{ hos
  * and skipped. No early exit, so a match does not reveal which file compared equal.
  */
 export function hostForToken(presented: string, root?: string, warn?: (line: string) => void): string | undefined {
-	const dir = tokenDir(root);
-	let names: string[];
-	try {
-		names = fs.readdirSync(dir);
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		throw e;
-	}
 	const presentedDigest = createHash("sha256").update(presented).digest();
 	let matched: string | undefined;
-	for (const name of names) {
-		const file = readHashFile(dir, name);
-		if (!file) continue;
+	for (const file of listHashFiles(root)) {
 		if ((file.mode & 0o077) !== 0) {
 			warn?.(`token file ${file.host}.sha256 has mode ${file.mode.toString(8)}; ignored`);
 			continue;
 		}
 		if (!file.digest) continue;
-		const equal = timingSafeEqual(presentedDigest, file.digest);
-		if (equal) matched = file.host;
+		if (timingSafeEqual(presentedDigest, file.digest)) matched = file.host;
 	}
 	return matched;
 }

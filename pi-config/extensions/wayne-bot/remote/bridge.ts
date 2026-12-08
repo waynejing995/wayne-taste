@@ -22,7 +22,7 @@ const LABEL_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const PANE_RE = /^[A-Za-z0-9_.:/@%-]{1,128}$/;
 const SESSION_RE = /^[A-Za-z0-9_.:/@-]{1,128}$/;
 const CREATED_RE = /^created #(\d+)$/m;
-const ALLOWED_ORIGIN_HOSTS: Record<string, true> = { "127.0.0.1": true, "::1": true, "[::1]": true, localhost: true };
+const ALLOWED_ORIGIN_HOSTS: Record<string, true> = { "127.0.0.1": true, "[::1]": true, localhost: true };
 const ALLOWED_MUX: Record<string, true> = { tern: true, tmux: true, herdr: true };
 const POST_VERBS: Record<string, true> = { whoami: true, list: true, show: true, create: true, update: true, comment: true, ask: true };
 
@@ -521,7 +521,7 @@ export function createBridge(deps: BridgeDeps): (req: http.IncomingMessage, res:
 			}
 
 			const verb = urlPath.startsWith("/v1/") ? urlPath.slice(4) : "";
-			if (!urlPath.startsWith("/v1/") || !Object.hasOwn(POST_VERBS, verb)) {
+			if (!Object.hasOwn(POST_VERBS, verb)) {
 				reply(404, { ok: false, error: "not found" });
 				return;
 			}
@@ -590,16 +590,7 @@ export function createBridge(deps: BridgeDeps): (req: http.IncomingMessage, res:
 				let createStderr = "";
 
 				if (parsed.title !== undefined) {
-					const createArgv = [
-						"create",
-						"--status",
-						"waiting",
-						...(parsed.links ?? []).flatMap((l) => ["--link", l]),
-						"--author",
-						author,
-						"--",
-						parsed.title,
-					];
+					const createArgv = boardArgv({ verb: "create", title: parsed.title, links: parsed.links, status: "waiting" }, author);
 					const cr = await deps.runner(createArgv, { readOnly: false });
 					if (cr.code !== 0) {
 						reply(runnerStatus(cr), { ok: false, stdout: cr.stdout, stderr: cr.stderr });
