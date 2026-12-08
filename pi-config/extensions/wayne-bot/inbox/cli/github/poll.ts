@@ -320,6 +320,10 @@ function prConflictEvents(repo: string, prs: PrOpenItem[]): GhEvent[] {
 	return out;
 }
 
+function nonJsonError(sub: string, stdout: string): InboxError {
+	return new InboxError(redact(`gh ${sub} returned non-JSON output: ${stdout.slice(0, 200)}`));
+}
+
 /** Parse one JSON array or concatenated `--paginate` JSON arrays (`[...][...]`). */
 async function ghJsonArrayPages<T>(exec: GhExec, args: string[], timeoutMs: number = GH_TIMEOUT_MS): Promise<T[]> {
 	const r = await exec(args, { timeoutMs });
@@ -329,12 +333,12 @@ async function ghJsonArrayPages<T>(exec: GhExec, args: string[], timeoutMs: numb
 	}
 	const out = r.stdout.trim();
 	if (!out) {
-		throw new InboxError(redact(`gh ${sub} returned non-JSON output: ${r.stdout.slice(0, 200)}`));
+		throw nonJsonError(sub, r.stdout);
 	}
 	try {
 		const parsed = JSON.parse(out);
 		if (!Array.isArray(parsed)) {
-			throw new InboxError(redact(`gh ${sub} returned non-JSON output: ${r.stdout.slice(0, 200)}`));
+			throw nonJsonError(sub, r.stdout);
 		}
 		return (parsed.length > 0 && parsed.every((x) => Array.isArray(x)) ? parsed.flat() : parsed) as T[];
 	} catch (e) {
@@ -347,7 +351,7 @@ async function ghJsonArrayPages<T>(exec: GhExec, args: string[], timeoutMs: numb
 		while (i < out.length && /\s/.test(out[i])) i++;
 		if (i >= out.length) break;
 		if (out[i] !== "[") {
-			throw new InboxError(redact(`gh ${sub} returned non-JSON output: ${r.stdout.slice(0, 200)}`));
+			throw nonJsonError(sub, r.stdout);
 		}
 		const start = i;
 		let depth = 0;
@@ -372,17 +376,17 @@ async function ghJsonArrayPages<T>(exec: GhExec, args: string[], timeoutMs: numb
 			}
 		}
 		if (depth !== 0) {
-			throw new InboxError(redact(`gh ${sub} returned non-JSON output: ${r.stdout.slice(0, 200)}`));
+			throw nonJsonError(sub, r.stdout);
 		}
 		try {
 			const page = JSON.parse(out.slice(start, i));
 			if (!Array.isArray(page)) {
-				throw new InboxError(redact(`gh ${sub} returned non-JSON output: ${r.stdout.slice(0, 200)}`));
+				throw nonJsonError(sub, r.stdout);
 			}
 			items.push(...(page as T[]));
 		} catch (e) {
 			if (e instanceof InboxError) throw e;
-			throw new InboxError(redact(`gh ${sub} returned non-JSON output: ${r.stdout.slice(0, 200)}`));
+			throw nonJsonError(sub, r.stdout);
 		}
 	}
 	return items;
@@ -472,6 +476,13 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 	const lines: string[] = [];
 	const failures: string[] = [];
 
+	/** Write `next` and adopt it as the committed position; a dry run writes and advances nothing. */
+	function persistCursor(next: GithubCursor): void {
+		if (dryRun) return;
+		writeCursor(store, next);
+		committed = next;
+	}
+
 	function emit(ev: GhEvent): void {
 		if (!dryRun) {
 			const res = addEvent(store, {
@@ -547,15 +558,7 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 			]);
 			for (const ev of prConflictEvents(repo, openPrs)) emit(ev);
 
-			if (!dryRun) {
-				const next: GithubCursor = {
-					...committed,
-					prs: { ...committed.prs, [repo]: newPos },
-					events: { ...committed.events },
-				};
-				writeCursor(store, next);
-				committed = next;
-			}
+			persistCursor({ ...committed, prs: { ...committed.prs, [repo]: newPos }, events: { ...committed.events } });
 		});
 	}
 
@@ -579,16 +582,7 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 				nextPos = newestIso([prev, ...items.map((n) => n.updated_at)]) ?? prev;
 			}
 
-			if (!dryRun) {
-				const next: GithubCursor = {
-					...committed,
-					prs: { ...committed.prs },
-					events: { ...committed.events },
-					notifications: nextPos,
-				};
-				writeCursor(store, next);
-				committed = next;
-			}
+			persistCursor({ ...committed, prs: { ...committed.prs }, events: { ...committed.events }, notifications: nextPos });
 		});
 	}
 
@@ -619,15 +613,7 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 				newPos = nextMs > prevMs ? `${REPO_CURSOR_PREFIX}${new Date(nextMs).toISOString()}` : prevRaw!;
 			}
 
-			if (!dryRun) {
-				const next: GithubCursor = {
-					...committed,
-					prs: { ...committed.prs },
-					events: { ...committed.events, [repo]: newPos },
-				};
-				writeCursor(store, next);
-				committed = next;
-			}
+			persistCursor({ ...committed, prs: { ...committed.prs }, events: { ...committed.events, [repo]: newPos } });
 		});
 	}
 
