@@ -65,7 +65,9 @@ export const groups = [
 export function runGroup({ script, isolated, runtime = process.versions.bun ? "node" : process.execPath, args, cwd }) {
 	const argv = args ?? [script];
 	const [cmd, cmdArgs] = isolated ? ["unshare", ["-rn", runtime, ...argv]] : [runtime, argv];
-	const r = spawnSync(cmd, cmdArgs, { encoding: "utf8", cwd: cwd ?? dirname(dirname(script)), env: process.env });
+	// Tests isolate the bot inbox through WAYNE_INBOX_DIR; an inherited WAYNE_BOT_INBOX (a job child) would win over it.
+	const { WAYNE_BOT_INBOX: _, ...env } = process.env;
+	const r = spawnSync(cmd, cmdArgs, { encoding: "utf8", cwd: cwd ?? dirname(dirname(script)), env });
 	if (r.error) throw r.error;
 	return r;
 }
