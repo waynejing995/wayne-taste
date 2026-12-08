@@ -17,6 +17,7 @@ import { addThen, checkThens, guardDone, openThenLines, thenDone } from "./thens
 import { sweep } from "./sweep.ts";
 import { dispatch } from "./dispatch.ts";
 import { latestAutoReview } from "./github/auto-review.ts";
+import { pollGithub } from "./github/poll.ts";
 import type * as BoardModule from "pi-ext-m365/board";
 import type { BoardClient, BoardStatus } from "pi-ext-m365/board";
 
@@ -43,7 +44,7 @@ type Opt = { flag?: boolean; many?: boolean; required?: boolean; choices?: strin
 type Parsed = { args: string[]; opts: Record<string, string | undefined>; many: Record<string, string[]>; flags: Record<string, boolean> };
 interface Command {
 	help: string;
-	/** Positional names; a trailing `...` takes the rest (at least one). */
+	/** Positional names; a trailing `...` takes at least one, `...?` takes zero or more. */
 	args?: string[];
 	opts?: Record<string, Opt>;
 	/** Pure stdin/stdout verbs need no bot inbox directory. */
@@ -510,10 +511,18 @@ const COMMANDS: Record<string, Command> = {
 			return lines.join("\n");
 		},
 	},
+	"github poll": {
+		help: "Poll GitHub PRs, notifications, and configured repository events into the inbox ledger. Positional repos replace the PR list; --dry-run previews without writing.",
+		args: ["repo...?"],
+		opts: { "dry-run": { flag: true, help: "preview rule matches without writing rows or advancing cursors" } },
+		run: (p, store) => pollGithub(store, { repos: p.args.length ? p.args : undefined, dryRun: p.flags["dry-run"] }),
+	},
 };
 
 function usage(name: string, cmd: Command): string {
-	const args = (cmd.args ?? []).map((a) => a.toUpperCase()).join(" ");
+	const args = (cmd.args ?? [])
+		.map((a) => (a.endsWith("...?") ? `[${a.slice(0, -1)}]` : a.toUpperCase()))
+		.join(" ");
 	const opts = Object.entries(cmd.opts ?? {}).map(([k, o]) => {
 		const value = o.flag ? "" : o.choices ? ` ${o.choices.join("|")}` : " TEXT";
 		const notes = [o.help, o.required && "required", o.many && "repeatable", o.default && `default ${o.default}`].filter(Boolean).join("; ");
@@ -560,9 +569,12 @@ function parse(name: string, cmd: Command, argv: string[]): Parsed {
 		if (p.opts[key] === undefined && spec.required) throw new InboxError(`Missing option '--${key}'.`);
 	}
 	const names = cmd.args ?? [];
-	const variadic = names.at(-1)?.endsWith("...");
-	if (p.args.length < names.length || (!variadic && p.args.length > names.length))
-		throw new InboxError(`${name} takes ${variadic ? `at least ${names.length}` : names.length} argument(s): ${names.join(" ") || "none"}, got ${p.args.length}`);
+	const last = names.at(-1);
+	const optionalVariadic = last?.endsWith("...?") ?? false;
+	const variadic = optionalVariadic || (last?.endsWith("...") ?? false);
+	const min = optionalVariadic ? names.length - 1 : names.length;
+	if (p.args.length < min || (!variadic && p.args.length > names.length))
+		throw new InboxError(`${name} takes ${variadic ? `at least ${min}` : names.length} argument(s): ${names.join(" ") || "none"}, got ${p.args.length}`);
 	return p;
 }
 

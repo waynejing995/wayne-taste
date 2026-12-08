@@ -13,6 +13,7 @@ export const groups = [
 	{ label: "inbox auto-review", script: join(root, "inbox", "tests", "auto-review.test.mjs"), local: false },
 	{ label: "inbox github gh", script: join(root, "inbox", "tests", "github-gh.test.mjs"), local: false },
 	{ label: "pr ready", script: join(root, "tests", "pr-ready.test.mjs"), local: false },
+	{ label: "inbox github poll", script: join(root, "inbox", "tests", "github-poll.test.mjs"), local: false },
 	{ label: "bot registry", script: join(root, "tests", "registry.test.mjs"), local: false },
 	{ label: "bot colleagues", script: join(root, "tests", "colleagues.test.mjs"), local: false },
 	{ label: "bot cli", script: join(root, "tests", "bot-cli.test.mjs"), local: false },
