@@ -565,8 +565,8 @@ function record(store: InboxStore, job: Job, fire: string, out: Outcome): string
 	return `${out.action} ${job.name}:${fire}`;
 }
 
-function advance(job: Job, at: Date, out: Outcome): void {
-	job.next_fire = stamp(nextFire(job, at));
+function advance(job: Job, at: Date, out: Outcome, base: Date = at): void {
+	job.next_fire = stamp(nextFire(job, base));
 	job.last = { status: out.status, at: stamp(at), detail: (out.detail ?? out.text ?? out.status).slice(0, 200) };
 	if (job.name !== DIGEST) {
 		if (out.status !== "fail") job.last_ok = stamp(at);
@@ -583,7 +583,7 @@ function advance(job: Job, at: Date, out: Outcome): void {
 }
 
 /** Record the outcome and advance `job`, one entry of `jobs`. The caller holds the rules lock and has checked the fire. */
-function settleLocked(store: InboxStore, jobs: Job[], job: Job, fire: string, at: Date, out: Outcome): string {
+function settleLocked(store: InboxStore, jobs: Job[], job: Job, fire: string, at: Date, out: Outcome, base: Date = at): string {
 	let line: string;
 	if (out.status === "fail") {
 		recordGaps(store, out);
@@ -617,7 +617,7 @@ function settleLocked(store: InboxStore, jobs: Job[], job: Job, fire: string, at
 	} else {
 		line = record(store, job, fire, out);
 	}
-	advance(job, at, out);
+	advance(job, at, out, base);
 	writeJobs(store, jobs);
 	return line;
 }
@@ -688,10 +688,12 @@ export function settleTurnFire(store: InboxStore, name: string, fire: string, st
 					? { action: "notify", status: "ok", detail: "ok", text: "" }
 					: { action: "log", status: "skipped", detail: outcome.detail, text: "" };
 		delete job.turn_fire;
+		// The slot grid is anchored on the fire time (I8). A slot already past at `at` stays due: dueJobs applies D11 on the next tick.
+		const base = fireTime(fire);
 		if (out.status === "fail" || out.status === "ok") {
-			settleLocked(store, jobs, job, fire, at, out);
+			settleLocked(store, jobs, job, fire, at, out, base);
 		} else {
-			job.next_fire = stamp(nextFire(job, at));
+			job.next_fire = stamp(nextFire(job, base));
 			job.last = { status: "skipped", at: stamp(at), detail: outcome.detail.slice(0, 200) };
 			job.fires = Number(job.fires ?? 0) + 1;
 			writeJobs(store, jobs);

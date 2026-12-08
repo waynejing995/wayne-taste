@@ -763,6 +763,40 @@ try {
 		ok(String(jobOf(store).last.detail).includes("no home session"), jobOf(store).last.detail);
 		host.close();
 	});
+
+	await check("I8: a turn settled late keeps its slot grid: next_fire comes from the fire time, for every and cron alike", async () => {
+		for (const [name, outcome] of [
+			["ok", { status: "ok" }],
+			["fail", { status: "fail", detail: "boom" }],
+			["skipped", { status: "skipped", detail: "judge skipped" }],
+		]) {
+			const bot = createBot(`i8-${name}`);
+			const store = openStore(bot.inbox);
+			writeTurn(store, { every: 60, next_fire: "2026-11-10 12:00", turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, since: "2026-11-10 12:00:00" } });
+			jobs.settleTurnFire(store, "wake", "2026-11-10T1200", "running", 1, outcome, at("2026-11-10 12:25"));
+			const settled = jobOf(store);
+			strictEqual(settled.turn_fire, undefined, name);
+			strictEqual(settled.next_fire, "2026-11-10 13:00", `${name}: every: the slot after 12:00, not 12:25 + 60`);
+			strictEqual(settled.last.at, "2026-11-10 12:25", `${name}: last.at is the settle time`);
+		}
+	});
+
+	await check("I8/D11: a cron turn whose next slot passed during its run stays due, so the next tick catches it up or logs it missed", async () => {
+		// Fired 12:00 (every 15 min: 12:00, 12:15, 12:30), settled 12:40. The 12:15 and 12:30 slots passed while it ran.
+		const bot = createBot("i8-cron");
+		const store = openStore(bot.inbox);
+		const cronJob = { name: "wake", enabled: true, cron: "*/15 * * * *", fires: 0, next_fire: "2026-11-10 12:00", action: { kind: "turn", text: "say done" }, turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, since: "2026-11-10 12:00:00" } };
+		jobs.writeJobs(store, [cronJob]);
+		jobs.settleTurnFire(store, "wake", "2026-11-10T1200", "running", 1, { status: "ok" }, at("2026-11-10 12:40"));
+		const settled = jobOf(store);
+		strictEqual(settled.next_fire, "2026-11-10 12:15", "the slot after the fire is still due, not 12:45 from the settle time");
+		// The settle minute is the last.at guard: the next tick (12:41) sees the overdue slot.
+		const due = jobs.dueJobs(jobs.readJobs(store), at("2026-11-10 12:41")).find((d) => d.job.name === "wake");
+		ok(due, "the overdue cron slot is due on the next tick");
+		strictEqual(due.fire, "run", "inside catch_up_window (default 120 min) it runs as a catch-up");
+		const sentAt = jobs.prepareFire(store, "wake", "2026-11-10 12:15", "run", at("2026-11-10 12:41"));
+		strictEqual(sentAt, "2026-11-10T1230", "the catch-up fire is the latest missed slot, 12:30");
+	});
 } finally {
 	releaseHome();
 	rmSync(tmp, { recursive: true, force: true });
