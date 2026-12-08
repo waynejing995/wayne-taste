@@ -3,14 +3,16 @@
 #
 # Symlinks the shipped omp config back into ~/.omp/agent, mirroring
 # pi-config/sync.sh: edit here once, omp sees it on its next agent discovery,
-# no copy/drift. Idempotent. Also installs the m365 package (Teams and Outlook) as an
-# omp plugin, and retires the pi-ext-teams and pi-ext-outlook plugins it replaced.
+# no copy/drift. Idempotent. Also installs the m365 (Teams and Outlook) and
+# wayne-bot (bot profiles, inbox, scheduler) packages as omp plugins, and retires
+# the pi-ext-teams and pi-ext-outlook plugins m365 replaced.
 #
 # Links:
 #   ~/.omp/agent/AGENTS.md          -> repo-root CLAUDE.md (omp's global rules)
 #   ~/.omp/agent/agents/<name>.md   -> omp-config/agents/<name>.md (task agents)
 #   ~/.omp/agent/extensions/<n>.ts  -> omp-config/extensions/<n>.ts (extensions)
-#   ~/.omp/plugins/node_modules/pi-ext-m365 -> pi-config/extensions/m365
+#   ~/.omp/plugins/node_modules/pi-ext-m365      -> pi-config/extensions/m365
+#   ~/.omp/plugins/node_modules/pi-ext-wayne-bot -> pi-config/extensions/wayne-bot
 #   ~/.omp/plugins/node_modules/pi-ext-{teams,outlook}  retired: symlink removed (see Plugins)
 #   ~/.omp/plugins/omp-plugins.lock.json  enabled entry merged per plugin (not a link)
 #
@@ -101,10 +103,11 @@ for ext_file in "${SOT}"/extensions/*.ts; do
 done
 
 # ── Plugins ────────────────────────────────────────────────────────────────
-# m365 (Teams and Outlook in one package) runs as an omp plugin. The package's npm
-# dependencies are installed in its checkout, where Node resolves them. The lock file is
-# omp's plugin registry: this merges one entry per plugin and leaves every other entry
-# alone, except that the retired plugins below lose theirs.
+# m365 (Teams and Outlook) and wayne-bot (bot profiles, inbox, scheduler) run as omp
+# plugins. Each package's npm dependencies are installed in its checkout, where Node
+# resolves them. The lock file is omp's plugin registry: this merges one entry per
+# plugin and leaves every other entry alone, except that the retired plugins below
+# lose theirs.
 PLUGINS="${HOME}/.omp/plugins"
 PLUGIN_LOCK="${PLUGINS}/omp-plugins.lock.json"
 
@@ -191,7 +194,7 @@ for retired in pi-ext-teams pi-ext-outlook; do
   retire_plugin "$retired"
 done
 
-for plugin_dir in m365; do
+for plugin_dir in m365 wayne-bot; do
   pkg_dir="${SKILLS_ROOT}/pi-config/extensions/${plugin_dir}"
   pkg_json="${pkg_dir}/package.json"
   if [ ! -f "$pkg_json" ]; then

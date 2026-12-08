@@ -1,26 +1,21 @@
-# pi-ext-wayne-bot — Inbox ledger, scheduler, and agent tools
+# pi-ext-wayne-bot — Bot profiles, inbox ledger, scheduler, and agent tools
 
-A ledger of things that need attention (`ledger.tsv`, finished rows in `archive.tsv`), filled by rules
-(`rules.yaml`: source → place → first matching rule → `do` / `notify` / `log` / `ignore`) and by scheduled jobs.
-Everything lives in `~/.wayne/inbox/` (`WAYNE_INBOX_DIR` overrides it).
+Bot profiles live under `~/.wayne/bots/<slug>/` (`WAYNE_BOTS_DIR` overrides it; default bot slug `WAYNE_BOT ?? "wayne"`), holding `bot.yaml`, `SOUL.md`, `MEMORY.md`, `AGENTS.md`, and an inbox directory (`<home>/inbox`, or a custom path via `--inbox`). Each inbox holds `rules.yaml`, `ledger.tsv`, `archive.tsv`, `facts.md`, `thens.json`, and `cursors/`.
 
 ## Set up (once per machine)
 
-1. Install dependencies (`npm install`) and node ≥ 22.
-2. In omp or pi: `/inbox setup`, or from a shell `bin/inbox setup`. It creates `rules.yaml` from
-   `inbox/templates/rules.yaml` when missing (never overwrites), starts the cursors, schedules the first fires,
-   and fails naming any tool an enabled job needs and the machine lacks (`gh`/`jq` for the PR watch, `omp` or `pi`
-   for prompt jobs). Fix it, or `bin/inbox schedule disable <job>`, and run setup again.
-3. Edit `rules.yaml`: the template's GitHub/agent rules are examples. `github-prs` and `teams-digest` ship
-   disabled: `bin/inbox schedule enable <job>` once their section is filled in.
-4. `/inbox watch` in the session that should receive the cards; `/inbox status` shows the scheduler and the rows.
+1. Install dependencies (`npm install`) and node ≥ 22.13.
+2. Create a bot profile: `bin/bot new <slug> [--name <Name>] [--inbox <abs-dir>]` (for Wayne's existing inbox: `bin/bot new wayne --name Wayne --inbox ~/.wayne/inbox`). It seeds `bot.yaml`, `SOUL.md`, `MEMORY.md`, `AGENTS.md`, `rules.yaml` (from `inbox/templates/rules.yaml`), and `cursors/` without overwriting existing files.
+3. Run `bin/inbox [--bot <slug>] setup` to verify cursors, first schedule fires, and required host tools (`gh`/`jq` for `watch-prs.sh`, `omp` or `pi` for prompt jobs). Fix any missing tool or `bin/inbox schedule disable <job>`, and run setup again.
+4. Edit `rules.yaml`: the template's GitHub/agent rules are examples. `github-prs` and `teams-digest` ship disabled: `bin/inbox schedule enable <job>` once their section is filled in.
+5. Start an interactive omp session in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move` into it) so `HomeBinding` attaches to that bot's inbox and delivers new ledger rows and `turn` jobs. Use `/bot` for status, `/bot ls` to list all profiles, and `/bot run <job>` to trigger a job immediately.
 
-## The command
+## Bot and inbox commands
 
-`bin/inbox` runs `inbox/cli/` on plain node (`bin/strip-types.mjs` strips the types at load: no build step, and
-unlike `--experimental-strip-types` it works under `node_modules`, where omp links the plugin). `bin/inbox --help`
-lists the commands: `ls`, `add`, `set`, `done`, `ask`, `fact`, `places`, `then`, `then-done`, `agent add|close|ls|probe`,
-`board list|upsert|done|setup`, `schedule add|ls|rm|enable|disable|run|pending|show|exec|finish|widget`, `setup`.
+- `bin/bot` (`new`, `ls`, `enable`, `disable`) manages bot profiles under `~/.wayne/bots/`.
+- `bin/inbox` runs `inbox/cli/` on plain node (`bin/strip-types.mjs` strips types at load). Pass `--bot <slug>` before the subcommand to target a specific bot (otherwise `$WAYNE_INBOX_DIR`, else `$WAYNE_BOT` / `wayne`). `bin/inbox --help` lists all verbs: `ls`, `add`, `set`, `done`, `ask`, `fact`, `facts`, `facts prune`, `fact-drop`, `places`, `then`, `then-done`, `agent add|close|ls|probe`, `dispatch`, `board list|upsert|done|setup`, `schedule add|set|ls|rm|enable|disable|run|pending|show|exec|finish|widget`, `setup`.
+- Scheduled jobs (`bin/inbox schedule add`) support kinds `shell`, `prompt`, and `turn` (with `--deliver-within <minutes>`, default 30, delivered into the bot's bound home session when idle).
+- `bin/dispatch` validates task briefs against `_shared/task-prompt.md`, launches delegated sessions, and registers them with `inbox agent add`.
 
 Agents get the ledger as tools: `inbox_ls`, `inbox_ask`, `inbox_fact`, `inbox_facts`,
 `inbox_fact_drop`, `inbox_set`, `inbox_done`, `inbox_then`, `inbox_then_done`, `inbox_agent_add`, `inbox_agent_close`,

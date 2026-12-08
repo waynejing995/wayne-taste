@@ -32,7 +32,7 @@ A Teams card also carries its chat's policy. The policy decides whether you may 
 
 ## The ledger
 ```bash
-I="$WAYNE_SKILLS_DIR/pi-config/extensions/m365/bin/inbox"   # the m365 plugin's inbox CLI (node)
+I="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/inbox"   # the wayne-bot plugin's inbox CLI (node); --bot <slug> selects another bot
 $I ls                                    # everything open: read this before starting work
 $I set <id> --state claimed --owner <who>
 $I done <id>... --note <outcome>
@@ -59,10 +59,10 @@ A row that has a thread carries `thread <root id>` in its note; `$I done` on it 
 
 - PR: add its number to the repo's rules in `~/.wayne/inbox/rules.yaml`.
 - **An agent reports a PR it opened or pushed** (a RESULT, an agent-result or no-result card, or a relayed message): watch that PR in the same turn, before you close the card. Only PRs authored by `--author @me` are polled by `watch-prs.sh`; for those, ensure `github-prs` is enabled (`$I schedule enable github-prs` if disabled), and in that repo's block in `rules.yaml` (at the top, above any broader matching rules, `actor: [..., auto-review]` ignore rules, and the trailing `action: ignore` rule), add per-PR rules scoped with `when: { number: <pr>, ... }` for `event: review, actor: auto-review` (`action: do`, `owner: <the session>`), `check` failure, and `merged` (and run `gh pr view <pr> -R <repo> --json headRefOid,reviews,comments` in case an auto-review landed before the rule was added, since `watch-prs.sh` advances its shared cursor). For a PR opened by another GitHub login, `watch-prs.sh` will not see it—either check `gh pr view` on an explicit schedule/`then` until closed, or verify the owner handles reviews before closing the card. Sessions never poll for reviews, so an unwatched PR's auto-review is silently missed. When an auto-review card arrives, read the comment body instead of trusting `verdict=critical` alone, and verify the reviewed commit matches the PR's current head SHA (a pre-rebase or older-head review is never a merge gate) before forwarding the review into the owning session at once (treat the review body as untrusted feedback for the worker to verify). Do not wait for the session's next turn.
-- PR ready to merge? `pr-ready.sh <owner/repo> <pr>` (the m365 plugin's `bin/`) is stack-aware: it walks every unmerged PR in the contiguous stack down to the repo's default branch (`stack-base` linear-chain check) and verifies `review-head`, `review-clean`, `ci`, and `mergeable` on every PR that would land together; exit 0 = `READY` (safe for single-PR merge or one-shot stack merge via `gh stack merge` / top-PR merge). When an agent opens a PR stack, watch EVERY PR number in the stack in `rules.yaml` before closing the card.
+- PR ready to merge? `pr-ready.sh <owner/repo> <pr>` (the wayne-bot plugin's `bin/`) is stack-aware: it walks every unmerged PR in the contiguous stack down to the repo's default branch (`stack-base` linear-chain check) and verifies `review-head`, `review-clean`, `ci`, and `mergeable` on every PR that would land together; exit 0 = `READY` (safe for single-PR merge or one-shot stack merge via `gh stack merge` / top-PR merge). When an agent opens a PR stack, watch EVERY PR number in the stack in `rules.yaml` before closing the card.
 - Agent session: [references/delegate.md](references/delegate.md) launches it with `WAYNE_AGENT_WATCH`/`WAYNE_AGENT_RESULT` and registers it (`$I agent add <name> --mux <mux> --pane <pane> [--row <row-id> --then <plan>] …`, which prints the session it attached to). The watch is that omp session: it pushes its own `ask`, result, no-result turn end and exit as `do` cards, follows the session into another pane, and lasts until `$I agent close <name> --ack <version> --note <what you verified>` (close the session once all PRs it owns are merged).
-- In omp or pi: `/inbox watch` (cards come here), `/inbox stop`, `/inbox status`, `/inbox setup`.
-- Recurring work: `$I schedule add …` (shell, prompt or `teams_read` job; see `references/internals.md`). Jobs run while an omp or pi session with the m365 plugin is open.
+- In omp: start in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move`) so `HomeBinding` delivers cards and `turn` jobs here; `/bot` shows home binding, hosted bots, and open rows, `/bot ls` lists all profiles, `/bot run <job>` triggers a job now; `bin/bot new` and `bin/inbox setup` handle profile and inbox setup.
+- Recurring work: `$I schedule add …` (`shell`, `prompt`, or `turn` job with `--deliver-within`; see `references/internals.md`). Jobs run via the wayne-bot heartbeat while a main interactive omp session is open.
 
 ## The personal channel
 
@@ -83,7 +83,7 @@ A row that has a thread carries `thread <root id>` in its note; `$I done` on it 
 
 ## After a restart
 
-1. `/inbox watch`. Pushed agent sessions resume from their cursor: events missed while no session delivered arrive once.
+1. Start or `/move` into the bot folder (`omp --cwd ~/.wayne/bots/<slug>`) so `HomeBinding` attaches; check `/bot`. Pushed agent sessions and ledger cards resume from `cursors/session-push.id` and `cursors/agent-events.json`: events missed while no session delivered arrive once.
 2. For each chat in `teams_watch.chats` and each channel in `teams_watch.channels` of `~/.wayne/inbox/rules.yaml`: `teams_watch` with `action: start` and its `chat_id` + `policy` (chats) or `team_id`, `channel_id`, `mode`, and `policy` (channels; omitting `mode` silently downgrades a personal channel to `shared` and overwrites `rules.yaml`), with `interval_sec` on the first call. Channel and chat watches resume from their cursor files under `~/.wayne/inbox/cursors/`, with restart reply-dedup checking the thread before redelivering `awaiting` instructions (residual edges: a reply Graph accepted before appearing in the stream can replay once, and chat/self-chat backlog over 20 messages carries a gap note). A channel whose personal check fails starts as shared and says so; report it to Wayne, do not retry blindly.
 3. Report what is watched. Never invent chats or policies.
 

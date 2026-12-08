@@ -36,6 +36,7 @@ export const groups = [
 	{ label: "teams core send", script: join(root, "inbox", "tests", "teams-send.test.mjs"), local: false, runtime: "bun", isolated: true },
 	{ label: "e2e digest syntax", script: join(root, "tests", "e2e", "digest.mjs"), args: ["--check", join(root, "tests", "e2e", "digest.mjs")], local: false },
 	{ label: "boundary", script: join(root, "tests", "boundary.test.mjs"), local: false },
+	{ label: "callers", script: join(root, "tests", "callers.test.mjs"), local: false },
 	{ label: "inbox store", script: join(root, "tests", "store.test.mjs"), local: false },
 	{ label: "incident", script: join(root, "tests", "incident.test.mjs"), local: false },
 	{ label: "catchup", script: join(root, "tests", "catchup.test.mjs"), local: false },

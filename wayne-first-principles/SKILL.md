@@ -65,7 +65,7 @@ Send **one** short, phone-readable Chinese alignment card to Wayne in the origin
 
 Once Wayne confirms:
 1. Copy the agreed first-principles invariant and rejected legacy assumption verbatim into the `Invariant:` section of the task brief (right after `Skill:`, per `../_shared/task-prompt.md`).
-2. Dispatch through the standard path (`bin/dispatch` → `wayne-auto-design-task` / `wayne-plan` + `wayne-work`). Downstream design and implementation MUST treat `Invariant:` as a hard non-negotiable constraint and never regress into patching inside the rejected assumption.
+2. Dispatch through the standard path (`pi-config/extensions/wayne-bot/bin/dispatch` → `wayne-auto-design-task` / `wayne-plan` + `wayne-work`). Downstream design and implementation MUST treat `Invariant:` as a hard non-negotiable constraint and never regress into patching inside the rejected assumption.
 
 ## Red lines
 
