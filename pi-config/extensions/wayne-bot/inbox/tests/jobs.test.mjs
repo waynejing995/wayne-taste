@@ -658,6 +658,11 @@ await check("setup fails loud naming a missing tool", async () => {
 	await rejects(() => run("setup"), /ghost: no-such-program-xyz is not on PATH/);
 });
 
+await check("`schedule run --help` does not name the removed tool kind", async () => {
+	const help = await inbox(["schedule", "run", "--help"], store);
+	ok(!/\btool\b/.test(help), help);
+});
+
 await check("U30: BotHost.tick and concurrent bin/inbox schedule run --due claim once; stale settle writes nothing", async () => {
 	// Avoid crossing a minute boundary mid-race between BotHost.tick(now) and child `schedule run --due`.
 	if (new Date().getSeconds() >= 57) await new Promise((r) => setTimeout(r, 4000));
