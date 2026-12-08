@@ -171,10 +171,14 @@ function buildBody({ verb, opts, links, pos }, label, env) {
 				throw usage("ask needs exactly one of --card ID or --title T");
 			}
 			body.question = pos.join(" ");
-			if (opts.card !== undefined) body.card = idArg(opts.card);
-			else body.title = opts.title;
+			if (opts.card !== undefined) {
+				if (links.length > 0) throw usage("--link applies only with --title");
+				body.card = idArg(opts.card);
+			} else {
+				body.title = opts.title;
+				if (links.length > 0) body.links = links;
+			}
 			copyDefined(opts, body, ["to"]);
-			if (links.length > 0) body.links = links;
 			const meta = askMeta(env);
 			if (meta !== undefined) body.meta = meta;
 			break;

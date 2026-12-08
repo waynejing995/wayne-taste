@@ -259,6 +259,10 @@ try {
 		ok(frob.stderr.startsWith("remote-board:"), frob.stderr);
 		strictEqual(probe.count(), 0);
 
+		const linkOnCard = exitIs(await client(["ask", "--card", "1", "--link", "L", "--", "x"], { WAYNE_BRIDGE_URL: `http://127.0.0.1:${probe.port}`, WAYNE_BRIDGE_TOKEN_FILE: tokenFile }), 1);
+		ok(linkOnCard.stderr.includes("--link applies only with --title"), linkOnCard.stderr);
+		strictEqual(probe.count(), 0);
+
 		const failing = await serveBridge({
 			port: 0,
 			deps: {

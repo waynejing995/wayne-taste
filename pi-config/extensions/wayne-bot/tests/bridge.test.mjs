@@ -735,6 +735,21 @@ try {
 				body: JSON.stringify({ question: "x" }),
 			});
 			strictEqual(neither.status, 400);
+
+			const linkOnCard = await sendHttp(srv.port, {
+				method: "POST",
+				path: "/v1/ask",
+				headers: {
+					Host: `127.0.0.1:${srv.port}`,
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({ card: 1, question: "x", links: ["L"] }),
+			});
+			strictEqual(linkOnCard.status, 400, linkOnCard.text);
+			strictEqual(linkOnCard.json?.error, "links apply only with title");
+			const show4 = await runBoardBin(["show", "1"]);
+			ok(!show4.stdout.split("\n").some((l) => l.startsWith("#4 ")), show4.stdout);
 		} finally {
 			await srv.close();
 		}

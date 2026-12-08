@@ -289,6 +289,9 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 				}
 				to = obj.to;
 			}
+			if (card !== undefined && obj.links !== undefined) {
+				throw new BridgeRefusal(400, "links apply only with title");
+			}
 			const links = optionalStringArray(obj.links, "links");
 			const meta = parseMeta(obj.meta);
 			return {
