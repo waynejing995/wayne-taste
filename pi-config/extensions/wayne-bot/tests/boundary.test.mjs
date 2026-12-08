@@ -4,7 +4,7 @@
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,6 +82,18 @@ await check("U21 (board): no file under board/ imports bots/home or pi-ext-m365"
 		const text = readFileSync(f, "utf8");
 		ok(!text.includes("bots/home"), `${f} imports bots/home`);
 		ok(!text.includes("pi-ext-m365"), `${f} imports pi-ext-m365`);
+	}
+});
+
+await check("U30: no file under remote/ opens the board (SQL, openBoard, node:sqlite, bots/home, pi-ext-m365)", () => {
+	const dir = join(WAYNE_BOT, "remote");
+	for (const rel of readdirSync(dir, { recursive: true })) {
+		const full = join(dir, rel);
+		if (!statSync(full).isFile()) continue;
+		const text = readFileSync(full, "utf8");
+		for (const needle of ["board_events", "INSERT INTO", "UPDATE wakes", "CREATE TABLE", "openBoard", "node:sqlite", "bots/home", "pi-ext-m365"]) {
+			ok(!text.includes(needle), `${rel} contains '${needle}'`);
+		}
 	}
 });
 

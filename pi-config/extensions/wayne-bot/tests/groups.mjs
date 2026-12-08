@@ -51,6 +51,11 @@ export const groups = [
 	{ label: "board wake", script: join(root, "tests", "board-wake.test.mjs"), local: false, isolated: true },
 	{ label: "board concurrency", script: join(root, "tests", "board-concurrency.test.mjs"), local: false },
 	{ label: "board smoke", script: join(root, "tests", "board-smoke.test.mjs"), local: true, isolated: true },
+	{ label: "bridge tokens", script: join(root, "tests", "bridge-tokens.test.mjs"), local: false },
+	{ label: "bridge", script: join(root, "tests", "bridge.test.mjs"), local: false, isolated: true },
+	{ label: "remote board", script: join(root, "tests", "remote-board.test.mjs"), local: false, isolated: true },
+	{ label: "bridge cli", script: join(root, "tests", "bridge-cli.test.mjs"), local: false, isolated: true },
+	{ label: "bridge smoke", script: join(root, "tests", "bridge-smoke.test.mjs"), local: false, isolated: true },
 ];
 
 export function runGroup({ script, isolated, runtime = process.versions.bun ? "node" : process.execPath, args, cwd }) {
