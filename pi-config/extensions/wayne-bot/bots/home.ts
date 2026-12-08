@@ -275,6 +275,9 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 		}
 		b.lease = res.lease;
 		b.sessionId = sessionId;
+		// The old session is gone. A wake sent into it but not yet in a branch can never be acknowledged
+		// there, and keeping its id would stop the new session from receiving it.
+		b.wakesSent = new Set();
 		heldOwner = undefined;
 		lastHomeError = undefined;
 		renderStatus();

@@ -422,6 +422,41 @@ try {
 			releaseHome();
 		}
 	});
+
+	await check("U32: a same-slug re-claim (/new, /resume) drops wakes the old session was sent; the new session gets them once, then a tick delivers", async () => {
+		reset();
+		const db = writer();
+		try {
+			seedCard(db, "Resume window");
+			const ids = pendingWakes(db, "alfred").map((r) => r.wakeId);
+			strictEqual(ids.length, 1);
+
+			// session A is bound and was sent the wake, but the send never landed in A's branch
+			const first = makeCtx({ cwd: alfredFolder, id: "u32a", appends: false });
+			await syncHome(first);
+			strictEqual(sent.length, 1, "session A is sent the wake once");
+			deepStrictEqual(sent[0].message.details.wakeIds, ids);
+			await tick(new Date(), first);
+			strictEqual(sent.length, 1, "a tick of A sends nothing: A already sent this id");
+			strictEqual(pendingWakes(db, "alfred").length, 1, "rows pending: A's branch never held the message");
+
+			// same cwd, new session id, empty branch: the re-claim must not keep A's wakesSent
+			const second = makeCtx({ cwd: alfredFolder, id: "u32b", appends: false });
+			await syncHome(second);
+			strictEqual(sent.length, 2, "the new session is sent the wake exactly once");
+			deepStrictEqual(sent[1].message.details.wakeIds, ids);
+			strictEqual(pendingWakes(db, "alfred").length, 1, "rows pending: B's branch does not hold the message yet");
+
+			// B's branch now holds the wake; a tick acks it and sends nothing more
+			second.fake.branch.push(...second.fake.captured.splice(0));
+			await tick(new Date(), second);
+			strictEqual(sent.length, 2, "the tick that finds the appended message sends nothing");
+			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered once B's branch holds the message");
+		} finally {
+			db.close();
+			releaseHome();
+		}
+	});
 } finally {
 	releaseHome();
 	rmSync(tmp, { recursive: true, force: true });
