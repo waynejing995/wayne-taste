@@ -671,6 +671,10 @@ try {
 						minute = 90;
 						releaseHome();
 						await tickAt();
+						// A fire the minute-90 tick requeued (running, home gone) counts its window from the requeue
+						// time, so one more tick past deliver_within must settle every remaining path.
+						minute += 31;
+						await tickAt();
 						const job = jobOf(store);
 						strictEqual(job.turn_fire, undefined);
 						ok(["ok", "fail", "skipped"].includes(job.last?.status), JSON.stringify(job.last));
