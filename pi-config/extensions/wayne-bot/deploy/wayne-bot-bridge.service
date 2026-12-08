@@ -1,0 +1,15 @@
+[Unit]
+Description=Wayne Bot board bridge (loopback HTTP on 127.0.0.1:18741 for remote board clients)
+
+[Service]
+Type=simple
+ExecStart=%h/.omp/plugins/node_modules/pi-ext-wayne-bot/bin/bridge serve
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
