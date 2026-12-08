@@ -129,8 +129,9 @@ function pathExists(p: string): boolean {
 	try {
 		fs.lstatSync(p);
 		return true;
-	} catch {
-		return false;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw err;
 	}
 }
 
