@@ -68,7 +68,7 @@ function readHashFile(dir: string, name: string): HashFile | undefined {
 }
 
 /** Every hash file for a valid host name, stat + content read. A missing dir is empty. */
-export function listHashFiles(root?: string): HashFile[] {
+function listHashFiles(root?: string): HashFile[] {
 	const dir = tokenDir(root);
 	let names: string[];
 	try {
