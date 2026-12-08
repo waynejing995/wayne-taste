@@ -378,7 +378,7 @@ const COMMANDS: Record<string, Command> = {
 	"schedule enable": toggle(true),
 	"schedule disable": toggle(false),
 	"schedule run": {
-		help: "Run due shell and prompt jobs (a tool or judged job waits for the live session). --job NAME runs one now.",
+		help: "Run due shell, prompt and digest jobs (a turn job waits for the home session; a judged job needs the live session). --job NAME runs one now.",
 		opts: { due: { flag: true }, job: {} },
 		run: async (p, store) => {
 			if (p.flags.due === (p.opts.job !== undefined)) throw new InboxError("give exactly one of --due and --job");
