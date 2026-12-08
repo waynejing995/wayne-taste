@@ -148,6 +148,16 @@ try {
 		strictEqual(shown.includes("should not write"), false);
 	});
 
+	await check("D12: board_update with links: [] replaces links with an empty list", async () => {
+		await call("board_update", { id: 1, links: ["https://example.com/x"] });
+		const withLink = execFileSync(bin, ["show", "1"], { encoding: "utf8" });
+		ok(withLink.includes("links: https://example.com/x"), `expected one link in:\n${withLink}`);
+		const cleared = await call("board_update", { id: 1, links: [] });
+		match(cleared, /^updated #1/);
+		const shown = execFileSync(bin, ["show", "1"], { encoding: "utf8" });
+		ok(shown.includes("links: -"), `expected empty links in:\n${shown}`);
+	});
+
 	await check("U10: author falls back to WAYNE_BOT then human when resolver returns undefined", async () => {
 		activeBot = undefined;
 		process.env.WAYNE_BOT = "trace-dev";

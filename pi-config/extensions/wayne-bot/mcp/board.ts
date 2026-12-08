@@ -29,6 +29,12 @@ function options(opts: Record<string, string | undefined>): string[] {
 	return Object.entries(opts).flatMap(([k, v]) => (v === undefined ? [] : [`--${k}`, v]));
 }
 
+/** One `--link` per entry; a given empty list becomes a single empty `--link` (replace with empty list). */
+function linkArgs(links: string[] | undefined): string[] {
+	if (links === undefined) return [];
+	return links.length ? links.flatMap((l) => ["--link", l]) : ["--link", ""];
+}
+
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });
 
 const statusSchema = (description: string) =>
@@ -54,7 +60,7 @@ export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined 
 			}),
 			async execute(_id, p, signal, _onUpdate, ctx) {
 				const author = await authorFor(ctx);
-				const links = ((p.links ?? []) as string[]).flatMap((l) => ["--link", l]);
+				const links = linkArgs(p.links as string[] | undefined);
 				const watchers = p.watchers ? (p.watchers as string[]).join(",") : undefined;
 				return text(
 					await board(
@@ -128,7 +134,7 @@ export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined 
 			}),
 			async execute(_id, p, signal, _onUpdate, ctx) {
 				const author = await authorFor(ctx);
-				const links = ((p.links ?? []) as string[]).flatMap((l) => ["--link", l]);
+				const links = linkArgs(p.links as string[] | undefined);
 				const watchers = p.watchers ? (p.watchers as string[]).join(",") : undefined;
 				return text(
 					await board(
