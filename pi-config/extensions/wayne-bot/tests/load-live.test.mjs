@@ -1,5 +1,5 @@
 /**
- * Live load (`local: true`): wayne-bot loads under real omp — live `omp --mode rpc`, no model call.
+ * (`local: true`) wayne-bot loads under real omp — live `omp --mode rpc`, no model call.
  *
  * The bug this guards against (f26b4cd): `bots/cli.ts` ran an "am I the entry file" check at module
  * evaluation (`fs.existsSync(process.argv[1]) && fs.realpathSync(...) === self`). Inside omp,
@@ -47,6 +47,9 @@ Object.assign(env, {
 	PI_CODING_AGENT_DIR: agentDir,
 	WAYNE_BOTS_DIR: bots,
 	WAYNE_INBOX_DIR: inbox,
+	// The daemon broker outlives the rpc child by this grace (default 3s) and keeps writing
+	// into the tmp HOME, racing the teardown rmSync; 0 shuts it down as soon as we disconnect.
+	OMP_DAEMON_IDLE_GRACE_MS: "0",
 });
 
 let failed = 0;
@@ -66,10 +69,10 @@ try {
 			"omp",
 			[
 				"--mode",
-			"rpc",
-			"--no-ui",
-			"--no-extensions",
-			"--config",
+				"rpc",
+				"--no-ui",
+				"--no-extensions",
+				"--config",
 				configOverlay,
 				"-e",
 				join(PKG, "index.ts"),
@@ -82,8 +85,15 @@ try {
 		);
 		let stdout = "";
 		let stderr = "";
-		const frames = [];
 		let buf = "";
+		const frames = [];
+		const waiters = new Set();
+
+		const failWaiters = (why) => {
+			for (const w of waiters) w.reject(new Error(why));
+			waiters.clear();
+		};
+
 		child.stdout.setEncoding("utf8");
 		child.stdout.on("data", (d) => {
 			stdout += d;
@@ -93,23 +103,54 @@ try {
 				const line = buf.slice(0, nl);
 				buf = buf.slice(nl + 1);
 				if (!line.trim()) continue;
+				let frame;
 				try {
-					frames.push(JSON.parse(line));
-				} catch {}
+					frame = JSON.parse(line);
+				} catch (e) {
+					failWaiters(`omp rpc emitted an unparseable frame: ${e.message}: ${line.slice(0, 400)}`);
+					return;
+				}
+				frames.push(frame);
+				for (const w of [...waiters]) {
+					if (frames.some(w.pred)) {
+					waiters.delete(w);
+					w.settle();
+				}
+				}
 			}
 		});
 		child.stderr.setEncoding("utf8");
 		child.stderr.on("data", (d) => (stderr += d));
+		child.on("error", (e) => failWaiters(`failed to spawn omp: ${e.message}`));
+		child.on("close", (code, signal) => {
+			if (buf.trim()) failWaiters(`omp rpc emitted a partial trailing frame (no newline): ${buf.slice(0, 400)}`);
+			if (waiters.size > 0) failWaiters(`omp rpc exited ${signal ?? "with code " + code} before its command list; stderr=${stderr.slice(0, 2000)}`);
+		});
 
-		const watchdog = setTimeout(() => child.kill(), 120_000);
+		/** Resolve on the first frame matching `pred` (event-driven; no polling). */
+		const waitForFrame = (pred, ms = 120_000) =>
+				new Promise((resolve, reject) => {
+					const w = { pred, settle: () => resolve(frames.find(pred)) };
+					if (frames.some(pred)) return resolve(frames.find(pred));
+					const timer = setTimeout(() => {
+						waiters.delete(w);
+						reject(new Error(`timed out waiting for ${pred.name} after ${ms}ms; stderr=${stderr.slice(0, 2000)}`));
+					}, ms);
+					w.settle = () => {
+						clearTimeout(timer);
+						resolve(frames.find(pred));
+					};
+					w.reject = (e) => {
+						clearTimeout(timer);
+						reject(e);
+					};
+					waiters.add(w);
+				});
+
 		try {
-			const deadline = Date.now() + 120_000;
 			// `available_commands_update` is pushed at startup, after extension discovery.
-			while (!frames.some((f) => f.type === "available_commands_update")) {
-				if (child.exitCode !== null) throw new Error(`omp rpc exited ${child.exitCode} before its command list; stderr=${stderr}`);
-				if (Date.now() > deadline) throw new Error(`timed out waiting for available_commands_update; stderr=${stderr}`);
-				await new Promise((r) => setTimeout(r, 100));
-			}
+			const isCommands = (f) => f.type === "available_commands_update";
+			await waitForFrame(isCommands);
 
 			const loadErrors = [
 				...frames.filter((f) => f.type === "extension_error" && String(f.extensionPath ?? "").includes("wayne-bot")).map((f) => JSON.stringify(f)),
@@ -117,17 +158,33 @@ try {
 			].filter(Boolean);
 			ok(loadErrors.length === 0, `omp failed to load the wayne-bot extension: ${loadErrors.join(" | ")}`);
 
-			const commands = frames.findLast((f) => f.type === "available_commands_update").commands ?? [];
+			const commands = frames.findLast(isCommands).commands ?? [];
 			const bot = commands.find((c) => c.name === "bot" || c.name === "/bot");
 			ok(bot, `the /bot command is not registered; commands: ${commands.map((c) => c.name).join(", ") || "none"}`);
 		} finally {
-			clearTimeout(watchdog);
+			// Close stdin (normal shutdown) and wait for the process to be fully gone — with a
+			// kill escalation — before the tmp dirs are removed, so it never writes into a deleted path.
 			child.stdin.end();
-			child.kill();
+			await new Promise((resolve) => {
+					if (child.exitCode !== null || child.signalCode !== null) return resolve();
+					const killTimer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+					child.once("close", () => {
+						clearTimeout(killTimer);
+						resolve();
+					});
+				});
 		}
 	});
 } finally {
-	rmSync(tmp, { recursive: true, force: true });
+	// Retries cover ENOTEMPTY/EBUSY: omp's daemon broker may still be flushing its shutdown
+	// into the tmp HOME right after the child exits (OMP_DAEMON_IDLE_GRACE_MS=0 makes it brief).
+	try {
+		rmSync(tmp, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
+	} catch (e) {
+		// Fail loud, but leave the tmp dir for inspection and say where it is.
+		failed++;
+		console.log(`FAIL teardown: could not remove ${tmp}: ${e.message}`);
+	}
 }
 
 console.log(failed === 0 ? "\nall green" : `\n${failed} failed`);
