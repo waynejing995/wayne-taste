@@ -7,9 +7,14 @@
  * `/move` between bot folders never uses the previous bot's store, lease, or rows.
  */
 import * as fs from "node:fs";
+import type { Server } from "node:net";
 import * as path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { claim, describeOwner, type WatchLease } from "pi-ext-m365/lease";
+import { listenBell, type BellReply } from "../board/bell.ts";
+import { openBoard } from "../board/store.ts";
+import { drainWakes, wakeIdsInBranch } from "../board/wake.ts";
 import { setStatusPart } from "../core/status-row.ts";
 import { card, type Row } from "../inbox/card.ts";
 import { markTurnRunning, readJobs, settleTurnFire, type Job } from "../inbox/cli/jobs.ts";
@@ -34,12 +39,16 @@ interface Binding {
 	sessionId: string;
 	watcher: fs.FSWatcher | undefined;
 	debounce: ReturnType<typeof setTimeout> | undefined;
+	bell: Server | undefined;
+	wakesSent: Set<number>;
 }
 
 let binding: Binding | undefined;
 let lastCtx: ExtensionContext | undefined;
 let heldOwner: string | undefined;
 let lastHomeError: string | undefined;
+let boardError: string | undefined;
+let bellError: string | undefined;
 let compacting = false;
 let syncGen = 0;
 let inFlight: Promise<void> | undefined;
@@ -62,7 +71,7 @@ export function homeOwner(): string | undefined {
 }
 
 export function homeError(): string | undefined {
-	return lastHomeError;
+	return lastHomeError ?? boardError ?? bellError;
 }
 
 export function homeCtx(): ExtensionContext | undefined {
@@ -98,18 +107,16 @@ export function homeSlugFor(cwd: string, root = botsRoot()): string | undefined 
 }
 
 function renderStatus(): void {
-	const line = binding
-		? `◉inbox ${binding.bot.slug}${lastHomeError ? ` ⚠ ${lastHomeError}` : ""}`
-		: lastHomeError
-			? `◉inbox ⚠ ${lastHomeError}`
-			: undefined;
+	const errors = [lastHomeError, boardError, bellError].filter((e): e is string => !!e);
+	const marks = errors.map((e) => ` ⚠ ${e}`).join("");
+	const line = binding ? `◉inbox ${binding.bot.slug}${marks}` : errors.length ? `◉inbox${marks}` : undefined;
 	if (statusFn) {
 		statusFn(line);
 		return;
 	}
 	if (!lastCtx?.hasUI) return;
 	const theme = lastCtx.ui.theme;
-	setStatusPart(lastCtx.ui, "inbox", line === undefined ? undefined : theme.fg(lastHomeError ? "error" : "dim", line));
+	setStatusPart(lastCtx.ui, "inbox", line === undefined ? undefined : theme.fg(errors.length ? "error" : "dim", line));
 }
 
 function reportError(e: unknown): void {
@@ -145,6 +152,9 @@ function releaseBinding(): void {
 		old.watcher?.close();
 	} catch {}
 	old.watcher = undefined;
+	old.bell?.close();
+	old.bell = undefined;
+	bellError = undefined;
 	closeLease(old.lease);
 }
 
@@ -174,6 +184,43 @@ function startWatcher(b: Binding): void {
 	}
 }
 
+/**
+ * Deliver this bound home's pending board wakes. Called by the doorbell ring and by `flushBound` (bind, tick,
+ * agent end). A busy or compacting session, a session outside the bot's folder, or a non-idle session answers
+ * without touching the board; the rows stay pending for the next trigger.
+ */
+function drainBoard(): BellReply {
+	const busy: BellReply = { state: "busy", delivered: [] };
+	if (!binding || !lastCtx || !sendFn) return busy;
+	if (compacting) return { state: "compacting", delivered: [] };
+	const b = binding;
+	const ctx = lastCtx;
+	const send = sendFn;
+	if (homeSlugFor(liveCwd(ctx)) !== b.bot.slug) {
+		void syncHome(ctx);
+		return busy;
+	}
+	if (typeof ctx.isIdle === "function" && !ctx.isIdle()) return busy;
+	let db: DatabaseSync | undefined;
+	try {
+		db = openBoard({ busyTimeoutMs: 200, create: false });
+		const reply: BellReply = db
+			? drainWakes(db, b.bot.slug, send, b.wakesSent, () => wakeIdsInBranch(ctx.sessionManager.getBranch()))
+			: { state: "idle-empty", delivered: [] };
+		if (boardError !== undefined) {
+			boardError = undefined;
+			renderStatus();
+		}
+		return reply;
+	} catch (e) {
+		boardError = e instanceof Error ? e.message : String(e);
+		renderStatus();
+		return busy;
+	} finally {
+		db?.close();
+	}
+}
+
 function flushBound(): void {
 	if (!binding || !lastCtx || !sendFn || compacting) return;
 	if (homeSlugFor(liveCwd(lastCtx)) !== binding.bot.slug) {
@@ -185,22 +232,24 @@ function flushBound(): void {
 	try {
 		const cursor = readCursor(store) ?? 0;
 		const fresh: Row[] = readRows(store).filter((r) => Number(r.id) > cursor && PUSHED.has(r.action));
-		if (fresh.length === 0) return;
-		sendFn(
-			{
-				customType: "inbox",
-				content: card(store, fresh, `${LAUNCHER} --bot ${binding.bot.slug}`),
-				display: true,
-				details: { ids: fresh.map((r) => r.id) },
-			},
-			{ triggerTurn: fresh.some((r) => r.action === "do") },
-		);
-		writeCursor(store, Math.max(...fresh.map((r) => Number(r.id))));
-		lastHomeError = undefined;
+		if (fresh.length > 0) {
+			sendFn(
+				{
+					customType: "inbox",
+					content: card(store, fresh, `${LAUNCHER} --bot ${binding.bot.slug}`),
+					display: true,
+					details: { ids: fresh.map((r) => r.id) },
+				},
+				{ triggerTurn: fresh.some((r) => r.action === "do") },
+			);
+			writeCursor(store, Math.max(...fresh.map((r) => Number(r.id))));
+			lastHomeError = undefined;
+		}
 	} catch (e) {
 		lastHomeError = e instanceof Error ? e.message : String(e);
 	}
 	renderStatus();
+	drainBoard();
 }
 
 async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: string, gen: number): Promise<SyncHomeResult> {
@@ -256,10 +305,23 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 		return { owner: heldOwner };
 	}
 
+	let bell: Server | undefined;
+	try {
+		bell = await listenBell(bot.slug, () => drainBoard());
+		bellError = undefined;
+	} catch (e) {
+		bellError = e instanceof Error ? e.message : String(e);
+	}
+	if (gen !== syncGen) {
+		bell?.close();
+		closeLease(res.lease);
+		return { none: true };
+	}
+
 	const store = openStore(bot.inbox);
 	heldOwner = undefined;
 	lastHomeError = undefined;
-	binding = { bot, store, lease: res.lease, sessionId, watcher: undefined, debounce: undefined };
+	binding = { bot, store, lease: res.lease, sessionId, watcher: undefined, debounce: undefined, bell, wakesSent: new Set() };
 	startWatcher(binding);
 	renderStatus();
 	flushBound();
@@ -429,6 +491,8 @@ export function releaseHome(): void {
 	releaseBinding();
 	heldOwner = undefined;
 	lastHomeError = undefined;
+	boardError = undefined;
+	bellError = undefined;
 	compacting = false;
 	renderStatus();
 	lastCtx = undefined;

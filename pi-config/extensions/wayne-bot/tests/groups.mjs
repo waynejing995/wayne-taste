@@ -48,6 +48,7 @@ export const groups = [
 	{ label: "board drain", script: join(root, "tests", "board-drain.test.mjs"), local: false },
 	{ label: "board cli local", script: join(root, "tests", "board-cli-local.test.mjs"), local: false, isolated: true },
 	{ label: "board tools", script: join(root, "tests", "board-tools.test.mjs"), local: false, isolated: true },
+	{ label: "board wake", script: join(root, "tests", "board-wake.test.mjs"), local: false, isolated: true },
 ];
 
 export function runGroup({ script, isolated, runtime = process.versions.bun ? "node" : process.execPath, args, cwd }) {
