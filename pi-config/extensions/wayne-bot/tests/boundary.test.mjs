@@ -64,6 +64,27 @@ await check("U21: m365 code has zero wayne-bot references", () => {
 	}
 });
 
+await check("U21 (board): only board/store.ts contains the board SQL (board_events, INSERT INTO wakes, UPDATE wakes, CREATE TABLE)", () => {
+	const files = [
+		...walkCodeFiles(join(WAYNE_BOT, "board")),
+		join(WAYNE_BOT, "mcp", "board.ts"),
+		join(WAYNE_BOT, "bots", "home.ts"),
+		join(WAYNE_BOT, "index.ts"),
+	];
+	for (const needle of ["board_events", "INSERT INTO wakes", "UPDATE wakes", "CREATE TABLE"]) {
+		const holders = files.filter((f) => readFileSync(f, "utf8").includes(needle));
+		deepStrictEqual(holders, [join(WAYNE_BOT, "board", "store.ts")], `board SQL needle '${needle}' lives outside board/store.ts`);
+	}
+});
+
+await check("U21 (board): no file under board/ imports bots/home or pi-ext-m365", () => {
+	for (const f of walkCodeFiles(join(WAYNE_BOT, "board"))) {
+		const text = readFileSync(f, "utf8");
+		ok(!text.includes("bots/home"), `${f} imports bots/home`);
+		ok(!text.includes("pi-ext-m365"), `${f} imports pi-ext-m365`);
+	}
+});
+
 await check("U21: m365 package.json exports matches the six-entry map and digest-surface exports exact symbols", async () => {
 	const pkg = JSON.parse(readFileSync(join(M365, "package.json"), "utf8"));
 	deepStrictEqual(pkg.exports, {

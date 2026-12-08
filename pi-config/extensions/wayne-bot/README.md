@@ -22,6 +22,14 @@ Agents get the ledger as tools: `inbox_ls`, `inbox_ask`, `inbox_fact`, `inbox_fa
 `inbox_agent_ls`.
 omp and the MCP server (`mcp/server.ts`) register the same definitions (`mcp/inbox.ts`). Each call runs `bin/inbox` as a child process.
 
+## Local task board
+
+`bin/board` is the shared local task board on plain node (same runtime as `bin/inbox`): `create <title> [--owner <slug>] [--watchers <a,b>] [--link <url>]... [--summary <text>] [--status <s>] [--author <slug>]`, `list [--status <s>] [--owner <slug>] [--all]`, `show <id>`, `update <id> [--title/--status/--owner/--watchers/--link/--summary] [--author <slug>]`, and `comment <id> [--author <slug>] -- <body>` (an `@slug` mention of an existing bot makes it a wake target; the author defaults to `$WAYNE_BOT`, else `human`). All state lives in one WAL SQLite file, `$WAYNE_BOTS_DIR/board.sqlite` (default `~/.wayne/bots/board.sqlite`), created by the first mutation: cards, append-only comments, change events, and a wake outbox.
+
+Agents get the board as omp tools — `board_create`, `board_list`, `board_show`, `board_update`, `board_comment` (registered in `index.ts` alongside the inbox tools) — each running `bin/board` as a child process, as the home bot when one is bound.
+
+Every card change commits one event plus one pending wake row per non-author target (owner, watchers, `@slug` mentions), then rings the target's home session doorbell (a Linux abstract socket). The wake line after a mutation reports each target: `wake <bot>: delivered` (a home session sent the board-wake message; the row is marked once that session holds the message), `queued (busy)` / `queued (compacting)` (the session is mid-turn; delivered when it goes idle), `queued (offline)` (no home bound; delivered at the next bind), or `queued (no answer)` (doorbell timeout; delivered by the session's next tick). A queued wake never changes the command's exit status; `board show` lists a card's wakes still pending.
+
 ## Other harnesses (MCP)
 
 `mcp/server.ts` is a stdio MCP server, run with `bun mcp/server.ts`, serving the 12 `inbox_*` tools plus `inbox_watch` for Claude Code's `claude/channel`.
