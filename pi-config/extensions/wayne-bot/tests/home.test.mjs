@@ -58,7 +58,7 @@ const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
-const { readCursor } = await jiti.import("../inbox/delivery.ts");
+const { readCursor, LAUNCHER } = await jiti.import("../inbox/delivery.ts");
 const { recordDirect, readTsv } = await jiti.import("../inbox/cli/ledger.ts");
 const { claim, listOwners } = await jiti.import("pi-ext-m365/lease");
 
@@ -404,6 +404,21 @@ try {
 		onAgentEnd(ctx);
 		await until(() => cards.length === 1);
 		ok(cards[0].message.content.includes("Deferred row"), cards[0].message.content);
+
+		ctx.cwd = tmp;
+		await syncHome(ctx);
+	});
+
+	await check("I7: a card delivered to a non-default bot's home names that bot, so its `inbox done <id>` edits that bot's ledger", async () => {
+		const two = createBot("i7two");
+		const storeT = openStore(two.inbox);
+		const ctx = makeCtx({ cwd: join(root, "i7two"), id: "i7" });
+		cards.length = 0;
+		deepStrictEqual(await syncHome(ctx), { bound: two });
+		recordDirect(storeT, "test", "notify", "i7-1", "Row for two", "test");
+		await until(() => cards.length === 1);
+		const content = cards[0].message.content;
+		ok(content.endsWith(`\`inbox\` is ${LAUNCHER} --bot i7two.`), `the launcher a card names carries --bot: ${content.slice(-200)}`);
 
 		ctx.cwd = tmp;
 		await syncHome(ctx);
