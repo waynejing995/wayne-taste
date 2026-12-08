@@ -74,6 +74,15 @@ function parse(verb: string, spec: Verb, argv: string[]): Parsed {
 
 const opt = (p: Parsed, key: string): string | undefined => p.opts.get(key)?.at(-1);
 
+/** `--link` replaces the list. One empty value clears it (like `--watchers ""`); any other empty value is a usage error. Absent means leave unchanged. */
+function linksOf(p: Parsed): string[] | undefined {
+	const values = p.opts.get("link");
+	if (values === undefined) return undefined;
+	if (values.length === 1 && values[0] === "") return [];
+	if (values.some((v) => v === "")) throw new BoardError("an empty --link is only valid alone, to clear links");
+	return values;
+}
+
 function statusOf(raw: string | undefined): CardStatus | undefined {
 	if (raw === undefined) return undefined;
 	if (!(CARD_STATUSES as readonly string[]).includes(raw)) throw new BoardError(`unknown status ${raw}`);
@@ -135,7 +144,7 @@ function create(p: Parsed): Promise<string> {
 		title: p.args[0],
 		owner: opt(p, "owner"),
 		watchers: opt(p, "watchers")?.split(",").map((s) => s.trim()).filter((s) => s !== ""),
-		links: p.opts.get("link"),
+		links: linksOf(p),
 		summary: opt(p, "summary"),
 		status: statusOf(opt(p, "status")),
 	};
@@ -190,7 +199,7 @@ function update(p: Parsed): Promise<string> {
 		status: statusOf(opt(p, "status")),
 		owner: opt(p, "owner"),
 		watchers: opt(p, "watchers")?.split(",").map((s) => s.trim()).filter((s) => s !== ""),
-		links: p.opts.get("link"),
+		links: linksOf(p),
 		summary: opt(p, "summary"),
 	};
 	return commit(p, (db, bots, author) => {

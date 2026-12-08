@@ -122,6 +122,18 @@ try {
 
 		strictEqual((await board(["list"])).stdout, "");
 		strictEqual((await board(["list", "--all"])).stdout.trim(), "#1  done  alfred  T");
+
+		const linked = await board(["update", "1", "--link", "a", "--link", "b"]);
+		strictEqual(linked.status, 0, linked.stderr);
+		ok((await board(["show", "1"])).stdout.split("\n").includes("links: a, b"));
+
+		const cleared = await board(["update", "1", "--link", ""]);
+		strictEqual(cleared.status, 0, cleared.stderr);
+		ok((await board(["show", "1"])).stdout.split("\n").includes("links: -"), cleared.stdout);
+
+		const mixed = await board(["update", "1", "--link", "a", "--link", ""]);
+		strictEqual(mixed.status, 1, mixed.stdout);
+		ok(mixed.stderr.startsWith("Error:"), mixed.stderr);
 	});
 
 	await check("U8: invalid input exits 1 with Error: and writes nothing; update --owner \"\" clears the owner", async () => {
