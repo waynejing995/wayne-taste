@@ -85,16 +85,6 @@ function cardId(raw: string): number {
 	return Number(raw);
 }
 
-/** Run a store call on card `id`: the store's `no card N` reads as the CLI's `no card #N`. */
-function onCard<T>(id: number, fn: () => T): T {
-	try {
-		return fn();
-	} catch (e) {
-		if (e instanceof BoardError && e.message === `no card ${id}`) throw new BoardError(`no card #${id}`);
-		throw e;
-	}
-}
-
 function openWriter(): DatabaseSync {
 	const db = openBoard({ busyTimeoutMs: BUSY_TIMEOUT_MS, create: true });
 	if (db === undefined) throw new Error("openBoard(create: true) returned no database");
@@ -172,7 +162,7 @@ function show(p: Parsed): string {
 	const db = openBoard({ busyTimeoutMs: BUSY_TIMEOUT_MS, create: false });
 	if (db === undefined) throw new BoardError(`no card #${id}`);
 	try {
-		const { card, comments, pending } = onCard(id, () => showCard(db, id));
+		const { card, comments, pending } = showCard(db, id);
 		const lines = [
 			`#${card.id} ${card.title}`,
 			`status: ${card.status}`,
@@ -204,7 +194,7 @@ function update(p: Parsed): Promise<string> {
 		summary: opt(p, "summary"),
 	};
 	return commit(p, (db, bots, author) => {
-		const change = onCard(id, () => updateCard(db, bots, author, id, input));
+		const change = updateCard(db, bots, author, id, input);
 		return { head: `updated #${change.result.id}`, change };
 	});
 }
@@ -213,7 +203,7 @@ function comment(p: Parsed): Promise<string> {
 	const id = cardId(p.args[0]);
 	const body = p.args.slice(1).join(" ");
 	return commit(p, (db, bots, author) => {
-		const change = onCard(id, () => addComment(db, bots, author, id, body));
+		const change = addComment(db, bots, author, id, body);
 		return { head: `comment #${change.result.id} on #${id}`, change };
 	});
 }

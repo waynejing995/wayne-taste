@@ -204,7 +204,7 @@ function rowToComment(row: Row): Comment {
 
 function readCard(db: DatabaseSync, id: number): Card {
 	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM cards WHERE id = ?`).get(id);
-	if (!row) throw new BoardError(`no card ${id}`);
+	if (!row) throw new BoardError(`no card #${id}`);
 	return rowToCard(row);
 }
 
