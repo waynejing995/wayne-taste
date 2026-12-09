@@ -6,9 +6,10 @@
 import * as fs from "node:fs";
 import { BotConfigError, BotNotFound } from "../../bots/registry.ts";
 import { deleteScheduleState, patchRunState, type RunState } from "../../state/schedule.ts";
+import { listPrWatches, unwatchPr, watchPr } from "../../state/watches.ts";
 import { addAgent, closeAgent, listAgents, MUXES, readAgents, recordAgentRow } from "./agents.ts";
 import { actionLine, checkName, dueJobs, execAction, findJob, finishFire, jobDefinition, KINDS, makeDue, needsSession, nextFire, parseAction, readJobs, runDue, validateWhen, widgetLines, writeJobs, type Job } from "./jobs.ts";
-import { addEvent, compact, doneRows, exportTsvLine, guardVerdict, InboxError, listRows, places, recordDirect, searchRows, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
+import { addEvent, compact, doneRows, exportTsvLine, formatTsv, guardVerdict, InboxError, listRows, places, recordDirect, searchRows, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
 import { dropFact, FACT_KINDS, listFacts, pruneFacts, upsertFact } from "./facts.ts";
 import { probeAgents, resultOf } from "./probe.ts";
 import { migrateRules, migrateRulesText } from "./migrate-rules.ts";
@@ -18,7 +19,7 @@ import { addThen, checkThens, guardDone, openThenLines, thenDone } from "./thens
 import { sweep } from "./sweep.ts";
 import { dispatch } from "./dispatch.ts";
 import { latestAutoReview } from "./github/auto-review.ts";
-import { pollGithub } from "./github/poll.ts";
+import { pollGithub, REPO_KEY_RE } from "./github/poll.ts";
 import type * as BoardModule from "pi-ext-m365/board";
 import type { BoardClient, BoardStatus } from "pi-ext-m365/board";
 
@@ -79,6 +80,15 @@ const toggle = (enabled: boolean): Command => ({
 			return `${enabled ? "enabled" : "disabled"} ${job.name}${enabled ? ` next ${next}` : ""}`;
 		}),
 });
+
+/** `<owner/repo>#<number>` as the pr verbs spell it. */
+function prRef(arg: string): { repo: string; number: number } {
+	const at = arg.lastIndexOf("#");
+	const repo = at > 0 ? arg.slice(0, at) : "";
+	const n = at > 0 ? arg.slice(at + 1) : "";
+	if (!REPO_KEY_RE.test(repo) || !/^\d+$/.test(n)) throw new InboxError(`PR must be <owner/repo>#<number>, got '${arg}'`);
+	return { repo, number: Number(n) };
+}
 
 const COMMANDS: Record<string, Command> = {
 	add: {
@@ -514,6 +524,41 @@ const COMMANDS: Record<string, Command> = {
 				parts.push(res.viewPatched ? `patched KANBAN view "${res.viewTitle ?? "Board"}"` : "no KANBAN Board view found to patch");
 				return `Board setup complete (${parts.join("; ")}).`;
 			}),
+	},
+	"pr watch": {
+		help: "Watch one PR: its auto-reviews and failed checks become do rows owned by --owner, its merge a log row that closes the watch. The repo must be a github place in rules.yaml.",
+		args: ["pr"],
+		opts: { owner: { required: true, help: "the session that handles the PR's rows" }, note: { default: "", help: "why it is watched" } },
+		run: (p, store) => {
+			const { repo, number } = prRef(p.args[0]);
+			watchPr(store, repo, number, p.opts.owner!, p.opts.note);
+			return `watching ${repo}#${number} for ${p.opts.owner}`;
+		},
+	},
+	"pr unwatch": {
+		help: "Close a PR watch (also before a merge); a later `pr watch` reopens it.",
+		args: ["pr"],
+		run: (p, store) => {
+			const { repo, number } = prRef(p.args[0]);
+			unwatchPr(store, repo, number);
+			return `unwatched ${repo}#${number}`;
+		},
+	},
+	"pr ls": {
+		help: "PR watches as TSV: repo, number, owner, added_at, closed_at, note. --all lists closed watches too.",
+		opts: { all: { flag: true, help: "also list closed watches" } },
+		run: (p, store) =>
+			formatTsv(
+				listPrWatches(store, p.flags.all).map((w) => ({
+					repo: w.repo,
+					number: String(w.number),
+					owner: w.owner,
+					added_at: w.added_at,
+					closed_at: w.closed_at ?? "",
+					note: w.note,
+				})),
+				["repo", "number", "owner", "added_at", "closed_at", "note"],
+			),
 	},
 	"github auto-review": {
 		help: "Parse PR JSON on stdin and print the latest TRACE auto-review fields (at, author, oid, verdict, and commit when named), or nothing if none.",

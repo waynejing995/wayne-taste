@@ -225,10 +225,10 @@ function signalChange(store: InboxStore): void {
 	}
 }
 
-/** One write transaction over the bot's rows: the one-time import runs first, then `fn` inside `BEGIN IMMEDIATE … COMMIT`. */
-export function withRows<T>(store: InboxStore, fn: (tx: RowTx) => T): T {
+/** One write transaction over the bot's rows: the one-time import runs first, then `fn` inside `BEGIN IMMEDIATE … COMMIT`. `fn` also receives the connection, for callers that touch other tables of the same database in the same transaction. */
+export function withRows<T>(store: InboxStore, fn: (tx: RowTx, db: SqliteDb) => T): T {
 	return mapped(() => {
-		const out = withBotWrite(store, (db) => fn(rowTx(db, store)));
+		const out = withBotWrite(store, (db) => fn(rowTx(db, store), db));
 		signalChange(store);
 		return out;
 	});

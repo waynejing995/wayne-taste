@@ -22,6 +22,8 @@ process.env.HOME = join(tmp, "home");
 process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
 mkdirSync(join(process.env.WAYNE_BOTS_DIR, "alfred"), { recursive: true });
 writeFileSync(join(process.env.WAYNE_BOTS_DIR, "alfred", "bot.yaml"), `id: 00000000-0000-4000-8000-000000000001\nname: "Alfred"\ninbox: ${JSON.stringify(process.env.WAYNE_INBOX_DIR)}\nenabled: true\n`);
+// `pr watch` requires the repo to be a github place in rules.yaml.
+writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "github:\n  o/r:\n    - when: { event: review, actor: auto-review }\n      action: log\n      tag: rr\n");
 const panes = fakePanes(process.env.HOME);
 globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
@@ -85,9 +87,17 @@ const release = (child) => new Promise((resolve) => {
 await check("omp registers every inbox tool", () =>
 	deepStrictEqual([...tools.keys()].sort(), [
 		"inbox_agent_add", "inbox_agent_close", "inbox_agent_ls", "inbox_ask", "inbox_done", "inbox_fact", "inbox_fact_drop",
-		"inbox_facts", "inbox_ls", "inbox_search", "inbox_set", "inbox_then", "inbox_then_done",
+		"inbox_facts", "inbox_ls", "inbox_pr_unwatch", "inbox_pr_watch", "inbox_search", "inbox_set", "inbox_then", "inbox_then_done",
 	]),
 );
+
+await check("pr watch and pr unwatch round trip a PR watch through the CLI", async () => {
+	deepStrictEqual(await call("inbox_pr_watch", { repo: "o/r", number: 42, owner: "sess", note: "auto loop" }), "watching o/r#42 for sess");
+	deepStrictEqual(await call("inbox_pr_watch", { repo: "o/r", number: 42, owner: "sess2" }), "watching o/r#42 for sess2");
+	deepStrictEqual(await call("inbox_pr_unwatch", { repo: "o/r", number: 42 }), "unwatched o/r#42");
+	match(await fails("inbox_pr_unwatch", { repo: "o/r", number: 42 }), /inbox pr: Error: no open watch for o\/r#42/);
+	match(await fails("inbox_pr_watch", { repo: "o/x", number: 1, owner: "s" }), /inbox pr: Error: o\/x is not a github place in rules\.yaml/);
+});
 
 await check("ask, set and ls round trip a row", async () => {
 	deepStrictEqual(await call("inbox_ask", { text: "Ship it?", key: "t1" }), "notify 1 ask-wayne");
@@ -232,6 +242,8 @@ await check("each tool with every optional parameter set succeeds against this C
 		["inbox_set", { ids: [row], state: "claimed", owner: "me", note: "n" }],
 		["inbox_then", { row, when: "at:2099-01-01 00:00", action: "check it" }],
 		["inbox_then_done", { row, n: "1", note: "n" }],
+		["inbox_pr_watch", { repo: "o/r", number: 77, owner: "all", note: "n" }],
+		["inbox_pr_unwatch", { repo: "o/r", number: 77 }],
 		["inbox_agent_add", { name: "all", mux: "tern", pane: "9", row, then: "t", host: "local", result: join(tmp, "run", "r.md"), goal: "g" }],
 		["inbox_agent_ls", {}],
 		["inbox_agent_close", { name: "all", ack: "none", note: "n" }],

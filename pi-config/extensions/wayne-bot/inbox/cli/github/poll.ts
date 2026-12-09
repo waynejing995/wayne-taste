@@ -5,7 +5,7 @@
  * of its gh calls and ledger writes succeed.
  */
 import { getCursor } from "../../../state/cursors.ts";
-import { addEvent, firstMatch, InboxError, loadRules } from "../ledger.ts";
+import { addEvent, classifyEvent, InboxError, loadRules } from "../ledger.ts";
 import type { InboxStore } from "../store.ts";
 import { isAutoReview, isCorrection, parseAutoReview } from "./auto-review.ts";
 import { readCursor, writeCursor, type GithubCursor } from "./cursor.ts";
@@ -40,7 +40,8 @@ export interface PollOptions {
 	now?: () => Date;
 }
 
-const REPO_KEY_RE = /^[\w.-]+\/[\w.-]+$/;
+/** A `github:` place key that names one repository: owner/name. */
+export const REPO_KEY_RE = /^[\w.-]+\/[\w.-]+$/;
 const REPO_EVENT_KIND_SET = new Set(REPO_EVENT_KINDS);
 const REPO_CURSOR_PREFIX = "ts:";
 /** How far before its position the events feed re-reads, so a late event is still caught (keys dedup the re-read). */
@@ -509,10 +510,11 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 			const at = item.indexOf("=");
 			if (at >= 0) fieldsMap[item.slice(0, at)] = item.slice(at + 1);
 		}
-		const rule = firstMatch(allRules, "github", ev.place, fieldsMap);
+		// The same classification a real run records, so a dry run previews PR watches too; it writes nothing.
+		const rule = classifyEvent(store, "github", ev.place, fieldsMap, { preview: true });
 		if (!rule) lines.push(`${ev.key} -> would skip unmatched`);
 		else if (rule.action === "ignore") lines.push(`${ev.key} -> would skip ignore`);
-		else lines.push(`${ev.key} -> would ${rule.action}${rule.tag ? ` ${rule.tag}` : ""}`);
+		else lines.push(`${ev.key} -> would ${rule.action}${rule.tag ? ` ${rule.tag}` : ""}${rule.owner ? ` ${rule.owner}` : ""}`);
 	}
 
 	async function runScope(scopeName: string, fn: () => Promise<void>): Promise<void> {

@@ -253,5 +253,33 @@ export function makeInboxTools(botFor: (ctx: ToolContext) => string | undefined 
 				return text(await run(ctx, ["agent", "ls"], signal));
 			},
 		},
+		{
+			name: "inbox_pr_watch",
+			label: "Inbox Pr Watch",
+			description:
+				"Watch one PR: its auto-reviews and failed checks become ledger rows owned by `owner`, and its merge becomes a log row that closes the watch. " +
+				"The repo must already be a `github:` place in rules.yaml, or the poller would never see the PR.",
+			parameters: Type.Object({
+				repo: Type.String({ description: "owner/name, a github place in rules.yaml" }),
+				number: Type.Integer({ description: "The PR number" }),
+				owner: Type.String({ description: "The session that handles the PR's rows" }),
+				note: Type.Optional(Type.String({ description: "Why the PR is watched" })),
+			}),
+			async execute(_id, p, signal, _onUpdate, ctx) {
+				return text(await run(ctx, ["pr", "watch", ...options({ owner: p.owner, note: p.note }), "--", `${p.repo}#${p.number}`], signal));
+			},
+		},
+		{
+			name: "inbox_pr_unwatch",
+			label: "Inbox Pr Unwatch",
+			description: "Close a PR watch (also before a merge); a later inbox_pr_watch reopens it. An unknown PR is an error.",
+			parameters: Type.Object({
+				repo: Type.String({ description: "owner/name" }),
+				number: Type.Integer({ description: "The PR number" }),
+			}),
+			async execute(_id, p, signal, _onUpdate, ctx) {
+				return text(await run(ctx, ["pr", "unwatch", "--", `${p.repo}#${p.number}`], signal));
+			},
+		},
 	];
 }

@@ -10,6 +10,7 @@ import * as path from "node:path";
 import YAML from "yaml";
 import { getCursor } from "../../state/cursors.ts";
 import * as db from "../../state/rows.ts";
+import { closePrWatch, openPrWatch, previewPrWatch, PR_RULES, type PrWatch } from "../../state/watches.ts";
 import type { SearchState } from "../../state/rows.ts";
 import type { InboxStore } from "./store.ts";
 
@@ -26,7 +27,8 @@ const LOCK_STALE_MS = 10_000;
 export const ledgerLockWaitMs = () => Number(process.env.INBOX_LOCK_WAIT_MS ?? LOCK_STALE_MS + 2000);
 
 export type Row = Record<string, string>;
-type Rule = { action: string; tag?: string; owner?: string; when?: Record<string, unknown> };
+/** One classification result: what the matched rule does with the event. */
+export type Rule = { action: string; tag?: string; owner?: string; when?: Record<string, unknown> };
 type Rules = Record<string, Record<string, Rule[]>>;
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -197,10 +199,12 @@ export function supersedeSession(store: InboxStore, place: string, keep: string,
 		return gone.map((row) => row.id);
 	});
 }
-/** Adds one row unless its key is already live or archived. Returns `seen <id>` or the new id. */
-function insert(store: InboxStore, row: Omit<Row, "id">): { id: string; seen: boolean; tag: string } {
-	return db.withRows(store, (tx) => {
+/** Adds one row unless its key is already live or archived. Returns `seen <id>` or the new id. A merged PR
+ * watch also closes the watch inside the same transaction. */
+function insert(store: InboxStore, row: Omit<Row, "id">, closeWatch?: { repo: string; number: number }): { id: string; seen: boolean; tag: string } {
+	return db.withRows(store, (tx, conn) => {
 		// A finished row stays remembered in the archive, or the next scan would record it again.
+		if (closeWatch) closePrWatch(conn, store, closeWatch.repo, closeWatch.number, "merged");
 		const old = tx.byKey(row.key);
 		if (old) return { id: old.id, seen: true, tag: old.tag };
 		const id = tx.insert(row, row.action === "log");
@@ -231,6 +235,32 @@ export interface AddEvent {
 	link?: string;
 }
 
+/** The PR-watch step of classification: the first fixed rule whose `when` matches, owned by the watch's owner. */
+export function prWatchRule(watch: PrWatch, fields: Record<string, string>): Rule | undefined {
+	for (const rule of PR_RULES) {
+		if (!Object.entries(rule.when ?? {}).every(([field, want]) => matches(want, fields[field]))) continue;
+		return rule.action === "do" ? { ...rule, owner: watch.owner } : rule;
+	}
+	return undefined;
+}
+
+/**
+ * Classify one event: an open PR watch applies its fixed rule set first [D6], then the place rules of
+ * rules.yaml. An event of a watched PR that matches no fixed rule falls through to the place rules. `preview`
+ * (a dry run) reads the watches without importing, so it writes nothing.
+ */
+export function classifyEvent(store: InboxStore, source: string, place: string, fields: Record<string, string>, opts?: { preview?: boolean }): Rule | undefined {
+	if (source === "github" && /^\d+$/.test(fields.number ?? "")) {
+		const number = Number(fields.number);
+		const watch = opts?.preview ? previewPrWatch(store, place, number) : openPrWatch(store, place, number);
+		if (watch) {
+			const rule = prWatchRule(watch, fields);
+			if (rule) return rule;
+		}
+	}
+	return firstMatch(loadRules(store), source, place, fields);
+}
+
 /** Classify one event. `<action> <id> <tag>` when recorded, `seen <id> <tag>` when its key is known, `skip <reason>` when not recorded. */
 export function addEvent(store: InboxStore, ev: AddEvent): string {
 	const fields: Record<string, string> = {};
@@ -239,9 +269,14 @@ export function addEvent(store: InboxStore, ev: AddEvent): string {
 		if (at < 0) throw new InboxError(`--field needs k=v, got '${item}'`);
 		fields[item.slice(0, at)] = item.slice(at + 1);
 	}
-	const rule = firstMatch(loadRules(store), ev.source, ev.place, fields);
+	const rule = classifyEvent(store, ev.source, ev.place, fields);
 	if (!rule) return "skip unmatched";
 	if (rule.action === "ignore") return "skip ignore";
+	// A watched PR's merge closes the watch; the row and the close are one transaction.
+	const closeWatch =
+		ev.source === "github" && rule.tag === "pr-merged" && rule.action === "log" && /^\d+$/.test(fields.number ?? "")
+			? { repo: ev.place, number: Number(fields.number) }
+			: undefined;
 	const got = insert(store, {
 		key: clean(ev.key),
 		subject: clean(ev.subject),
@@ -253,8 +288,8 @@ export function addEvent(store: InboxStore, ev: AddEvent): string {
 		owner: clean(rule.owner),
 		note: clean(ev.note),
 		link: clean(ev.link),
-	});
-	return got.seen ? `seen ${got.id} ${got.tag}` : `${rule.action} ${got.id} ${rule.tag ?? ""}`;
+	}, closeWatch);
+	return got.seen ? `seen ${got.id} ${got.tag}` : `${rule.action} ${got.id} ${got.tag ?? ""}`;
 }
 
 /** One row without rules: the caller already knows what it is. Same key dedup as `addEvent`; the key gets a `<tag>:` prefix. */

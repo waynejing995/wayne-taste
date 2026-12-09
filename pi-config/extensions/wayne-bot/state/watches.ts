@@ -1,12 +1,15 @@
 /**
- * Agent watches on the shared state database, partitioned by `bot_slug`. This module owns all `agent_watches` SQL
- * and the one-time import of `agent_watch` from `rules.yaml` through `AGENTS_KIND`.
+ * Agent watches and PR watches on the shared state database, partitioned by `bot_slug`. This module owns all
+ * `agent_watches` and `pr_watches` SQL, the one-time import of `agent_watch` entries through `AGENTS_KIND`, and
+ * the one-time lift of canonical per-PR rule triples out of `rules.yaml` through `PRS_KIND`.
  */
 import { existsSync } from "node:fs";
+import { YAMLMap, YAMLSeq } from "yaml";
 import type { AgentEntry } from "../inbox/cli/agents.ts";
-import { InboxError, readRulesFile } from "../inbox/cli/ledger.ts";
+import { clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from "../inbox/cli/ledger.ts";
+import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { withBotRead, withBotWrite } from "./db.ts";
+import { withBotRead, withBotWrite, withRead } from "./db.ts";
 import { isImported, registerKind, type KindSpec } from "./legacy-import.ts";
 
 /** Maps a driver failure on the state database (a StateError with the driver's message) to an InboxError. */
@@ -106,4 +109,226 @@ export function replaceAgentWatches(store: InboxStore, entries: AgentEntry[]): v
 			});
 		}),
 	);
+}
+
+/** One watched PR of this bot: one row of `pr_watches`. */
+export interface PrWatch {
+	repo: string;
+	number: number;
+	owner: string;
+	note: string;
+	added_at: string;
+	closed_at: string | null;
+	close_reason: string | null;
+}
+
+/** The fixed rule set an open PR watch applies before the place rules: an auto-review and a failed check become `do` rows owned by the watch's owner; a merge logs and closes the watch [D6]. */
+export const PR_RULES: Rule[] = [
+	{ when: { event: "review", actor: "auto-review" }, tag: "pr-review", action: "do" },
+	{ when: { event: "check", state: ["FAILURE", "TIMED_OUT", "CANCELLED"] }, tag: "ci-failed", action: "do" },
+	{ when: { event: "merged" }, tag: "pr-merged", action: "log" },
+];
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The canonical `rules.yaml` triple of one watched PR: the fixed rule set with `number` set and `owner` on the two `do` rules. */
+function canonicalTriple(n: number, owner: string): Array<Record<string, unknown>> {
+	return PR_RULES.map((r) => ({
+		when: { number: n, ...r.when },
+		action: r.action,
+		tag: r.tag,
+		...(r.action === "do" ? { owner } : {}),
+	}));
+}
+
+/** Whether `rules`, in list order, is exactly the canonical triple of `(n, owner)`: same shapes, no extra keys, `owner` equal on both `do` rules. */
+function isCanonicalTriple(rules: unknown[], n: number, owner: string): boolean {
+	if (!owner || rules.length !== PR_RULES.length) return false;
+	return rules.every((rule, i) => {
+		if (!isObj(rule)) return false;
+		const r = rule as Record<string, unknown>;
+		const want = canonicalTriple(n, owner)[i];
+		if (Object.keys(r).length !== Object.keys(want).length) return false;
+		if (r.action !== want.action || r.tag !== want.tag || r.owner !== want.owner) return false;
+		if (!isObj(r.when)) return false;
+		const when = r.when as Record<string, unknown>;
+		const wantWhen = want.when as Record<string, unknown>;
+		if (Object.keys(when).length !== Object.keys(wantWhen).length) return false;
+		return Object.entries(wantWhen).every(([k, v]) =>
+			Array.isArray(v)
+				? Array.isArray(when[k]) && (v as unknown[]).length === (when[k] as unknown[]).length && (v as unknown[]).every((x, idx) => String((when[k] as unknown[])[idx]) === String(x))
+				: String(when[k]) === String(v),
+		);
+	});
+}
+
+/** One place's rule list, as the lift scan sees it: the canonical triples of the leading `when.number` rules, and every number rule that stays. */
+function scanPlace(items: unknown[], onLift?: (index: number) => void): { watches: Array<{ number: number; owner: string }>; left: Array<{ number: number; reason: string }> } {
+	const numberAt = (item: unknown): number | undefined => {
+		if (!isObj(item)) return undefined;
+		const when = (item as Record<string, unknown>).when;
+		if (!isObj(when)) return undefined;
+		const n = (when as Record<string, unknown>).number;
+		return n === undefined || n === null || n === "" ? undefined : Number(n);
+	};
+	// The lift only takes the maximal prefix of rules that all carry `when.number`: a number rule below a broad
+	// rule keeps its place in the order, and classification after the lift must not change for it.
+	let end = 0;
+	while (end < items.length && numberAt(items[end]) !== undefined) end++;
+	const groups = new Map<number, Array<{ item: unknown; index: number }>>();
+	for (let i = 0; i < end; i++) {
+		const n = numberAt(items[i]) as number;
+		(groups.get(n) ?? groups.set(n, []).get(n)!).push({ item: items[i], index: i });
+	}
+	const watches: Array<{ number: number; owner: string }> = [];
+	const left: Array<{ number: number; reason: string }> = [];
+	for (const [n, group] of groups) {
+		const first = group[0].item;
+		const owner = isObj(first) ? String((first as Record<string, unknown>).owner ?? "") : "";
+		if (isCanonicalTriple(group.map((g) => g.item), n, owner)) {
+			watches.push({ number: n, owner });
+			for (const g of group) onLift?.(g.index);
+		} else left.push({ number: n, reason: "not the canonical watch rules" });
+	}
+	for (let i = end; i < items.length; i++) {
+		const n = numberAt(items[i]);
+		if (n !== undefined && !left.some((l) => l.number === n)) left.push({ number: n, reason: "a rule without `number` sits above it" });
+	}
+	return { watches, left };
+}
+
+/** The canonical per-PR triples of `rules.yaml`, each becoming one PR watch. */
+function readLegacyPrWatches(store: InboxStore): Array<{ repo: string; number: number; owner: string; note: string }> {
+	const file = store.file("rules.yaml");
+	if (!existsSync(file)) return [];
+	const github = readRulesFile(store).github;
+	if (github === undefined) return [];
+	if (!isObj(github)) throw new InboxError(`${file}: \`github\` must map place -> rules`);
+	const out: Array<{ repo: string; number: number; owner: string; note: string }> = [];
+	for (const [place, list] of Object.entries(github as Record<string, unknown>)) {
+		if (!Array.isArray(list)) continue;
+		for (const w of scanPlace(list).watches) out.push({ repo: place, number: w.number, owner: w.owner, note: "" });
+	}
+	return out;
+}
+
+/**
+ * The one-time lift of canonical per-PR rule triples out of `rules.yaml` into `pr_watches`. A group lifts only
+ * when it is exactly the three fixed rules above every broad rule of its place; every number rule that stays is
+ * reported on stderr once, naming the place and the reason [D5, D6].
+ */
+export const PRS_KIND: KindSpec<Array<{ repo: string; number: number; owner: string; note: string }>> = {
+	kind: "prs",
+	locks: ["rules.yaml.lock"],
+	sources: ["rules.yaml"],
+	read: readLegacyPrWatches,
+	insert: (db, store, payload) => {
+		const st = db.prepare("INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at) VALUES (?, ?, ?, ?, ?, ?)");
+		for (const w of payload) st.run(store.slug, w.repo, w.number, w.owner, w.note, stamp(new Date(), true));
+		return { prs: payload.length };
+	},
+	rules: (doc) => {
+		const lifted: string[] = [];
+		const gh = doc.get("github", true);
+		if (gh instanceof YAMLMap) {
+			for (const pair of gh.items) {
+				const seq = pair.value;
+				if (!(seq instanceof YAMLSeq)) continue;
+				const place = String(pair.key.value ?? pair.key);
+				const drop = new Set<unknown>();
+				const items = seq.items.map((it) => (it instanceof YAMLMap ? it.toJS(doc) : undefined));
+				const scan = scanPlace(items, (i) => drop.add(seq.items[i]));
+				for (const w of scan.watches) lifted.push(`github.${place}#${w.number}`);
+				for (const l of scan.left) process.stderr.write(`left ${place}#${l.number} in rules.yaml: ${l.reason}\n`);
+				if (drop.size > 0) seq.items = seq.items.filter((it) => !drop.has(it));
+			}
+		}
+		return { lifted };
+	},
+};
+
+registerKind(PRS_KIND);
+
+function prNothingToRead(store: InboxStore): boolean {
+	if (PRS_KIND.sources.some((name) => existsSync(store.file(name)))) return false;
+	return !isImported(store, "prs");
+}
+
+const PR_COLS = "repo, number, owner, note, added_at, closed_at, close_reason";
+
+const toPrWatch = (r: Record<string, unknown>): PrWatch => ({
+	repo: String(r.repo),
+	number: Number(r.number),
+	owner: String(r.owner),
+	note: String(r.note),
+	added_at: String(r.added_at),
+	closed_at: r.closed_at === null || r.closed_at === undefined ? null : String(r.closed_at),
+	close_reason: r.close_reason === null || r.close_reason === undefined ? null : String(r.close_reason),
+});
+
+/** The bot's PR watches in repo and number order; closed ones only with `all`. */
+export function listPrWatches(store: InboxStore, all = false): PrWatch[] {
+	if (prNothingToRead(store)) return [];
+	return mapped(() =>
+		withBotRead(store, [], (db) =>
+			db
+				.prepare(`SELECT ${PR_COLS} FROM pr_watches WHERE bot_slug = ?${all ? "" : " AND closed_at IS NULL"} ORDER BY repo, number`)
+				.all(store.slug)
+				.map(toPrWatch),
+		),
+	);
+}
+
+const selectOpen = (db: SqliteDb, store: InboxStore, repo: string, number: number): PrWatch | undefined => {
+	const row = db.prepare(`SELECT ${PR_COLS} FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL`).get(store.slug, repo, number);
+	return row === undefined ? undefined : toPrWatch(row);
+};
+
+/** The open watch of `(repo, number)`, or `undefined`. */
+export function openPrWatch(store: InboxStore, repo: string, number: number): PrWatch | undefined {
+	if (prNothingToRead(store)) return undefined;
+	return mapped(() => withBotRead(store, undefined, (db) => selectOpen(db, store, repo, number)));
+}
+
+/**
+ * The open watch of `(repo, number)` for a dry run: read without the bot's one-time import, so a preview writes
+ * nothing. A bot not yet imported has no watch rows, and its canonical triples still sit in rules.yaml, which
+ * classifies the same way the lifted watch would.
+ */
+export function previewPrWatch(store: InboxStore, repo: string, number: number): PrWatch | undefined {
+	return mapped(() => withRead(store.root, undefined, (db) => selectOpen(db, store, repo, number), { busyTimeoutMs: store.busyTimeoutMs }));
+}
+
+/** Watch `(repo, number)` for `owner`: a closed watch of the same PR reopens. The repo must be a `github:` place in rules.yaml, or the poller would never see the PR. */
+export function watchPr(store: InboxStore, repo: string, number: number, owner: string, note = ""): void {
+	if (!Number.isInteger(number) || number <= 0) throw new InboxError(`PR number must be a positive whole number, got '${number}'`);
+	const who = clean(owner);
+	if (!who) throw new InboxError("owner must not be empty");
+	if (!Object.keys(loadRules(store).github ?? {}).includes(repo)) throw new InboxError(`${repo} is not a github place in rules.yaml; add it there first`);
+	mapped(() =>
+		withBotWrite(store, (db) => {
+			db.prepare(
+				`INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at) VALUES (?, ?, ?, ?, ?, ?)
+				 ON CONFLICT(bot_slug, repo, number) DO UPDATE SET owner = excluded.owner, note = excluded.note, added_at = excluded.added_at, closed_at = NULL, close_reason = NULL`,
+			).run(store.slug, repo, number, who, clean(note), stamp(new Date(), true));
+		}),
+	);
+}
+
+/** Close the open watch of `(repo, number)`; `Error: no open watch for <repo>#<n>` when there is none. */
+export function unwatchPr(store: InboxStore, repo: string, number: number): void {
+	if (!Number.isInteger(number) || number <= 0) throw new InboxError(`PR number must be a positive whole number, got '${number}'`);
+	mapped(() => {
+		const n = withBotWrite(store, (db) =>
+			db
+				.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = 'unwatched' WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL")
+				.run(stamp(new Date(), true), store.slug, repo, number).changes,
+		);
+		if (n === 0) throw new InboxError(`no open watch for ${repo}#${number}`);
+	});
+}
+
+/** Close the open watch of `(repo, number)` inside the caller's open `withRows` transaction: one `BEGIN IMMEDIATE` covers the row and the close. */
+export function closePrWatch(db: SqliteDb, store: InboxStore, repo: string, number: number, reason: string): void {
+	db.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = ? WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").run(stamp(new Date(), true), reason, store.slug, repo, number);
 }
