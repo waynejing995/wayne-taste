@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { live } from "../inbox/tests/rows.mjs";
+import { openStore } from "../inbox/cli/store.ts";
 
 const bin = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "bot");
 
@@ -73,8 +74,8 @@ try {
 		for (const want of ["slug", "name", "enabled", "inbox", "host", "home", "incidents", "two", "Two", "enabled", "host none", "home none", "incidents 1"]) ok(r.stdout.includes(want), `${want} not in\n${r.stdout}`);
 		ok(r.stdout.includes("broken/bot.yaml:"), r.stdout);
 		const wayneInbox = join(tmp, "wayne-inbox");
-		strictEqual(live(wayneInbox).length, 1);
-		strictEqual(readFileSync(join(wayneInbox, "ledger.tsv"), "utf8"), "# moved to inbox.sqlite (see ledger.tsv.migrated)\n");
+		strictEqual(live(openStore(wayneInbox, "wayne", root)).length, 1);
+		strictEqual(readFileSync(join(wayneInbox, "ledger.tsv"), "utf8"), "# moved to wayne-bot.sqlite (see ledger.tsv.migrated)\n");
 	});
 
 	await check("U38: bot disable turns a bot off, bot enable back on", () => {

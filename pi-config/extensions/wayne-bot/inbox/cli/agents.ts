@@ -4,7 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { rowsWithKeyPrefix, readLive, withRows } from "./db.ts";
+import { rowsWithKeyPrefix, readLive, withRows } from "../../state/rows.ts";
 import { addEvent, clean, InboxError, stamp, supersedeSession, withLock, withRulesLock, type AddEvent, type Row } from "./ledger.ts";
 import { agentOf, phaseOf, runProbe, type Probe } from "./probe.ts";
 import { readObserved, updateObserved, type Observed } from "./observed.ts";

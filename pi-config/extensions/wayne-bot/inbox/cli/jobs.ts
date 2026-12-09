@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
-import { readLive, withRows } from "./db.ts";
+import { readLive, withRows } from "../../state/rows.ts";
 import { clean, InboxError, openIncident, recordDirect, setNote, stamp, withRulesLock } from "./ledger.ts";
 import { readList, SCHEDULE_LIST, writeList } from "./lists.ts";
 import type { InboxStore } from "./store.ts";

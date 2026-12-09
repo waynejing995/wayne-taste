@@ -15,7 +15,7 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
 const jobs = await jiti.import("../inbox/cli/jobs.ts");
 const { stamp } = await jiti.import("../inbox/cli/ledger.ts");
-const { dbPath } = await jiti.import("../inbox/cli/db.ts");
+const { stateDbPath } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 import { archived } from "../inbox/tests/rows.mjs";
@@ -23,7 +23,8 @@ import { archived } from "../inbox/tests/rows.mjs";
 let failed = 0;
 async function check(label, fn) {
 	const dir = mkdtempSync(join(tmpdir(), "inbox-catchup-"));
-	const store = openStore(dir, "alfred");
+	process.env.WAYNE_BOTS_DIR = dir;
+	const store = openStore(dir, "alfred", dir);
 	writeFileSync(join(dir, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 	try {
 		await fn(dir, store);
@@ -71,7 +72,7 @@ await check("U17 property: every: P fires at most once per gap and next_fire > a
 			(everyMin, deltas) => {
 				const d = mkdtempSync(join(tmpdir(), "inbox-u17-"));
 				try {
-					const s = openStore(d, "alfred");
+					const s = openStore(d, "alfred", d);
 					writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 					const baseMs = at("2026-11-10 08:00").getTime();
 					jobs.writeJobs(s, [
@@ -137,7 +138,7 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 	const res4h = await jobs.runDue(store, { session: false }, at("2026-11-10 14:00"));
 	deepStrictEqual(res4h, ["missed late"]);
 	strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-11 10:00");
-	const missedRows = archived(dir).filter((r) => r.key === "schedule:late:missed:2026-11-10 10:00");
+	const missedRows = archived(store).filter((r) => r.key === "schedule:late:missed:2026-11-10 10:00");
 	strictEqual(missedRows.length, 1);
 	strictEqual(missedRows[0].action, "log");
 	strictEqual(missedRows[0].subject, "missed 2026-11-10 10:00");
@@ -150,7 +151,7 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 		jobs.writeJobs(store, [
 			{ name: "late-retry", enabled: true, cron: "0 10 * * *", next_fire: "2026-11-10 10:00", action: { kind: "shell", argv: ["true"] } },
 		]);
-		locker = openSqlite(dbPath(store));
+		locker = openSqlite(stateDbPath(store.root));
 		locker.exec("BEGIN IMMEDIATE");
 		throws(() => jobs.prepareFire(store, "late-retry", "2026-11-10 10:00", "missed", at("2026-11-10 14:00")), /database is locked/);
 		strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-10 10:00");
@@ -159,7 +160,7 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 		locker = undefined;
 		strictEqual(jobs.prepareFire(store, "late-retry", "2026-11-10 10:00", "missed", at("2026-11-10 14:00")), undefined);
 		strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-11 10:00");
-		strictEqual(archived(dir).filter((r) => r.key === "schedule:late-retry:missed:2026-11-10 10:00").length, 1);
+		strictEqual(archived(store).filter((r) => r.key === "schedule:late-retry:missed:2026-11-10 10:00").length, 1);
 	} finally {
 		if (locker) {
 			try {
@@ -172,14 +173,14 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 	}
 
 	// 4. catch_up: skip -> advance only, no run, no row
-	const skipRowsBefore = archived(dir).length;
+	const skipRowsBefore = archived(store).length;
 	jobs.writeJobs(store, [
 		{ name: "skippy", enabled: true, cron: "0 10 * * *", catch_up: "skip", next_fire: "2026-11-10 10:00", action: { kind: "shell", argv: ["false"] } },
 	]);
 	const resSkip = await jobs.runDue(store, { session: false }, at("2026-11-10 10:30"));
 	deepStrictEqual(resSkip, ["advance skippy"]);
 	strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-11 10:00");
-	strictEqual(archived(dir).length, skipRowsBefore);
+	strictEqual(archived(store).length, skipRowsBefore);
 
 	// 5. schedule add --catch-up/--catch-up-window and schedule set preserving other keys and runtime state
 	await inbox(
@@ -226,7 +227,7 @@ await check("U18 property: Invariant 5 over arbitrary cron, gap, catch_up, and c
 			(cronExpr, startOffsetMin, gapMin, catchUp, catchUpWindow) => {
 				const d = mkdtempSync(join(tmpdir(), "inbox-u18-"));
 				try {
-					const s = openStore(d, "alfred");
+					const s = openStore(d, "alfred", d);
 					writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 					const seed = new Date(at("2026-11-10 00:00").getTime() + startOffsetMin * 60_000);
 					const baseJob = {
@@ -252,7 +253,7 @@ await check("U18 property: Invariant 5 over arbitrary cron, gap, catch_up, and c
 						strictEqual(choice.fire, "advance");
 						const fire = jobs.prepareFire(s, "cj", baseJob.next_fire, "advance", tickAt);
 						strictEqual(fire, undefined);
-						strictEqual(archived(d).length, 0);
+						strictEqual(archived(s).length, 0);
 						ok(at(jobs.readJobs(s)[0].next_fire).getTime() > tickAt.getTime());
 					} else {
 						const slot = jobs.latestCronMatch(cronExpr, tickAt);
@@ -269,7 +270,7 @@ await check("U18 property: Invariant 5 over arbitrary cron, gap, catch_up, and c
 							strictEqual(choice.fire, "missed");
 							const fire = jobs.prepareFire(s, "cj", baseJob.next_fire, "missed", tickAt);
 							strictEqual(fire, undefined);
-							const logs = archived(d).filter((r) => r.action === "log" && r.subject === `missed ${stamp(slot)}`);
+							const logs = archived(s).filter((r) => r.action === "log" && r.subject === `missed ${stamp(slot)}`);
 							strictEqual(logs.length, 1);
 							ok(at(jobs.readJobs(s)[0].next_fire).getTime() > tickAt.getTime());
 						}

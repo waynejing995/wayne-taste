@@ -90,24 +90,25 @@ await check("U21 (board): no file under board/ imports bots/home or pi-ext-m365"
 	}
 });
 
-await check("U33: inbox SQL lives only in inbox/cli/db.ts (Wave 1 rows) and state/db.ts (v1 inbox_rows) across extension production code; no static node:sqlite import under inbox/ or mcp/ production code", () => {
+await check("U33: inbox SQL lives only in state/ (rows.ts for the statements, db.ts for the v1 schema) across extension production code; no static node:sqlite import under inbox/ or mcp/ production code", () => {
 	const production = (f) => !f.split("/").includes("tests") && !f.includes("/node_modules/");
 	const all = walkCodeFiles(WAYNE_BOT).filter(production);
 	const scoped = [...walkCodeFiles(join(WAYNE_BOT, "inbox")), ...walkCodeFiles(join(WAYNE_BOT, "mcp"))].filter(production);
-	// The Wave 1 rows SQL lives in inbox/cli/db.ts; the v1 state schema's inbox_rows table and its FTS index live in state/db.ts.
-	const wave1 = join(WAYNE_BOT, "inbox", "cli", "db.ts");
-	const v1 = join(WAYNE_BOT, "state", "db.ts");
-	// `\b` keeps `rows_fts` from matching inside `inbox_rows_fts`: each needle names one table's SQL.
+	// The row statements live in state/rows.ts; the v1 schema's inbox_rows table and its FTS index live in state/db.ts.
+	const rows = join(WAYNE_BOT, "state", "rows.ts");
+	const schema = join(WAYNE_BOT, "state", "db.ts");
+	// `\b` keeps `rows_fts` from matching inside `inbox_rows_fts`: the Wave 1 table name has no production holder.
 	const holderOf = [
-		[/\brows_fts\b/, wave1],
-		[/INSERT INTO rows\b/, wave1],
-		[/UPDATE rows\b/, wave1],
-		[/CREATE TABLE IF NOT EXISTS rows\b/, wave1],
-		[/\binbox_rows_fts\b/, v1],
+		[/\brows_fts\b/, []],
+		[/INSERT INTO inbox_rows\b/, [rows]],
+		[/UPDATE inbox_rows\b/, [rows]],
+		[/CREATE TABLE IF NOT EXISTS inbox_rows\b/, [schema]],
+		// The schema creates the index; the search joins it.
+		[/\binbox_rows_fts\b/, [rows, schema]],
 	];
-	for (const [needle, holder] of holderOf) {
-		const holders = all.filter((f) => needle.test(readFileSync(f, "utf8")));
-		deepStrictEqual(holders, [holder], `inbox SQL needle '${needle.source}' lives outside ${holder}`);
+	for (const [needle, holders] of holderOf) {
+		const found = all.filter((f) => needle.test(readFileSync(f, "utf8"))).sort();
+		deepStrictEqual(found, [...holders].sort(), `inbox SQL needle '${needle.source}' holders differ`);
 	}
 	for (const f of scoped) {
 		const text = readFileSync(f, "utf8");
@@ -187,10 +188,12 @@ await check("U22: ledger verbs succeed without m365/node_modules, while agent pr
 		}
 		symlinkSync(m365Copy, join(wbNm, "pi-ext-m365"));
 		writeFileSync(join(inboxDir, "rules.yaml"), "test:\n  p:\n    - action: notify\n      tag: test\nschedule: []\n");
-		// The CLI resolves the inbox's owner from the bots root under HOME: a profile must name the inbox.
-		makeBot(join(tmp, ".wayne", "bots"), "wayne", { inbox: inboxDir });
+		// The CLI resolves the inbox's owner from the bots root: a profile must name the inbox. The root is explicit, so an
+		// inherited WAYNE_BOTS_DIR cannot send the CLI to another root.
+		const botsRoot = join(tmp, ".wayne", "bots");
+		makeBot(botsRoot, "wayne", { inbox: inboxDir });
 
-		const env = { ...process.env, WAYNE_INBOX_DIR: inboxDir, HOME: tmp };
+		const env = { ...process.env, WAYNE_INBOX_DIR: inboxDir, HOME: tmp, WAYNE_BOTS_DIR: botsRoot };
 		const bin = join(wbCopy, "bin", "inbox");
 
 		const add = spawnSync(bin, ["add", "--source", "test", "--place", "p", "--key", "k1", "--subject", "Offline ledger", "--note", "ok"], { encoding: "utf8", env });
@@ -251,9 +254,11 @@ await check("U19: bin/ files parity, m365/bin absent, template github-prs runs w
 			mkdirSync(dir, { recursive: true });
 			mkdirSync(homeDir, { recursive: true });
 			writeFileSync(join(dir, "rules.yaml"), "test:\n  p:\n    - action: notify\n      tag: test\nschedule: []\n");
-			// The CLI resolves the inbox's owner from the bots root under HOME: a profile must name the inbox.
-			makeBot(join(homeDir, ".wayne", "bots"), "wayne", { inbox: dir });
-			const env = { ...process.env, WAYNE_INBOX_DIR: dir, HOME: homeDir };
+			// The CLI resolves the inbox's owner from the bots root: a profile must name the inbox. The root is explicit, so an
+			// inherited WAYNE_BOTS_DIR cannot send the CLI to another root.
+			const botsRoot = join(homeDir, ".wayne", "bots");
+			makeBot(botsRoot, "wayne", { inbox: dir });
+			const env = { ...process.env, WAYNE_INBOX_DIR: dir, HOME: homeDir, WAYNE_BOTS_DIR: botsRoot };
 			return script.map((args) => {
 				const r = spawnSync(bin, args, { encoding: "utf8", env });
 				return { args, status: r.status, stdout: norm(r.stdout), stderr: norm(r.stderr) };

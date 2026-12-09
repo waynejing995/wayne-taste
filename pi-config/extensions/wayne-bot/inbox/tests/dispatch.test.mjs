@@ -415,7 +415,7 @@ const dryRunPath = `${STUB_BIN}:${process.env.PATH}`;
 await checkAsync("dry run through inbox(, store) runs no exec: no mux or ssh stub is touched, and no inbox file is written", async () => {
 	const savedPath = process.env.PATH;
 	process.env.PATH = dryRunPath;
-	const before = live(process.env.WAYNE_INBOX_DIR);
+	const before = live(store);
 	try {
 		for (const mux of ["tern", "hc", "tmux"]) {
 			const out = await inbox(["dispatch", "--brief", BRIEF, "--name", "w-1", "--mux", mux, "--cwd", join(dir, "work"), "--result", RESULT, "--row", "5", "--then", "reply to Wayne", "--template", TEMPLATE, "--dry-run"], store);
@@ -426,7 +426,7 @@ await checkAsync("dry run through inbox(, store) runs no exec: no mux or ssh stu
 		process.env.PATH = savedPath;
 	}
 	strictEqual(readdirSync(MARKERS).length, 0, "a dry run touched a mux or ssh stub");
-	deepStrictEqual(live(process.env.WAYNE_INBOX_DIR), before);
+	deepStrictEqual(live(store), before);
 	ok(!existsSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml")), "no rules.yaml written");
 });
 
@@ -570,7 +570,7 @@ await checkAsync("row auto creates a live dispatch row and registers its id", as
 	const deps = fakeDeps({
 		exec: async (argv) => {
 			if (argv.includes("new")) {
-				ok(live(process.env.WAYNE_INBOX_DIR).some((r) => r.source === "dispatch" && r.tag === "dispatch" && r.action === "do" && r.state === "open"), "row not created before launch");
+				ok(live(store).some((r) => r.source === "dispatch" && r.tag === "dispatch" && r.action === "do" && r.state === "open"), "row not created before launch");
 				return '{"block":7}';
 			}
 			return "";
@@ -578,7 +578,7 @@ await checkAsync("row auto creates a live dispatch row and registers its id", as
 		probe: async () => ({ agent_pid: 42, alive: true }),
 	});
 	const out = await dispatch(store, { ...baseOpts, row: "auto" }, deps);
-	const created = live(process.env.WAYNE_INBOX_DIR).find((r) => r.id === deps.calls.register[0].row);
+	const created = live(store).find((r) => r.id === deps.calls.register[0].row);
 	ok(created, "registered row missing");
 	strictEqual(created.tag, "dispatch");
 	strictEqual(created.action, "do");
@@ -590,27 +590,27 @@ await checkAsync("row auto creates a live dispatch row and registers its id", as
 	ok(out.includes(`row ${created.id}`), out);
 	await dispatch(store, { ...baseOpts, row: "auto", goal: "Another goal" }, deps);
 	ok(deps.calls.register[0].row !== deps.calls.register[1].row, "dispatch reused a row");
-	strictEqual(live(process.env.WAYNE_INBOX_DIR).find((r) => r.id === deps.calls.register[1].row).subject, "Another goal");
+	strictEqual(live(store).find((r) => r.id === deps.calls.register[1].row).subject, "Another goal");
 });
 
 await checkAsync("row auto dry-run creates nothing and prints its intention", async () => {
-	const before = live(process.env.WAYNE_INBOX_DIR);
+	const before = live(store);
 	const deps = fakeDeps();
 	const out = await dispatch(store, { ...baseOpts, row: "auto", dryRun: true }, deps);
 	ok(out.includes("would create row:"), out);
-	deepStrictEqual(live(process.env.WAYNE_INBOX_DIR), before);
+	deepStrictEqual(live(store), before);
 	strictEqual(deps.calls.exec.length, 0);
 	strictEqual(deps.calls.register.length, 0);
 });
 await checkAsync("row auto does not create a row for an already-watched name", async () => {
 	const { writeList, AGENT_LIST } = await import("../cli/lists.ts");
 	writeList(store, AGENT_LIST, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
-	const before = live(process.env.WAYNE_INBOX_DIR);
+	const before = live(store);
 	try {
 		const deps = fakeDeps();
 		const err = await dispatch(store, { ...baseOpts, row: "auto" }, deps).then(() => null, (e) => e);
 		ok(err instanceof InboxError && err.message.includes("already watched"), err?.message);
-		deepStrictEqual(live(process.env.WAYNE_INBOX_DIR), before);
+		deepStrictEqual(live(store), before);
 		strictEqual(deps.calls.exec.length, 0);
 	} finally {
 		writeList(store, AGENT_LIST, []);
@@ -623,7 +623,7 @@ await checkAsync("row auto includes the created id in manual registration after 
 		probe: async () => ({ agent_pid: 0, alive: true }),
 	});
 	const err = await dispatch(store, { ...baseOpts, row: "auto" }, deps).then(() => null, (e) => e);
-	const created = live(process.env.WAYNE_INBOX_DIR).at(-1);
+	const created = live(store).at(-1);
 	ok(err instanceof InboxError && err.message.includes(`--row ${created.id}`), err?.message);
 });
 

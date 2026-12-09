@@ -81,12 +81,18 @@ const { createHost } = await jiti.import("../bots/host.ts");
 
 let failed = 0;
 async function check(label, fn) {
+	const savedBots = process.env.WAYNE_BOTS_DIR;
+	process.env.WAYNE_BOTS_DIR = mkdtempSync(join(tmpdir(), "wayne-bot-store-bots-"));
 	try {
 		await fn();
 		console.log(`PASS ${label}`);
 	} catch (e) {
 		failed++;
 		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
+	} finally {
+		rmSync(process.env.WAYNE_BOTS_DIR, { recursive: true, force: true });
+		if (savedBots === undefined) delete process.env.WAYNE_BOTS_DIR;
+		else process.env.WAYNE_BOTS_DIR = savedBots;
 	}
 }
 
@@ -121,11 +127,11 @@ const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-store-"));
 try {
 	await check("U32: openStore resolves under dir, exposes env(), and rejects relative paths", () => {
 		const dir = join(tmp, "s1");
-		const store = openStore(dir, "alfred");
+		const store = openStore(dir, "alfred", dir);
 		strictEqual(store.dir, dir);
 		strictEqual(store.file("cursors", "session-push.id"), join(dir, "cursors", "session-push.id"));
 		deepStrictEqual(store.env(), { WAYNE_BOT_INBOX: dir });
-		throws(() => openStore("rel/dir", "alfred"), (e) => e instanceof InboxError && /absolute/.test(e.message));
+		throws(() => openStore("rel/dir", "alfred", process.env.WAYNE_BOTS_DIR), (e) => e instanceof InboxError && /absolute/.test(e.message));
 	});
 
 	await check("U32: cliStore precedence (--bot > WAYNE_BOT_INBOX > WAYNE_INBOX_DIR > default bot) and missing default BotNotFound", () => {
@@ -166,8 +172,8 @@ try {
 		const dirB = join(tmp, "run-b");
 		mkdirSync(dirA, { recursive: true });
 		mkdirSync(dirB, { recursive: true });
-		const storeA = openStore(dirA, "alfred");
-		const storeB = openStore(dirB, "beta");
+		const storeA = openStore(dirA, "alfred", process.env.WAYNE_BOTS_DIR);
+		const storeB = openStore(dirB, "beta", process.env.WAYNE_BOTS_DIR);
 		const dueAt = "2026-11-10 12:00";
 		const at = parseStamp(dueAt);
 
@@ -198,8 +204,8 @@ try {
 		ok(linesB[0]?.startsWith("ok probe "), linesB.join("\n"));
 		const linesA = await pA;
 		ok(linesA[0]?.startsWith("ok probe "), linesA.join("\n"));
-		strictEqual(live(storeA.dir)[0]?.note, "slow-a");
-		strictEqual(live(storeB.dir)[0]?.note, "fast-b");
+		strictEqual(live(storeA)[0]?.note, "slow-a");
+		strictEqual(live(storeB)[0]?.note, "fast-b");
 	});
 
 	await check("U32: shell and headless prompt jobs for B see WAYNE_BOT_INBOX === B.inbox and bin/ first on PATH", async () => {
@@ -209,7 +215,7 @@ try {
 		mkdirSync(dirB, { recursive: true });
 		mkdirSync(fakeBin, { recursive: true });
 		mkdirSync(decoyBin, { recursive: true });
-		const storeB = openStore(dirB, "alfred");
+		const storeB = openStore(dirB, "bravo", process.env.WAYNE_BOTS_DIR);
 
 		const fakeOmp = join(fakeBin, "omp");
 		writeFileSync(fakeOmp, '#!/usr/bin/env node\nconsole.log(JSON.stringify({ dir: process.env.WAYNE_BOT_INBOX, m365: process.env.WAYNE_INBOX_DIR, path0: (process.env.PATH || "").split(":")[0] }));\n');
@@ -245,7 +251,7 @@ try {
 		const lines = await runDue(storeB, { session: false }, parseStamp(dueAt));
 		strictEqual(lines.length, 2);
 		ok(lines.every((l) => l.startsWith("ok ")), lines.join("\n"));
-		const rows = live(storeB.dir);
+		const rows = live(storeB);
 		strictEqual(rows.length, 2);
 		for (const row of rows) {
 			const parsed = JSON.parse(row.note);
@@ -322,8 +328,8 @@ try {
 		mkdirSync(dirname(eventsFile), { recursive: true });
 
 		process.env.HOME = homeDir;
-		const storeA = openStore(dirA, "alfred");
-		const storeB = openStore(dirB, "beta");
+		const storeA = openStore(dirA, "alfred", process.env.WAYNE_BOTS_DIR);
+		const storeB = openStore(dirB, "beta", process.env.WAYNE_BOTS_DIR);
 		const rulesBase = 'agents:\n  "*":\n    - when: { event: ask }\n      tag: agent-ask\n      action: do\nagent_watch:\n';
 		writeFileSync(storeA.file("rules.yaml"), `${rulesBase}  - name: alpha\n    host: local\n    mux: tern\n    pane: "1"\n`);
 		writeFileSync(storeB.file("rules.yaml"), `${rulesBase}  - name: beta\n    host: local\n    mux: tern\n    pane: "2"\n`);
@@ -352,8 +358,8 @@ try {
 			const curA2 = JSON.parse(readFileSync(storeA.file("cursors", "agent-events.json"), "utf8"));
 			strictEqual(curA2.hosts.local.offset, Buffer.byteLength(ev1 + ev2));
 
-			const rowsA = live(storeA.dir);
-			const rowsB = live(storeB.dir);
+			const rowsA = live(storeA);
+			const rowsB = live(storeB);
 			deepStrictEqual(rowsA.map((r) => r.key), ["agents:alpha:ask:q1"]);
 			deepStrictEqual(rowsB.map((r) => r.key), ["agents:beta:ask:q2"]);
 		} finally {
@@ -368,7 +374,7 @@ try {
 		mkdirSync(envDir, { recursive: true });
 		mkdirSync(storeDir, { recursive: true });
 		process.env.WAYNE_INBOX_DIR = envDir;
-		const store = openStore(storeDir, "alfred");
+		const store = openStore(storeDir, "alfred", process.env.WAYNE_BOTS_DIR);
 
 		// Without a store, inbox() must not read WAYNE_INBOX_DIR: it refuses rather than writing into the env dir.
 		await rejects(() => inbox(["ask", "no store", "--key", "k0"]), (e) => e instanceof TypeError || e instanceof InboxError);
@@ -381,7 +387,7 @@ try {
 		// With the store passed, the row lands in that store and nowhere else.
 		const out = await inbox(["ask", "store-first", "--key", "k1"], store);
 		ok(out.length > 0, "the ask command answers");
-		ok(live(store.dir).some((r) => r.subject === "store-first"), "row in the store's ledger");
+		ok(live(store).some((r) => r.subject === "store-first"), "row in the store's ledger");
 		ok(!existsSync(join(envDir, "ledger.tsv")) && !existsSync(join(envDir, "inbox.sqlite")), "nothing in WAYNE_INBOX_DIR");
 
 		// Only main() may build a store from --bot/env: cliStore's sole call site is main in main.ts.
@@ -408,18 +414,18 @@ try {
 		const dir2 = join(tmp, "rec-2");
 		mkdirSync(dir1, { recursive: true });
 		mkdirSync(dir2, { recursive: true });
-		const s1 = openStore(dir1, "alfred");
-		const s2 = openStore(dir2, "beta");
+		const s1 = openStore(dir1, "alfred", process.env.WAYNE_BOTS_DIR);
+		const s2 = openStore(dir2, "beta", process.env.WAYNE_BOTS_DIR);
 
 		strictEqual(recordDirect(s1, "ask-wayne", "notify", "same-key", "One", "test"), "notify 1 ask-wayne");
 		strictEqual(recordDirect(s2, "ask-wayne", "notify", "same-key", "Two", "test"), "notify 1 ask-wayne");
-		deepStrictEqual(live(s1.dir).map((r) => r.subject), ["One"]);
-		deepStrictEqual(live(s2.dir).map((r) => r.subject), ["Two"]);
+		deepStrictEqual(live(s1).map((r) => r.subject), ["One"]);
+		deepStrictEqual(live(s2).map((r) => r.subject), ["Two"]);
 
 		// bin/ scripts resolve from wayne-bot/bin/ in job children, and pr-ready.sh exits 2 on 1 arg
 		const binCheck = join(tmp, "bin-check");
 		mkdirSync(binCheck, { recursive: true });
-		const storeBin = openStore(binCheck, "alfred");
+		const storeBin = openStore(binCheck, "bin-check", process.env.WAYNE_BOTS_DIR);
 		const dueAt = "2026-11-10 12:00";
 		writeJobs(storeBin, [{
 			name: "which-bins",
@@ -430,7 +436,7 @@ try {
 		}]);
 		const binOut = await runDue(storeBin, { session: false }, parseStamp(dueAt));
 		ok(binOut[0]?.startsWith("ok which-bins "), binOut.join("\n"));
-		const resolved = live(storeBin.dir)[0].note.split(/\s+/);
+		const resolved = live(storeBin)[0].note.split(/\s+/);
 		deepStrictEqual(resolved, [join(BIN_DIR, "watch-prs.sh"), join(BIN_DIR, "pr-ready.sh")]);
 
 		const oneArg = spawnSync(join(BIN_DIR, "pr-ready.sh"), ["o/r"], { encoding: "utf8" });
@@ -517,16 +523,20 @@ try {
 					);
 
 					const observed = { A: new Set(), B: new Set() };
-					const tracked = /(?:^|\/)(inbox\.sqlite|ledger\.tsv|archive\.tsv|rules\.yaml|thens\.json|cursors\/[^/]+)(?:\.\d+\.tmp|\.tmp)?$/;
+					const tracked = /(?:^|\/)(wayne-bot\.sqlite|rules\.yaml|thens\.json|cursors\/[^/]+)(?:\.\d+\.tmp|\.tmp)?$/;
 					activeWriteSpy = (_op, targetPath) => {
 						if (!targetPath.startsWith(`${botsDir}/`)) return;
 						const m = tracked.exec(targetPath);
 						if (!m) return;
 						const owner = botAls.getStore();
 						ok(owner === "A" || owner === "B", `unattributed fs write to ${targetPath}`);
-						const expectedDir = owner === "A" ? botA.inbox : botB.inbox;
-						ok(targetPath.startsWith(`${expectedDir}/`), `cross-bot write! owner=${owner} wrote ${targetPath} (expected under ${expectedDir})`);
-						observed[owner].add(m[1].startsWith("cursors/") ? "cursors" : m[1]);
+						const cat = m[1].startsWith("cursors/") ? "cursors" : m[1];
+						// The state database is one file both bots write; every other tracked file stays inside the bot's inbox.
+						if (cat !== "wayne-bot.sqlite") {
+							const expectedDir = owner === "A" ? botA.inbox : botB.inbox;
+							ok(targetPath.startsWith(`${expectedDir}/`), `cross-bot write! owner=${owner} wrote ${targetPath} (expected under ${expectedDir})`);
+						}
+						observed[owner].add(cat);
 					};
 
 					const ctxA = botAls.run("A", () => createHost(botA, { getCtx: () => undefined }));
@@ -596,12 +606,12 @@ try {
 						await Promise.all([ctxA.idle(), ctxB.idle()]);
 
 						for (const who of ["A", "B"]) {
-							for (const cat of ["inbox.sqlite", "rules.yaml", "thens.json", "cursors"]) {
+							for (const cat of ["wayne-bot.sqlite", "rules.yaml", "thens.json", "cursors"]) {
 								ok(observed[who].has(cat), `bot ${who} missing fs write spy observation for ${cat}; saw ${[...observed[who]].join(",")}`);
 							}
 						}
-						ok(archived(storeA.dir).some((r) => r.key === "incident:probe"), "bot A closed incident:probe to archive");
-						ok(archived(storeB.dir).some((r) => r.key === "incident:probe"), "bot B closed incident:probe to archive");
+						ok(archived(storeA).some((r) => r.key === "incident:probe"), "bot A closed incident:probe to archive");
+						ok(archived(storeB).some((r) => r.key === "incident:probe"), "bot B closed incident:probe to archive");
 					} finally {
 						ctxA.close();
 						ctxB.close();

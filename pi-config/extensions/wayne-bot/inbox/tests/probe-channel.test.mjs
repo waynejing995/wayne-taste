@@ -80,7 +80,7 @@ function fakeTransport(f) {
 }
 
 function makeFixture(dir) {
-	const store = openStore(dir, "alfred");
+	const store = openStore(dir, "alfred", path.join(dir, "bots"));
 	const f = {
 		dir,
 		store,

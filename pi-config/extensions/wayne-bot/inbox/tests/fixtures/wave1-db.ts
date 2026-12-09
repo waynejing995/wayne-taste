@@ -1,4 +1,10 @@
 /**
+ * FROZEN WAVE 1 COPY — never edit: the exact `inbox/cli/db.ts` of faa565d, with only its import paths moved to
+ * fit this directory. Tests use it to build a real Wave 1 inbox (a live WAL `inbox.sqlite`, TSV tombstones `# moved
+ * to inbox.sqlite`, `*.tsv.migrated` backups) that the Wave 2 rows import then reads. It is the Wave 1 oracle for
+ * the row layout, not production code.
+ */
+/**
  * The inbox store: every row of one inbox, live and archived, in `inbox.sqlite`. This is the only module that holds
  * inbox SQL. It owns the schema, the one-time import of ledger.tsv and archive.tsv, the tombstones that fence an old
  * build off the imported inbox, and the reads, search, export and write transaction the verbs use. The domain rules
@@ -7,9 +13,9 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { COLUMNS, formatTsv, InboxError, ledgerLockWaitMs, parseTsv, type Row, stamp, withLock } from "./ledger.ts";
-import { openSqlite, type SqlValue, type SqliteDb } from "./sqlite.ts";
-import type { InboxStore } from "./store.ts";
+import { COLUMNS, formatTsv, InboxError, ledgerLockWaitMs, parseTsv, type Row, stamp, withLock } from "../../cli/ledger.ts";
+import { openSqlite, type SqlValue, type SqliteDb } from "../../cli/sqlite.ts";
+import type { InboxStore } from "../../cli/store.ts";
 
 export type SearchState = "live" | "done" | "all";
 export interface SearchQuery {

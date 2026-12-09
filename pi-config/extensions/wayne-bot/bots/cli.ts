@@ -6,7 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import YAML from "yaml";
-import { readLive } from "../inbox/cli/db.ts";
+import { readLive } from "../state/rows.ts";
 import { InboxError, parseYaml } from "../inbox/cli/ledger.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { syncColleagues } from "./colleagues.ts";

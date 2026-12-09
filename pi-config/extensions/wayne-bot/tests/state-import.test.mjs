@@ -136,11 +136,11 @@ try {
 		strictEqual(still, "3", "the second import inserted again");
 		deepStrictEqual(first.counts, { items: 3 });
 		deepStrictEqual(second.counts, { items: 3 });
-		// A source that was never there still gets a tombstone, so an older build cannot create it.
+		// A source that was never there stays absent: a tombstone would make the next process re-import the bot.
 		const missing = fresh("u4miss");
 		writeFileSync(missing.file("a.json"), "[]\n");
 		importKind(missing, TEST_KIND);
-		strictEqual(readFileSync(missing.file("b.json"), "utf8"), `${tombstoneLine("b.json")}\n`);
+		ok(!existsSync(missing.file("b.json")), "a source that was never there was tombstoned");
 		// A Wave 1 tombstone is already moved: not imported, not sha-checked, not linked.
 		const moved = fresh("u4moved");
 		writeFileSync(moved.file("a.json"), "# moved to inbox.sqlite (see a.json.migrated)\n");
@@ -148,12 +148,16 @@ try {
 		importKind(moved, TEST_KIND);
 		strictEqual(readFileSync(moved.file("a.json"), "utf8"), "# moved to inbox.sqlite (see a.json.migrated)\n");
 		ok(!existsSync(moved.file("a.json.migrated")));
-		// withBotRead runs the registered kinds through the hook before the read.
+		// withBotRead runs the registered kinds through the hook before the read. The rows kind's sources were never
+		// there, so the fence leaves them absent rather than tombstoning them.
 		const hooked = fresh("u4hook");
 		writeFileSync(hooked.file("a.json"), "[]\n");
 		writeFileSync(hooked.file("b.json"), "[]\n");
 		withBotRead(hooked, 0, () => 0);
-		strictEqual(readFileSync(hooked.file("a.json"), "utf8"), `${tombstoneLine("a.json")}\n`);
+		ok(!existsSync(hooked.file("ledger.tsv")), "a source that was never there was tombstoned");
+		ok(!existsSync(hooked.file("archive.tsv")));
+		ok(!existsSync(hooked.file("inbox.sqlite")));
+		strictEqual(readFileSync(hooked.file("a.json"), "utf8"), "[]\n");
 	});
 
 	await check("U5: bytes changed between commit and fence fail naming the path and both sha256; rows stay; restoring the bytes finishes the fence", () => {
@@ -315,6 +319,27 @@ try {
 		rmSync(store.file("cursors", "github.json"));
 		const value = withBotRead(store, undefined, (db) => db.prepare("SELECT value FROM cursors WHERE bot_slug = ? AND name = ?").get(store.slug, "github")?.value);
 		strictEqual(value, `${JSON.stringify(cursor, null, 2)}\n`);
+	});
+
+	await check("U45: an older build that creates a source the import never saw is caught on the next access, without a tombstone having been written", () => {
+		const store = fresh("u45absent");
+		// The rows kind's sources were never there: the import records them and leaves them absent.
+		withBotRead(store, 0, () => 0);
+		ok(!existsSync(store.file("inbox.sqlite")), "a source that was never there was tombstoned");
+		// The older build, which read the path before the import, creates the file afterwards.
+		writeFileSync(store.file("inbox.sqlite"), "not a database\n");
+		let thrown;
+		try {
+			withBotRead(store, 0, () => 0);
+		} catch (e) {
+			thrown = e;
+		}
+		ok(thrown instanceof InboxError, `expected InboxError, got ${thrown}`);
+		ok(thrown.message.includes(store.file("inbox.sqlite")), thrown.message);
+		ok(thrown.message.includes("rewritten by an older wayne-bot build"), thrown.message);
+		// With the rebuilt file gone the access succeeds again.
+		rmSync(store.file("inbox.sqlite"));
+		strictEqual(withBotRead(store, 0, () => 0), 0);
 	});
 } finally {
 	process.stderr.write = write;

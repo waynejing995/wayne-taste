@@ -27,7 +27,7 @@ const { startInboxChannel } = await import("../channel.ts");
 const { claim, listOwners } = await import("pi-ext-m365/lease");
 const { LAUNCHER, readCursor, writeCursor } = await import("../../inbox/delivery.ts");
 const { openStore } = await import("../../inbox/cli/store.ts");
-const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred");
+const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred", process.env.WAYNE_BOTS_DIR);
 const LEASE_ID = `wayne-inbox:${store.dir}`;
 
 let failed = 0;

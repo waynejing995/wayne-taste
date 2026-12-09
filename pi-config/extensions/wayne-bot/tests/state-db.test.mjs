@@ -16,6 +16,7 @@ const { openState, stateDbPath, withRead, withWrite, SCHEMA_VERSION } = await ji
 const { openStore, inboxOwner, cliStore, storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { BotConfigError, findBot } = await jiti.import("../bots/registry.ts");
 const { InboxError } = await jiti.import("../inbox/cli/ledger.ts");
+const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -95,6 +96,16 @@ try {
 		ok(!existsSync(missing), "a read created the root");
 		ok(!existsSync(stateDbPath(missing)), "a read created the database");
 		strictEqual(openState(missing, { write: false }), undefined);
+	});
+
+	await check("U1: withRead on a file whose schema is not created yet (user_version 0) returns the empty value", () => {
+		const halfMade = join(tmp, "half-made");
+		mkdirSync(halfMade);
+		// A writer creates the file at open, commits the schema moments later: a reader in that window sees no tables.
+		openSqlite(join(halfMade, "wayne-bot.sqlite")).close();
+		strictEqual(withRead(halfMade, "empty", () => "read"), "empty");
+		strictEqual(openState(halfMade, { write: false }), undefined);
+		ok(existsSync(join(halfMade, "wayne-bot.sqlite")), "the read deleted the file");
 	});
 
 	await check("U1: a database at user_version 9 is read, not downgraded", () => {

@@ -8,8 +8,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import YAML from "yaml";
-import * as db from "./db.ts";
-import type { SearchState } from "./db.ts";
+import * as db from "../../state/rows.ts";
+import type { SearchState } from "../../state/rows.ts";
 import type { InboxStore } from "./store.ts";
 
 /** A usage or data error: the CLI prints `Error: <message>` and exits 1. */

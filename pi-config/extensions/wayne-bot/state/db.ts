@@ -223,7 +223,8 @@ function migrate(db: SqliteDb): void {
 
 /**
  * A connection to the state database. A writer creates the root and the file, switches to WAL and migrates; a read
- * of a missing file gets `undefined`, so no read creates anything.
+ * of a missing file, or of one whose schema a concurrent writer is still creating (`user_version` 0), gets
+ * `undefined`, so no read creates anything.
  */
 export function openState(root: string, opts: { write: boolean; busyTimeoutMs?: number }): SqliteDb | undefined {
 	const file = stateDbPath(root);
@@ -236,6 +237,12 @@ export function openState(root: string, opts: { write: boolean; busyTimeoutMs?: 
 		db.exec(`PRAGMA busy_timeout=${busy}`);
 		db.exec("PRAGMA synchronous=NORMAL");
 		db.exec("PRAGMA foreign_keys=ON");
+		// A writer creates the file before its schema commit lands: a reader in that window sees no tables yet, and
+		// every table this build reads arrives with `user_version` 1, so version 0 reads as an absent database.
+		if (!opts.write && Number(db.prepare("PRAGMA user_version").get()?.user_version) === 0) {
+			db.close();
+			return undefined;
+		}
 		if (opts.write) {
 			db.exec("PRAGMA journal_mode=WAL");
 			migrate(db);
@@ -280,8 +287,12 @@ export function withWrite<T>(root: string, fn: (db: SqliteDb) => T, opts: { busy
 /**
  * Runs before every bot-scoped access. state/legacy-import registers the one-time import here; until one does,
  * nothing runs before the access.
+ *
+ * `var`, not `let`: loading state/db.ts first walks bots/registry.ts → inbox/cli/ledger.ts → state/rows.ts →
+ * state/legacy-import.ts, whose top level calls setBotImportHook back here while this module is still evaluating,
+ * and a `let` would still be in its temporal dead zone then. A `var` is hoisted, so the call lands on the slot.
  */
-let beforeBotAccess: (store: InboxStore) => void = () => {};
+var beforeBotAccess: ((store: InboxStore) => void) | undefined;
 
 export function setBotImportHook(hook: (store: InboxStore) => void): void {
 	beforeBotAccess = hook;
@@ -289,12 +300,12 @@ export function setBotImportHook(hook: (store: InboxStore) => void): void {
 
 /** A read of one bot's partition: the bot's legacy import runs first. */
 export function withBotRead<T>(store: InboxStore, empty: T, fn: (db: SqliteDb) => T): T {
-	beforeBotAccess(store);
+	beforeBotAccess?.(store);
 	return withRead(store.root, empty, fn, { busyTimeoutMs: store.busyTimeoutMs });
 }
 
 /** A write to one bot's partition: the bot's legacy import runs first. */
 export function withBotWrite<T>(store: InboxStore, fn: (db: SqliteDb) => T): T {
-	beforeBotAccess(store);
+	beforeBotAccess?.(store);
 	return withWrite(store.root, fn, { busyTimeoutMs: store.busyTimeoutMs });
 }

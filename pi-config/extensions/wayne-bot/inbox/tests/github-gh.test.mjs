@@ -21,7 +21,7 @@ let failed = 0;
 async function check(label, fn) {
 	const dir = mkdtempSync(join(tmpdir(), "inbox-gh-"));
 	try {
-		await fn(dir, openStore(dir, "alfred"));
+		await fn(dir, openStore(dir, "alfred", join(dir, "bots")));
 		console.log(`PASS ${label}`);
 	} catch (e) {
 		failed++;

@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { addAgent, type AgentEntry, MUXES, readAgents } from "./agents.ts";
-import { readLive } from "./db.ts";
+import { readLive } from "../../state/rows.ts";
 import { InboxError, recordDirect, STATES } from "./ledger.ts";
 import { runProbe, type Probe } from "./probe.ts";
 import type { InboxStore } from "./store.ts";

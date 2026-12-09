@@ -1,7 +1,9 @@
 /**
- * U1–U14, U31: the inbox store (inbox/cli/db.ts) on temp inboxes: tombstones and WAL after import, dedup and id
- * allocation over full history, WAL growth, search, import idempotence and failure modes, concurrent writers, and
- * the busy-lock error.
+ * U1–U14, U31, U35: the inbox rows on the shared state database (state/rows.ts) on temp inboxes: Wave 2 tombstones
+ * after the one-time import, dedup and id allocation over full history, WAL growth, search, import idempotence and
+ * failure modes, concurrent writers, and the busy-lock error.
+ *
+ * The state database lives at <root>/wayne-bot.sqlite, so every check gets its own bots root.
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -14,7 +16,8 @@ import { createJiti } from "../../tests/host.mjs";
 import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const db = await jiti.import("../cli/db.ts");
+const db = await jiti.import("../../state/rows.ts");
+const { importKind } = await jiti.import("../../state/legacy-import.ts");
 const { formatTsv, parseTsv } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { openSqlite } = await jiti.import("../cli/sqlite.ts");
@@ -22,12 +25,10 @@ const { openSqlite } = await jiti.import("../cli/sqlite.ts");
 const INBOX = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const HOOK = path.resolve(INBOX, "..", "bin", "strip-types.mjs");
 const url = (...parts) => pathToFileURL(path.join(INBOX, ...parts)).href;
-const DB_URL = url("cli", "db.ts");
+const ROWS_URL = url("..", "state", "rows.ts");
 const STORE_URL = url("cli", "store.ts");
-const SQLITE_URL = url("cli", "sqlite.ts");
-const LEDGER_URL = url("cli", "ledger.ts");
 
-const TOMB = (name) => `# moved to inbox.sqlite (see ${name}.migrated)\n`;
+const TOMB = (name) => `# moved to wayne-bot.sqlite (see ${name}.migrated)\n`;
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 const row = (o) => ({
@@ -48,11 +49,11 @@ const row = (o) => ({
 let failed = 0;
 async function check(label, fn) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-db-"));
-	// The inbox's owner is the one profile under <dir>/bots; a child CLI reads the same root through WAYNE_BOTS_DIR.
+	// The inbox's owner is the one profile under <dir>/bots; the state database lives at that root.
 	const botsDir = path.join(dir, "bots");
 	makeBot(botsDir, "alfred", { inbox: dir });
 	try {
-		await fn(dir, openStore(dir, "alfred", botsDir));
+		await fn(dir, openStore(dir, "alfred", botsDir), botsDir);
 		console.log(`PASS ${label}`);
 	} catch (e) {
 		failed++;
@@ -62,9 +63,9 @@ async function check(label, fn) {
 	}
 }
 
-/** One read on a raw connection, closed again. */
-function rawQuery(dir, sql) {
-	const d = openSqlite(path.join(dir, "inbox.sqlite"));
+/** One read on a raw connection to the state database, closed again. */
+function rawQuery(root, sql) {
+	const d = openSqlite(path.join(root, "wayne-bot.sqlite"));
 	try {
 		return d.prepare(sql).all();
 	} finally {
@@ -108,9 +109,9 @@ function runChild(code, args) {
 	});
 }
 
-/** A child that holds BEGIN IMMEDIATE on the database until it is killed. Resolves once it reports ready. */
+/** A child that holds BEGIN IMMEDIATE on the state database until it is killed. Resolves once it reports ready. */
 function holdWriteLock(file) {
-	const code = `const { openSqlite } = await import(${JSON.stringify(SQLITE_URL)});
+	const code = `const { openSqlite } = await import(${JSON.stringify(url("cli", "sqlite.ts"))});
 const d = openSqlite(process.argv[1]);
 d.exec("BEGIN IMMEDIATE");
 console.log("ready");
@@ -125,30 +126,30 @@ setInterval(() => {}, 1000);`;
 	});
 }
 
-await check("U1: tombstones after every verb, WAL mode, .migrated holds the seed bytes", (dir, store) => {
+await check("U1: Wave 2 tombstones on all three legacy paths after the import, WAL mode, .migrated holds the seed bytes", (dir, store, botsDir) => {
 	const p = (name) => path.join(dir, name);
 	const seedLedger = formatTsv([row({ id: "1", key: "a" }), row({ id: "2", key: "b", state: "claimed" })]);
 	const seedArchive = formatTsv([row({ id: "3", key: "c", state: "done" })]);
 	fs.writeFileSync(p("ledger.tsv"), seedLedger);
 	fs.writeFileSync(p("archive.tsv"), seedArchive);
+	// The fence tombstones the sources that held bytes; a legacy path that never existed stays absent.
 	const tombstones = () => {
 		strictEqual(fs.readFileSync(p("ledger.tsv"), "utf8"), TOMB("ledger.tsv"));
 		strictEqual(fs.readFileSync(p("archive.tsv"), "utf8"), TOMB("archive.tsv"));
+		ok(!fs.existsSync(p("inbox.sqlite")), "a path that never held bytes was tombstoned");
 	};
 	db.readLive(store);
 	tombstones();
 	db.withRows(store, (tx) => tx.insert(row({ key: "new" }), false));
-	tombstones();
 	db.withRows(store, (tx) => tx.update("2", { note: "set" }));
-	tombstones();
 	db.withRows(store, (tx) => tx.archive(["2"], () => "closed"));
-	tombstones();
 	db.withRows(store, (tx) => tx.insert(row({ key: "logged" }), true));
 	tombstones();
 	deepStrictEqual(ids(db.readLive(store)), ["1", "4"]);
-	strictEqual(Object.values(rawQuery(dir, "PRAGMA journal_mode")[0])[0], "wal");
+	strictEqual(Object.values(rawQuery(botsDir, "PRAGMA journal_mode")[0])[0], "wal");
 	strictEqual(fs.readFileSync(p("ledger.tsv.migrated"), "utf8"), seedLedger);
 	strictEqual(fs.readFileSync(p("archive.tsv.migrated"), "utf8"), seedArchive);
+	ok(!fs.existsSync(p("inbox.sqlite.migrated")), "a path that never held bytes gets no .migrated");
 });
 
 await check("U2: byKey returns the live row when a key is live and archived under different ids", (dir, store) => {
@@ -167,8 +168,8 @@ await check("U3: archiving the max-id row, then inserting, never reuses an id", 
 	strictEqual(db.withRows(store, (tx) => tx.insert(row({ key: "e" }), false)), "5");
 });
 
-await check("U4: one archive of one live row grows the WAL by under 100 KiB on a 3 MB archive", (dir, store) => {
-	const wal = path.join(dir, "inbox.sqlite-wal");
+await check("U4: one archive of one live row grows the WAL by under 100 KiB on a 3 MB archive", (dir, store, botsDir) => {
+	const wal = path.join(botsDir, "wayne-bot.sqlite-wal");
 	const size = () => (fs.existsSync(wal) ? fs.statSync(wal).size : 0);
 	const archive = Array.from({ length: 8000 }, (_, i) => row({ id: String(i + 1), key: `arch:${i}`, state: "done", note: `${"x".repeat(300)} ${i}` }));
 	fs.writeFileSync(path.join(dir, "archive.tsv"), formatTsv(archive));
@@ -176,10 +177,10 @@ await check("U4: one archive of one live row grows the WAL by under 100 KiB on a
 	db.readLive(store);
 	// Coordinator note: a second connection holds a read transaction for the whole measurement, so the WAL cannot be
 	// checkpointed and reset; the last connection to close would otherwise checkpoint and delete the WAL.
-	const holder = openSqlite(path.join(dir, "inbox.sqlite"));
+	const holder = openSqlite(path.join(botsDir, "wayne-bot.sqlite"));
 	holder.exec("BEGIN");
 	try {
-		holder.prepare("SELECT count(*) AS n FROM rows").get();
+		holder.prepare("SELECT count(*) AS n FROM inbox_rows").get();
 		const before = size();
 		db.withRows(store, (tx) => tx.archive(["8001"]));
 		const delta = size() - before;
@@ -253,23 +254,23 @@ await check("U8: FTS and instr terms with syntax characters match literally, wit
 	deepStrictEqual(find("#12"), ["h:1"]);
 });
 
-await check("U9: 8 concurrent processes record 205 distinct keys with ids 1..205 and no error", async (dir, store) => {
-	const code = `const { withRows } = await import(${JSON.stringify(DB_URL)});
+await check("U9: 8 concurrent processes record 205 distinct keys with ids 1..205 and no error", async (dir, store, botsDir) => {
+	const code = `const { withRows } = await import(${JSON.stringify(ROWS_URL)});
 const { openStore } = await import(${JSON.stringify(STORE_URL)});
-const store = openStore(process.argv[1], "alfred");
-const i = process.argv[2];
+const store = openStore(process.argv[1], "alfred", process.argv[2]);
+const i = process.argv[3];
 const keys = [...Array.from({ length: 25 }, (_, k) => \`w\${i}-\${k}\`), ...Array.from({ length: 5 }, (_, k) => \`shared-\${k}\`)];
 for (const key of keys)
 	withRows(store, (tx) => {
 		if (!tx.byKey(key)) tx.insert({ key, subject: key, first_seen: "2026-12-09 10:00", source: "test", tag: "test", action: "notify", state: "open", owner: "wayne", note: "", link: "" }, false);
 	});`;
-	const results = await Promise.all(Array.from({ length: 8 }, (_, i) => runChild(code, [dir, String(i)])));
+	const results = await Promise.all(Array.from({ length: 8 }, (_, i) => runChild(code, [dir, botsDir, String(i)])));
 	for (const r of results) {
 		strictEqual(r.status, 0, r.stderr);
 		ok(!r.stderr.includes("Error"), r.stderr);
 	}
 	deepStrictEqual(
-		rawQuery(dir, "SELECT id FROM rows WHERE archived = 0 ORDER BY id").map((r) => Number(r.id)),
+		rawQuery(botsDir, "SELECT id FROM inbox_rows WHERE bot_slug = 'alfred' AND archived = 0 ORDER BY id").map((r) => Number(r.id)),
 		Array.from({ length: 205 }, (_, i) => i + 1),
 	);
 });
@@ -294,79 +295,119 @@ await check("U10: duplicate archive ids, stale states, out-of-order ids and quot
 	strictEqual(fs.readFileSync(path.join(out, "archive.tsv"), "utf8"), formatTsv(parseTsv(archiveText, "archive.tsv")));
 });
 
-await check("U11: import happens once across repeated opens; empty inbox reads nothing; empty write creates tombstones only", (dir, store) => {
+await check("U11: import happens once across repeated opens; an empty inbox reads nothing; an empty write creates only tombstones", (dir, store, botsDir) => {
 	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv([row({ id: "1", key: "a" })]));
 	fs.writeFileSync(path.join(dir, "archive.tsv"), formatTsv([row({ id: "2", key: "b", state: "done" })]));
 	db.readLive(store);
-	const meta = () => rawQuery(dir, "SELECT k, v FROM meta");
-	const count = () => rawQuery(dir, "SELECT count(*) AS n FROM rows")[0].n;
-	const first = { meta: meta(), rows: count() };
+	const records = () => rawQuery(botsDir, "SELECT record FROM bot_imports WHERE bot_slug = 'alfred' AND kind = 'rows'");
+	const count = () => rawQuery(botsDir, "SELECT count(*) AS n FROM inbox_rows WHERE bot_slug = 'alfred'")[0].n;
+	const first = { records: records(), rows: count() };
 	db.readLive(store);
 	db.readArchive(store);
-	deepStrictEqual({ meta: meta(), rows: count() }, first);
+	deepStrictEqual({ records: records(), rows: count() }, first);
 	strictEqual(first.rows, 2);
 
+	// A second bot with no legacy sources on the same root: a read returns [] and creates nothing in its inbox.
 	const empty = path.join(dir, "empty");
 	fs.mkdirSync(empty);
-	const emptyStore = openStore(empty, "alfred");
+	const emptyStore = openStore(empty, "beta", botsDir);
 	deepStrictEqual(db.readLive(emptyStore), []);
 	deepStrictEqual(db.readArchive(emptyStore), []);
 	deepStrictEqual(fs.readdirSync(empty), []);
+	// The write goes to beta's own partition: ids start at 1, and the fence tombstones its legacy paths.
 	db.withRows(emptyStore, (tx) => tx.insert(row({ key: "first" }), false));
-	ok(fs.existsSync(path.join(empty, "inbox.sqlite")));
-	strictEqual(fs.readFileSync(path.join(empty, "ledger.tsv"), "utf8"), TOMB("ledger.tsv"));
-	strictEqual(fs.readFileSync(path.join(empty, "archive.tsv"), "utf8"), TOMB("archive.tsv"));
+	deepStrictEqual(ids(db.readLive(emptyStore)), ["1"]);
+	deepStrictEqual(fs.readdirSync(empty).sort(), ["inbox.changed"]);
 	deepStrictEqual(fs.readdirSync(empty).filter((n) => n.endsWith(".migrated")), []);
+	deepStrictEqual(ids(db.readLive(store)), ["1"], "beta's write touched alfred's partition");
+	deepStrictEqual(records(), first.records, "a write re-imported the bot");
+
+	// A fresh root's empty inbox: a read creates nothing at all, a write fences the legacy paths with tombstones only.
+	const fresh = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-db-empty-"));
+	try {
+		const freshInbox = path.join(fresh, "inbox");
+		fs.mkdirSync(freshInbox);
+		const freshBots = path.join(fresh, "bots");
+		makeBot(freshBots, "alfred", { inbox: freshInbox });
+		const freshStore = openStore(freshInbox, "alfred", freshBots);
+		deepStrictEqual(db.readLive(freshStore), []);
+		deepStrictEqual(fs.readdirSync(freshInbox), []);
+		db.withRows(freshStore, (tx) => tx.insert(row({ key: "first" }), false));
+		ok(fs.existsSync(path.join(freshBots, "wayne-bot.sqlite")), "the write created the state database");
+		// Nothing was imported from any legacy file, so none of the three paths gains a tombstone.
+		for (const name of ["ledger.tsv", "archive.tsv", "inbox.sqlite"])
+			ok(!fs.existsSync(path.join(freshInbox, name)), `${name} was tombstoned though it never held bytes`);
+		deepStrictEqual(fs.readdirSync(freshInbox).sort(), ["inbox.changed"]);
+	} finally {
+		fs.rmSync(fresh, { recursive: true, force: true });
+	}
 });
 
 await check("U12: crash after commit is finished by the next open; a changed TSV fails naming both sha256", (dir, store) => {
 	const p = (name) => path.join(dir, name);
 	const seedLedger = formatTsv([row({ id: "1", key: "a" }), row({ id: "2", key: "b" })]);
 	fs.writeFileSync(p("ledger.tsv"), seedLedger);
-	db.readLive(store);
-	fs.writeFileSync(p("ledger.tsv"), seedLedger);
-	fs.rmSync(p("ledger.tsv.migrated"));
-	deepStrictEqual(ids(db.readLive(store)), ["1", "2"]);
-	strictEqual(fs.readFileSync(p("ledger.tsv.migrated"), "utf8"), seedLedger);
-	strictEqual(fs.readFileSync(p("ledger.tsv"), "utf8"), TOMB("ledger.tsv"));
+	// A crash after the commit leaves the record written but the fence not run: the TSV still holds the seed bytes.
+	let crashed;
+	try {
+		importKind(store, db.ROWS_KIND, {
+			onStep: (step) => {
+				if (step === "after-commit") throw new Error("crash after commit");
+			},
+		});
+	} catch (e) {
+		crashed = e;
+	}
+	ok(crashed, "the injected crash did not stop the import");
+	ok(!fs.existsSync(p("ledger.tsv.migrated")), "the fence ran before the crash");
+	strictEqual(fs.readFileSync(p("ledger.tsv"), "utf8"), seedLedger);
 
+	// Bytes changed before the fence completes fail it naming the path and both sha256; the bytes stay.
 	const changed = formatTsv([row({ id: "1", key: "a", subject: "CHANGED" }), row({ id: "2", key: "b" })]);
 	fs.writeFileSync(p("ledger.tsv"), changed);
 	const err = expectInbox(() => db.readLive(store), "was written after the import");
 	ok(err.message.includes(p("ledger.tsv")), err.message);
 	ok(err.message.includes(sha256(changed)), err.message);
 	ok(err.message.includes(sha256(seedLedger)), err.message);
+	strictEqual(fs.readFileSync(p("ledger.tsv"), "utf8"), changed);
+
+	// The next open with the original bytes finishes the fence: the rows are there once and the TSV is tombstoned.
+	fs.writeFileSync(p("ledger.tsv"), seedLedger);
+	deepStrictEqual(ids(db.readLive(store)), ["1", "2"]);
+	strictEqual(fs.readFileSync(p("ledger.tsv.migrated"), "utf8"), seedLedger);
+	strictEqual(fs.readFileSync(p("ledger.tsv"), "utf8"), TOMB("ledger.tsv"));
 });
 
 /** Run an import that must fail, then check the TSV bytes stayed, no backup appeared, and no row was written. */
-function failingImport(dir, store, ledgerText, archiveText, message) {
+function failingImport(dir, store, botsDir, ledgerText, archiveText, message) {
 	fs.writeFileSync(path.join(dir, "ledger.tsv"), ledgerText);
 	if (archiveText !== undefined) fs.writeFileSync(path.join(dir, "archive.tsv"), archiveText);
 	const before = fs.readFileSync(path.join(dir, "ledger.tsv"), "utf8");
 	expectInbox(() => db.readLive(store), message);
 	strictEqual(fs.readFileSync(path.join(dir, "ledger.tsv"), "utf8"), before);
 	ok(!fs.existsSync(path.join(dir, "ledger.tsv.migrated")));
-	strictEqual(rawQuery(dir, "SELECT count(*) AS n FROM rows")[0].n, 0);
-	strictEqual(rawQuery(dir, "SELECT count(*) AS n FROM meta")[0].n, 0);
+	ok(!fs.existsSync(path.join(botsDir, "wayne-bot.sqlite")), "a failed import created the state database");
 }
 
-await check("U13: a bad header fails naming the file and leaves the bytes untouched", (dir, store) => {
-	failingImport(dir, store, "not\tthe\theader\nx\n", undefined, "ledger.tsv: header is");
+await check("U13: a bad header fails naming the file and leaves the bytes untouched", (dir, store, botsDir) => {
+	failingImport(dir, store, botsDir, "not\tthe\theader\nx\n", undefined, "ledger.tsv: header is");
 });
 
-await check("U13: a non-integer id or a duplicate live id fails with file and line, untouched", (dir, store) => {
-	failingImport(dir, store, formatTsv([row({ id: "x7", key: "a" })]), undefined, "ledger.tsv:2: id 'x7' is not a whole number");
+await check("U13: a non-integer id or a duplicate live id fails with file and line, untouched", (dir, store, botsDir) => {
+	failingImport(dir, store, botsDir, formatTsv([row({ id: "x7", key: "a" })]), undefined, "ledger.tsv:2: id 'x7' is not a whole number");
 });
 
-await check("U13: two live rows with one id fail with the second row's line", (dir, store) => {
-	failingImport(dir, store, formatTsv([row({ id: "3", key: "a" }), row({ id: "3", key: "b" })]), undefined, "ledger.tsv:3: id 3 appears twice among live rows");
+await check("U13: two live rows with one id fail with the second row's line", (dir, store, botsDir) => {
+	failingImport(dir, store, botsDir, formatTsv([row({ id: "3", key: "a" }), row({ id: "3", key: "b" })]), undefined, "ledger.tsv:3: id 3 appears twice among live rows");
 });
 
-await check("U13: a truncated row or a row with extra cells fails with file and line, untouched", (dir) => {
+await check("U13: a truncated row or a row with extra cells fails with file and line, untouched", (dir, store, botsDir) => {
 	const checkCase = (sub, seedLedger, seedArchive, badFile, line, expectedCells) => {
 		const subDir = path.join(dir, sub);
 		fs.mkdirSync(subDir);
-		const store = openStore(subDir, "alfred");
+		const subBots = path.join(subDir, "bots");
+		makeBot(subBots, "alfred", { inbox: subDir });
+		const store = openStore(subDir, "alfred", subBots);
 		const ledgerPath = path.join(subDir, "ledger.tsv");
 		const archivePath = path.join(subDir, "archive.tsv");
 		fs.writeFileSync(ledgerPath, seedLedger);
@@ -379,8 +420,7 @@ await check("U13: a truncated row or a row with extra cells fails with file and 
 			strictEqual(fs.readFileSync(archivePath, "utf8"), seedArchive);
 			ok(!fs.existsSync(`${ledgerPath}.migrated`));
 			ok(!fs.existsSync(`${archivePath}.migrated`));
-			strictEqual(rawQuery(subDir, "SELECT count(*) AS n FROM rows")[0].n, 0);
-			strictEqual(rawQuery(subDir, "SELECT count(*) AS n FROM meta WHERE k = 'imported'")[0].n, 0);
+			ok(!fs.existsSync(path.join(subBots, "wayne-bot.sqlite")), "a failed import created the state database");
 		};
 		assertFailsCleanly();
 		assertFailsCleanly();
@@ -406,24 +446,24 @@ await check("U13: a truncated row or a row with extra cells fails with file and 
 	);
 });
 
-await check("U14: two processes opening one unimported 2,000-row inbox at once import it once", async (dir, store) => {
+await check("U14: two processes opening one unimported 2,000-row inbox at once import it once", async (dir, store, botsDir) => {
 	const rows = Array.from({ length: 2000 }, (_, i) => row({ id: String(i + 1), key: `r:${i}` }));
 	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv(rows));
-	const code = `const { readLive } = await import(${JSON.stringify(DB_URL)});
+	const code = `const { readLive } = await import(${JSON.stringify(ROWS_URL)});
 const { openStore } = await import(${JSON.stringify(STORE_URL)});
-console.log(readLive(openStore(process.argv[1], "alfred")).length);`;
-	const [a, b] = await Promise.all([runChild(code, [dir]), runChild(code, [dir])]);
+console.log(readLive(openStore(process.argv[1], "alfred", process.argv[2])).length);`;
+	const [a, b] = await Promise.all([runChild(code, [dir, botsDir]), runChild(code, [dir, botsDir])]);
 	strictEqual(a.status, 0, a.stderr);
 	strictEqual(b.status, 0, b.stderr);
 	strictEqual(a.stdout.trim(), "2000");
 	strictEqual(b.stdout.trim(), "2000");
-	strictEqual(rawQuery(dir, "SELECT count(*) AS n FROM rows")[0].n, 2000);
-	strictEqual(rawQuery(dir, "SELECT count(*) AS n FROM meta WHERE k = 'imported'")[0].n, 1);
+	strictEqual(rawQuery(botsDir, "SELECT count(*) AS n FROM inbox_rows WHERE bot_slug = 'alfred'")[0].n, 2000);
+	strictEqual(rawQuery(botsDir, "SELECT count(*) AS n FROM bot_imports WHERE bot_slug = 'alfred' AND kind = 'rows'")[0].n, 1);
 });
 
-await check("U31: a writer that waits past the busy timeout raises the driver's error as InboxError", async (dir, store) => {
+await check("U31: a writer that waits past the busy timeout raises the driver's error as InboxError", async (dir, store, botsDir) => {
 	db.withRows(store, (tx) => tx.insert(row({ key: "seed" }), false));
-	const holder = await holdWriteLock(path.join(dir, "inbox.sqlite"));
+	const holder = await holdWriteLock(path.join(botsDir, "wayne-bot.sqlite"));
 	const saved = process.env.INBOX_LOCK_WAIT_MS;
 	process.env.INBOX_LOCK_WAIT_MS = "200";
 	try {
@@ -432,18 +472,15 @@ await check("U31: a writer that waits past the busy timeout raises the driver's 
 	} finally {
 		if (saved === undefined) delete process.env.INBOX_LOCK_WAIT_MS;
 		else process.env.INBOX_LOCK_WAIT_MS = saved;
-		await new Promise((resolve) => {
-			holder.once("exit", resolve);
-			holder.kill();
-		});
+		holder.kill();
 	}
 });
 
-await check("U31: bin/inbox exits 1 with Error: database is locked and no stack trace while another process holds the write lock", async (dir, store) => {
+await check("U31: bin/inbox exits 1 with Error: database is locked and no stack trace while another process holds the write lock", async (dir, store, botsDir) => {
 	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv([row({ id: "1", key: "seed" })]));
 	db.readLive(store);
-	const holder = await holdWriteLock(path.join(dir, "inbox.sqlite"));
-	const env = { ...process.env, WAYNE_BOT_INBOX: dir, WAYNE_BOTS_DIR: path.join(dir, "bots"), INBOX_LOCK_WAIT_MS: "200" };
+	const holder = await holdWriteLock(path.join(botsDir, "wayne-bot.sqlite"));
+	const env = { ...process.env, WAYNE_BOT_INBOX: dir, WAYNE_BOTS_DIR: botsDir, INBOX_LOCK_WAIT_MS: "200" };
 	try {
 		const res = spawnSync(path.join(INBOX, "..", "bin", "inbox"), ["ask", "--key", "k", "x"], { env });
 		strictEqual(res.status, 1, res.stderr.toString());

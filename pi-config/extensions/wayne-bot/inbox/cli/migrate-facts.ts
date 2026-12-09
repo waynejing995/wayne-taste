@@ -6,7 +6,7 @@
  * copied inbox is used. Archived facts are not migrated. Do not point --dir at the live inbox until the checkout is applied.
  */
 import * as path from "node:path";
-import { readLive } from "./db.ts";
+import { readLive } from "../../state/rows.ts";
 import { migrateFacts, planMigration } from "./facts.ts";
 import { openStore } from "./store.ts";
 

@@ -20,8 +20,8 @@ mkdirSync(process.env.WAYNE_INBOX_DIR);
 // whose blocks hold an agent process until `panes.close` ends them.
 process.env.HOME = join(tmp, "home");
 process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
-mkdirSync(join(process.env.WAYNE_BOTS_DIR, "wayne"), { recursive: true });
-writeFileSync(join(process.env.WAYNE_BOTS_DIR, "wayne", "bot.yaml"), `id: 00000000-0000-4000-8000-000000000001\nname: "Wayne"\ninbox: ${JSON.stringify(process.env.WAYNE_INBOX_DIR)}\nenabled: true\n`);
+mkdirSync(join(process.env.WAYNE_BOTS_DIR, "alfred"), { recursive: true });
+writeFileSync(join(process.env.WAYNE_BOTS_DIR, "alfred", "bot.yaml"), `id: 00000000-0000-4000-8000-000000000001\nname: "Alfred"\ninbox: ${JSON.stringify(process.env.WAYNE_INBOX_DIR)}\nenabled: true\n`);
 const panes = fakePanes(process.env.HOME);
 globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
@@ -54,8 +54,8 @@ const fails = (name, params) => call(name, params).then((t) => `succeeded: ${t}`
 const { readAgents } = await jiti.import("../cli/agents.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { LAUNCHER } = await jiti.import("../delivery.ts");
-const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred");
-const ledger = () => live(process.env.WAYNE_INBOX_DIR).map((r) => [r.id, r.state, r.owner]);
+const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred", process.env.WAYNE_BOTS_DIR);
+const ledger = () => live(store).map((r) => [r.id, r.state, r.owner]);
 const names = () => readAgents(store).map((a) => a.name).sort();
 
 const HOOK = new URL("../../bin/strip-types.mjs", import.meta.url).href;
@@ -130,7 +130,7 @@ await check("agent add carries the reuse rule in its description", () => {
 });
 
 await check("a call waiting on the SQLite write lock leaves the event loop free", async () => {
-	const holder = await holdWriteLock(join(process.env.WAYNE_INBOX_DIR, "inbox.sqlite"));
+	const holder = await holdWriteLock(join(process.env.WAYNE_BOTS_DIR, "wayne-bot.sqlite"));
 	let settled = false;
 	const asked = call("inbox_ask", { text: "Locked?", key: "t2" }).finally(() => (settled = true));
 	const ticks = [];
@@ -175,13 +175,13 @@ await check("set and done with the id --help are errors and change no row", asyn
 
 await check("ask and then take text that looks like a flag as text", async () => {
 	deepStrictEqual(await call("inbox_ask", { text: "--help", key: "t3" }), "notify 3 ask-wayne");
-	deepStrictEqual(live(process.env.WAYNE_INBOX_DIR).find((r) => r.id === "3")?.subject, "--help");
+	deepStrictEqual(live(store).find((r) => r.id === "3")?.subject, "--help");
 	match(await call("inbox_then", { row: "3", when: "at:2099-01-01 00:00", action: "--help" }), /^then 3\.1 waits/);
 });
 
 // A spawned writer is never killed: a kill between its writes would leave half a commit (r7c review).
 await check("a writing call cancelled while it waits on the lock still completes, and its row exists", async () => {
-	const holder = await holdWriteLock(join(process.env.WAYNE_INBOX_DIR, "inbox.sqlite"));
+	const holder = await holdWriteLock(join(process.env.WAYNE_BOTS_DIR, "wayne-bot.sqlite"));
 	const abort = new AbortController();
 	const asked = call("inbox_ask", { text: "Cancelled?", key: "t4" }, abort.signal);
 	await new Promise((r) => setTimeout(r, 300));
@@ -189,7 +189,7 @@ await check("a writing call cancelled while it waits on the lock still completes
 	await new Promise((r) => setTimeout(r, 300));
 	await release(holder);
 	deepStrictEqual(await asked, "notify 4 ask-wayne");
-	ok(live(process.env.WAYNE_INBOX_DIR).some((r) => r.key === "ask-wayne:t4"), "the row was recorded");
+	ok(live(store).some((r) => r.key === "ask-wayne:t4"), "the row was recorded");
 });
 
 await check("a call cancelled before it spawns writes nothing", async () => {
@@ -248,7 +248,7 @@ await check("U19: inbox_search returns CLI stdout for query/month/state/limit an
 	const liveId = (await call("inbox_ask", { text: "ROCm alert node7", key: "s-live" })).split(" ")[1];
 	const doneId = (await call("inbox_ask", { text: "ROCm alert node8", key: "s-done" })).split(" ")[1];
 	await call("inbox_done", { ids: [doneId], note: "resolved" });
-	const month = live(process.env.WAYNE_INBOX_DIR).find((r) => r.id === liveId).first_seen.slice(0, 7);
+	const month = live(store).find((r) => r.id === liveId).first_seen.slice(0, 7);
 
 	const cliOut = (args) => execFileSync(LAUNCHER, args, { env: process.env, encoding: "utf8" }).replace(/^\n+|\n+$/g, "");
 	deepStrictEqual(

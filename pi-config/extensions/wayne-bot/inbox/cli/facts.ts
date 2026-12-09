@@ -6,7 +6,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { readLive, withRows } from "./db.ts";
+import { readLive, withRows } from "../../state/rows.ts";
 import { clean, ledgerLockWaitMs, stamp, withLock, type Row } from "./ledger.ts";
 import { InboxError } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";

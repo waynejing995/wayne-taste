@@ -42,7 +42,8 @@ let store;
 async function check(label, fn) {
 	home = mkdtempSync(join(tmpdir(), "inbox-verdict-"));
 	process.env.WAYNE_INBOX_DIR = home;
-	store = openStore(home, "alfred");
+	process.env.WAYNE_BOTS_DIR = join(home, "bots");
+	store = openStore(home, "alfred", process.env.WAYNE_BOTS_DIR);
 	writeFileSync(join(home, "rules.yaml"), RULES);
 	try {
 		await fn();
@@ -53,8 +54,8 @@ async function check(label, fn) {
 	}
 }
 
-const live = () => liveRows(home);
-const archived = () => archivedRows(home);
+const live = () => liveRows(store);
+const archived = () => archivedRows(store);
 /** One agent row as the probe or the tailer records it; returns its id. */
 const agentRow = (event, key, note = "last said: which branch?") =>
 	recordAgentRow(store, { source: "agents", place: "n", key, subject: `n ${event}`, fields: [`event=${event}`], note }).split(" ")[1];

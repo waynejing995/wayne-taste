@@ -23,6 +23,7 @@ const tmp = mkdtempSync(join(tmpdir(), "m365-teams-send-"));
 process.env.HOME = tmp;
 process.env.XDG_CACHE_HOME = join(tmp, "cache");
 process.env.WAYNE_INBOX_DIR = join(tmp, "inbox");
+process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
 globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
 };
@@ -30,7 +31,7 @@ globalThis.fetch = async (url) => {
 const { createTeams } = await import("pi-ext-m365/teams-digest");
 const { coreSender } = await import("../cli/probe.ts");
 const { openStore } = await import("../cli/store.ts");
-const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred");
+const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred", process.env.WAYNE_BOTS_DIR);
 
 /** The stub host the probe's own coreSender passes: no tools, nothing watched, no exec ever reached (backend is graph). */
 const host = {

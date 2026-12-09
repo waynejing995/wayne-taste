@@ -61,7 +61,7 @@ async function check(label, fn) {
 }
 
 const at = (text) => jobs.parseStamp(text);
-const rows = () => live(home);
+const rows = () => live(store);
 const run = (...args) => inbox(args, store);
 function dueAt(next) {
 	const all = jobs.readJobs(store);
@@ -149,7 +149,7 @@ await check("judge SKIP is recorded as log, not pushed", async () => {
 	};
 	ok((await jobs.runDue(store, { session: true, judge }, at("2026-11-10 12:00")))[0].startsWith("skip triage"));
 	deepStrictEqual(rows(), [], "a log row is not kept live");
-	const arch = archived(home);
+	const arch = archived(store);
 	strictEqual(arch[0].action, "log");
 	strictEqual(arch[0].state, "done");
 	strictEqual(jobs.readJobs(store)[0].last.status, "skip");
@@ -716,13 +716,13 @@ await check("U30: BotHost.tick and concurrent bin/inbox schedule run --due claim
 		strictEqual(rows().length, 1);
 
 		// A settle() with an outdated fire returns skipped and writes nothing
-		const ledgerBefore = live(home);
+		const ledgerBefore = live(store);
 		const rulesBefore = readFileSync(join(home, "rules.yaml"), "utf8");
 		strictEqual(
 			jobs.settle(store, "race", "2020-01-01T0000", new Date(), { action: "notify", status: "ok", detail: "late", text: "late" }),
 			"skipped: fire moved",
 		);
-		deepStrictEqual(live(home), ledgerBefore);
+		deepStrictEqual(live(store), ledgerBefore);
 		strictEqual(readFileSync(join(home, "rules.yaml"), "utf8"), rulesBefore);
 	} finally {
 		host.close();

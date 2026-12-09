@@ -48,12 +48,12 @@ function writeRules(dir, yaml) {
 	writeFileSync(join(dir, "rules.yaml"), yaml);
 }
 
-function ledgerRows(dir) {
-	return live(dir);
+function ledgerRows(store) {
+	return live(store);
 }
 
-function archiveRows(dir) {
-	return archived(dir);
+function archiveRows(store) {
+	return archived(store);
 }
 
 function hashDir(dir) {
@@ -118,7 +118,7 @@ await check("U8: human review after since produces exact key, subject, note, lin
 
 	const out = await pollGithub(store, { exec, now: () => FIXED_NOW });
 	strictEqual(out, "github:o/r#17:review:456 -> notify 1 pr-review");
-	const rows = ledgerRows(dir);
+	const rows = ledgerRows(store);
 	strictEqual(rows.length, 1);
 	strictEqual(rows[0].key, "github:o/r#17:review:456");
 	strictEqual(rows[0].subject, "r#17");
@@ -198,7 +198,7 @@ await check("U9: auto-review review, auto-review comment, marker-less correction
 	strictEqual(lines[1], "github:o/r#22:comment:IC_2 -> notify 2 auto-crit-comment");
 	strictEqual(lines[2], "github:o/r#22:comment:IC_3 -> notify 3 auto-crit-comment");
 
-	const rows = ledgerRows(dir);
+	const rows = ledgerRows(store);
 	strictEqual(rows.length, 3);
 	strictEqual(rows[0].note, "auto-review review verdict=clean commit=123456789: Fix bug");
 	strictEqual(rows[1].note, "auto-review comment verdict=critical: Fix bug");
@@ -279,7 +279,7 @@ await check("U10: completed checks (with/without /job/<id>), before-since skip, 
 		"github:o/r#30:check:123 -> notify 1 ci-failed",
 		"github:o/r#30:check:lint -> notify 2 ci-failed",
 	]);
-	const rows = ledgerRows(dir);
+	const rows = ledgerRows(store);
 	strictEqual(rows.length, 2);
 	strictEqual(rows[0].note, "build FAILURE: CI test");
 	strictEqual(rows[1].note, "lint FAILURE: CI test");
@@ -311,7 +311,7 @@ await check("U11: CONFLICTING head aaa -> 1 row; rerun same head -> seen; head b
 	strictEqual(await pollGithub(store, { exec, now: () => FIXED_NOW }), "github:o/r#41:conflict:aaa -> seen 1 pr-conflict");
 	head = "bbb";
 	strictEqual(await pollGithub(store, { exec, now: () => FIXED_NOW }), "github:o/r#41:conflict:bbb -> notify 2 pr-conflict");
-	strictEqual(ledgerRows(dir).length, 2);
+	strictEqual(ledgerRows(store).length, 2);
 });
 
 // U12: legacy seed from cursors/github-prs.since, writes github.json, legacy file untouched
@@ -502,7 +502,7 @@ await check("U14: fast-check random scope failures never duplicate a key across 
 						}
 					}
 
-					const keys = [...ledgerRows(dir), ...archiveRows(dir)].map((r) => r.key);
+					const keys = [...ledgerRows(store), ...archiveRows(store)].map((r) => r.key);
 					strictEqual(new Set(keys).size, keys.length, `duplicate key found: ${JSON.stringify(keys)}`);
 				} finally {
 					rmSync(dir, { recursive: true, force: true });
@@ -556,7 +556,7 @@ await check("U15: notifications run 1 seeds without --paginate; run 2 parses mul
 	strictEqual(calls.length, 1);
 	ok(!calls[0].includes("--paginate"), `seed call must not pass --paginate: ${JSON.stringify(calls[0])}`);
 	strictEqual(readCursor(store).notifications, "2026-12-08T10:00:00Z");
-	strictEqual(ledgerRows(dir).length, 0);
+	strictEqual(ledgerRows(store).length, 0);
 
 	run = 2;
 	calls.length = 0;
@@ -565,7 +565,7 @@ await check("U15: notifications run 1 seeds without --paginate; run 2 parses mul
 	strictEqual(out.split("\n").length, 7);
 	strictEqual(readCursor(store).notifications, "2026-12-08T10:07:00Z");
 
-	const rows = ledgerRows(dir);
+	const rows = ledgerRows(store);
 	strictEqual(rows.length, 7);
 	deepStrictEqual(
 		rows.map((r) => [r.key, r.subject, r.link]),
@@ -601,7 +601,7 @@ await check("U16: subscribed notification produces no row; absent notifications 
 		now: () => FIXED_NOW,
 	});
 	strictEqual(out, "");
-	strictEqual(ledgerRows(dir).length, 0);
+	strictEqual(ledgerRows(store).length, 0);
 	strictEqual(readCursor(store).notifications, "2026-12-08T10:10:00Z");
 
 	// Without notifications place: no api notifications call
@@ -671,14 +671,14 @@ await check("U17: events run 1 seeds ts:newest+1ms with no rows; run 2 maps all 
 
 	strictEqual(await pollGithub(store, { exec, now: () => FIXED_NOW }), "");
 	strictEqual(readCursor(store).events["o/r"], "ts:2026-12-08T10:00:00.001Z");
-	strictEqual(ledgerRows(dir).length, 0);
+	strictEqual(ledgerRows(store).length, 0);
 
 	run = 2;
 	const out = await pollGithub(store, { exec, now: () => FIXED_NOW });
 	strictEqual(out.split("\n").length, 10);
 	strictEqual(readCursor(store).events["o/r"], "ts:2026-12-08T10:00:12.000Z");
 
-	const rows = ledgerRows(dir);
+	const rows = ledgerRows(store);
 	strictEqual(rows.length, 10);
 	deepStrictEqual(
 		rows.map((r) => [r.key, r.subject, r.note, r.link]),
@@ -932,7 +932,7 @@ await check("U35: scheduled job running inbox github poll with failing gh settle
 		process.env.PATH = oldPath;
 	}
 
-	const rows = ledgerRows(dir);
+	const rows = ledgerRows(store);
 	const inc = rows.find((r) => r.key === "incident:gh-poll");
 	ok(inc, `expected incident:gh-poll row, got ${JSON.stringify(rows)}`);
 	ok(!inc.note.includes(secret), `token leaked into incident note: ${inc.note}`);
@@ -961,7 +961,7 @@ await check("U36: notification updated at cursor T produces seen and keeps posit
 	strictEqual(readCursor(store).notifications, T);
 
 	strictEqual(await pollGithub(store, { exec, now: () => FIXED_NOW }), "github:notif:n42:2026-12-08T10:00:00Z -> seen 1 notif");
-	strictEqual(ledgerRows(dir).length, 1);
+	strictEqual(ledgerRows(store).length, 1);
 	strictEqual(readCursor(store).notifications, T);
 });
 
@@ -1004,13 +1004,13 @@ await check("U37: PR --state all review kept when --state open fails; cursor sta
 		(err) => err instanceof InboxError && err.message.includes("pr o/r"),
 	);
 	strictEqual(readCursor(store).prs["o/r"], P);
-	strictEqual(ledgerRows(dir).length, 1);
-	strictEqual(ledgerRows(dir)[0].key, "github:o/r#77:review:88");
+	strictEqual(ledgerRows(store).length, 1);
+	strictEqual(ledgerRows(store)[0].key, "github:o/r#77:review:88");
 
 	failOpen = false;
 	const out = await pollGithub(store, { exec, now: () => FIXED_NOW });
 	strictEqual(out, "github:o/r#77:review:88 -> seen 1 pr-review");
-	strictEqual(ledgerRows(dir).length, 1);
+	strictEqual(ledgerRows(store).length, 1);
 	strictEqual(readCursor(store).prs["o/r"], "2026-12-08T12:00:00Z");
 });
 
@@ -1064,7 +1064,7 @@ await check("late event inside the look-back is emitted once; events outside the
 
 	// Same list re-read: the late event is deduped by key -> seen, still exactly one ledger row
 	strictEqual(await pollGithub(store, { exec: execFor([late, stale]), now: () => FIXED_NOW }), "github:event:eB -> seen 1 repo-ev");
-	strictEqual(ledgerRows(dir).length, 1);
+	strictEqual(ledgerRows(store).length, 1);
 
 	// A newer event advances the position; the late event is still inside the look-back -> re-read as seen
 	deepStrictEqual((await pollGithub(store, { exec: execFor([fresh, late, stale]), now: () => FIXED_NOW })).split("\n"), [
@@ -1075,7 +1075,7 @@ await check("late event inside the look-back is emitted once; events outside the
 
 	// Once the position moved 10 minutes past it, the late event ages out of the look-back -> no line at all
 	strictEqual(await pollGithub(store, { exec: execFor([fresh, late, stale]), now: () => FIXED_NOW }), "github:event:eA -> seen 2 repo-ev");
-	strictEqual(ledgerRows(dir).length, 2);
+	strictEqual(ledgerRows(store).length, 2);
 });
 
 // S2: a repo added after the cutover seeds from the newest existing prs position, not the frozen legacy since

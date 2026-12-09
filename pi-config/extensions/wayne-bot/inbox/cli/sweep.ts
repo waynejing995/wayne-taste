@@ -6,7 +6,7 @@
  *
  * Keys: `sweep:then-overdue:<row>.<n>:<date>` (fired, still open, older than 24 h).
  */
-import { keysExist } from "./db.ts";
+import { keysExist } from "../../state/rows.ts";
 import { recordDirect, stamp } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 import { readThens } from "./thens.ts";

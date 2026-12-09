@@ -14,7 +14,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { claim, describeOwner, listOwners, type WatchLease } from "pi-ext-m365/lease";
 import { replaceBlock } from "pi-ext-m365/rules-block";
-import { detachWal } from "../inbox/cli/db.ts";
 import { InboxError, ledgerLockWaitMs, parseYaml, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
 import { inboxOwner, openStore } from "../inbox/cli/store.ts";
 import { BotConfigError, type BotProfile, botsRoot, expandHome, findBot, leaseIds, listBots } from "./registry.ts";
@@ -78,6 +77,7 @@ const MOVE_FILES: Record<string, true> = {
 	"ledger.tsv": true,
 	"archive.tsv": true,
 	"inbox.sqlite": true,
+	"inbox.sqlite.migrated": true,
 	"ledger.tsv.migrated": true,
 	"archive.tsv.migrated": true,
 	"thens.json": true,
@@ -353,7 +353,6 @@ function runMigration(root: string, bot: BotProfile, plan: MigrationPlan, now: D
 	const { bots, errors } = splitListedBots(root);
 	if (errors.length) throw new InboxError(`refuses to migrate ${bot.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
 	const profiles = bots.filter((p) => resolveDir(p.inbox) === source).sort((a, b) => a.slug.localeCompare(b.slug));
-	if (fs.existsSync(path.join(source, "inbox.sqlite"))) detachWal(openStore(source, bot.slug, root));
 	afterDetach?.();
 	// Snapshot every file the run changes, with its sha256, and the manifest that reverses it.
 	const backup = path.join(bot.home, "migration-backups", backupStamp(now));
@@ -505,7 +504,6 @@ function runRollback(root: string, manifest: Manifest, backupDir: string): strin
 	}
 	const { bots: profiles, errors } = splitListedBots(root);
 	if (errors.length) throw new InboxError(`refuses to roll back ${manifest.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
-	if (fs.existsSync(path.join(target, "inbox.sqlite"))) detachWal(openStore(target, manifest.slug, root));
 	fs.rmSync(path.join(target, "inbox.changed"), { force: true });
 	const back = (rel: string) => {
 		const from = path.join(target, rel);

@@ -14,7 +14,7 @@ import { openStore } from "../cli/store.ts";
 
 // The user's standing card note (card-note.md in the inbox directory) is trusted text: it goes after the fence.
 const dir = mkdtempSync(join(tmpdir(), "inbox-card-"));
-const store = openStore(dir, "alfred");
+const store = openStore(dir, "alfred", join(dir, "bots"));
 writeFileSync(store.file("card-note.md"), "Route, delegate, verify, report.\n");
 
 let failed = 0;

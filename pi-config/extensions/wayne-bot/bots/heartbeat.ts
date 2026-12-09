@@ -5,7 +5,7 @@
  */
 import * as fs from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readLive } from "../inbox/cli/db.ts";
+import { readLive } from "../state/rows.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { isInboxSignal } from "../inbox/delivery.ts";
 import { classifyGap, GAP_MS, type ClockGap, type ClockReading } from "./clock.ts";

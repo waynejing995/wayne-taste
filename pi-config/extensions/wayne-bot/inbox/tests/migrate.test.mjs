@@ -27,7 +27,8 @@ let home;
 async function check(label, fn) {
 	home = mkdtempSync(join(tmpdir(), "inbox-migrate-"));
 	process.env.WAYNE_INBOX_DIR = home;
-	store = openStore(home, "alfred");
+	process.env.WAYNE_BOTS_DIR = join(home, "bots");
+	store = openStore(home, "alfred", process.env.WAYNE_BOTS_DIR);
 	try {
 		await fn();
 		console.log(`PASS ${label}`);

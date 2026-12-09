@@ -57,7 +57,7 @@ async function check(label, fn) {
 	}
 }
 
-const rows = () => live(home);
+const rows = () => live(store);
 const thenRows = () => rows().filter((r) => r.tag === "then");
 /** A live row to hang thens on: what the coordinator was handling when it promised the follow-up. */
 const row = async () => (await inbox(["ask", "deploy after the merge", "--key", "deploy"], store)).split(" ")[1];
@@ -442,7 +442,7 @@ await check("reminders: one per check after a long gap, and the previous card is
 	const live = thenRows();
 	strictEqual(live.length, 1, "one live card per then");
 	ok(live[0].note.startsWith("Reminder 1:"), live[0].note);
-	const archive = archived(home);
+	const archive = archived(store);
 	ok(archive.some((r) => r.id === fired.id && r.note.includes(`superseded by #${live[0].id}`)), archive.map((r) => r.note).join("\n"));
 	const next = await checkThens(store, { now: plus(10 + 50 + 180 + 1440 + 9) });
 	deepStrictEqual(next, [], "the next reminder waits a full gap from the last card");
@@ -464,7 +464,7 @@ await check("then-done archives its card", async () => {
 	await checkThens(store, { now: T0 });
 	const [card] = thenRows();
 	strictEqual(await inbox(["then-done", id, "1", "--note", "told them"], store), `then-done ${id}.1`);
-	const archive = archived(home);
+	const archive = archived(store);
 	ok(archive.some((r) => r.id === card.id && r.note.includes("[then-done]") && r.note.includes("told them")), archive.map((r) => `${r.id} ${r.note}`).join("\n"));
 	ok(!thenRows().some((r) => r.id === card.id));
 });
@@ -477,7 +477,7 @@ await check("an agents row that is the parent row of a fired, open then is not s
 	const plain = await result(2);
 	const newest = await result(3);
 	deepStrictEqual(rows().filter((r) => r.source === "agents").map((r) => r.id), [parent, newest], "the parent of the fired then stays; the plain row is superseded");
-	ok(archived(home).some((r) => r.id === plain && r.note.includes(`superseded by #${newest}`)));
+	ok(archived(store).some((r) => r.id === plain && r.note.includes(`superseded by #${newest}`)));
 });
 
 await check("a then armed on an existing RESULT does not fire on that version and fires on the next", async () => {

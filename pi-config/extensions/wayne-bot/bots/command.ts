@@ -4,7 +4,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { statusCard } from "../inbox/card.ts";
 import { makeDue, readJobs, widgetLines } from "../inbox/cli/jobs.ts";
-import { readLive } from "../inbox/cli/db.ts";
+import { readLive } from "../state/rows.ts";
 import type { Row } from "../inbox/cli/ledger.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { openThenLines } from "../inbox/cli/thens.ts";

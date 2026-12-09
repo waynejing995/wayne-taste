@@ -19,7 +19,7 @@
  * inbox.sqlite and thens.json does not change them.
  */
 import * as fs from "node:fs";
-import { keysExist, maxId, readLive, rowsWithKeyPrefix, withRows } from "./db.ts";
+import { keysExist, maxId, readLive, rowsWithKeyPrefix, withRows } from "../../state/rows.ts";
 import { clean, InboxError, recordDirect, stamp, withLock } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 import { parseStamp, runProcess } from "./jobs.ts";

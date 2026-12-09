@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,6 +22,8 @@ export const groups = [
 	{ label: "bot clock", script: join(root, "tests", "clock.test.mjs"), local: false },
 	{ label: "state db", script: join(root, "tests", "state-db.test.mjs"), local: false, isolated: true },
 	{ label: "state import", script: join(root, "tests", "state-import.test.mjs"), local: false, isolated: true },
+	{ label: "state search", script: join(root, "tests", "state-search.prop.test.mjs"), local: false, isolated: true },
+	{ label: "rows import", script: join(root, "tests", "rows-import.test.mjs"), local: false, isolated: true },
 	{ label: "bot heartbeat", script: join(root, "tests", "heartbeat.test.mjs"), local: false },
 	{ label: "bot home", script: join(root, "tests", "home.test.mjs"), local: false, isolated: true },
 	{ label: "bot peers", script: join(root, "tests", "peers.test.mjs"), local: false },
@@ -72,7 +76,15 @@ export function runGroup({ script, isolated, runtime = process.versions.bun ? "n
 	const [cmd, cmdArgs] = isolated ? ["unshare", ["-rn", runtime, ...argv]] : [runtime, argv];
 	// Tests isolate the bot inbox through WAYNE_INBOX_DIR; an inherited WAYNE_BOT_INBOX (a job child) would win over it.
 	const { WAYNE_BOT_INBOX: _, ...env } = process.env;
-	const r = spawnSync(cmd, cmdArgs, { encoding: "utf8", cwd: cwd ?? dirname(dirname(script)), env });
-	if (r.error) throw r.error;
-	return r;
+	// Without an explicit bots root a test would open the live ~/.wayne/bots: each group gets a root of its own unless
+	// the test sets one.
+	const ownRoot = env.WAYNE_BOTS_DIR ? undefined : mkdtempSync(join(tmpdir(), "wayne-bot-group-"));
+	if (ownRoot) env.WAYNE_BOTS_DIR = ownRoot;
+	try {
+		const r = spawnSync(cmd, cmdArgs, { encoding: "utf8", cwd: cwd ?? dirname(dirname(script)), env });
+		if (r.error) throw r.error;
+		return r;
+	} finally {
+		if (ownRoot) rmSync(ownRoot, { recursive: true, force: true });
+	}
 }

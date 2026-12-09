@@ -55,7 +55,7 @@ async function loadDigestSurface() {
 	}
 }
 import { runProcess } from "./jobs.ts";
-import { rowsWithKeyPrefix } from "./db.ts";
+import { rowsWithKeyPrefix } from "../../state/rows.ts";
 import { InboxError, readRulesPath } from "./ledger.ts";
 import { readObserved, updateObserved, type Observed, type Phase } from "./observed.ts";
 import { m365Dir, type InboxStore } from "./store.ts";

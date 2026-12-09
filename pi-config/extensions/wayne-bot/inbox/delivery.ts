@@ -5,7 +5,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Row } from "./card.ts";
-import { readLive } from "./cli/db.ts";
+import { readLive } from "../state/rows.ts";
 import { BIN_DIR } from "./cli/jobs.ts";
 import type { InboxStore } from "./cli/store.ts";
 

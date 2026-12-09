@@ -18,7 +18,8 @@ import { createJiti } from "./host.mjs";
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { migrateInbox, rollbackInbox } = await jiti.import("../bots/migrate-inbox.ts");
 const { bot: botCli } = await jiti.import("../bots/cli.ts");
-const { readLive } = await jiti.import("../inbox/cli/db.ts");
+// The frozen Wave 1 code builds the legacy inbox.sqlite these tests migrate; the Wave 2 import reads it.
+const wave1 = await jiti.import("../inbox/tests/fixtures/wave1-db.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 const { InboxError, parseYaml, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
@@ -204,7 +205,7 @@ await check("U30: a run moves bot state sha256-equal, splits rules.yaml, copies 
 		strictEqual(manifest.entries.find((e) => e.path === "rules.yaml").cls, "split");
 		ok(Number.isInteger(manifest.rules_split.offset), "rules_split.offset");
 		strictEqual(manifest.rules_split.target_sha256, sha(join(target, "rules.yaml")), "rules_split.target_sha256");
-		deepStrictEqual(live(target).map((r) => r.key), ["k1"]);
+		deepStrictEqual(live(openStore(target, "alfred", root)).map((r) => r.key), ["k1"]);
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
@@ -267,11 +268,11 @@ await check("U32: rollback brings a row written after the cutover back and resto
 		const archiveBefore = sha(join(legacy, "archive.tsv"));
 		const preOther = tree(legacy).filter(([p]) => p !== "ledger.tsv" && p !== "archive.tsv");
 		await migrateInbox("alfred", { root });
-		recordDirect(openStore(target, "alfred"), "pr-review", "notify", "k9", "s9", "github", "n9");
+		recordDirect(openStore(target, "alfred", root), "pr-review", "notify", "k9", "s9", "github", "n9");
 		const out = await rollbackInbox("alfred", { root });
 		ok(out.includes("rolled back"), out);
-		deepStrictEqual(live(legacy).map((r) => r.key), ["k1", "pr-review:k9"]);
-		deepStrictEqual(archived(legacy), []);
+		deepStrictEqual(live(openStore(legacy, "alfred", root)).map((r) => r.key), ["k1", "pr-review:k9"]);
+		deepStrictEqual(archived(openStore(legacy, "alfred", root)), []);
 		strictEqual(sha(join(legacy, "ledger.tsv.migrated")), ledgerBefore);
 		strictEqual(sha(join(legacy, "archive.tsv.migrated")), archiveBefore);
 		const sqlFiles = new Set(["ledger.tsv", "archive.tsv", "ledger.tsv.migrated", "archive.tsv.migrated", "inbox.sqlite", "inbox.sqlite-wal", "inbox.sqlite-shm"]);
@@ -292,11 +293,12 @@ await check("U32: rollback brings a row written after the cutover back and resto
 	}
 });
 
-await check("U21: legacy inbox with un-checkpointed WAL frames migrates inbox.sqlite (+ .migrated, tombstones) and rolls back post-cutover rows", async () => {
+await check("U21: a Wave 1 inbox.sqlite with un-checkpointed WAL frames imports both rows, migrates with its tombstones, and rolls back post-cutover rows", async () => {
 	const { tmp, root, legacy } = buildFixture();
 	const target = join(root, "alfred", "inbox");
 	try {
-		deepStrictEqual(live(legacy).map((r) => r.key), ["k1"]);
+		// The Wave 1 code builds the legacy database: WAL mode, TSV tombstones, .migrated links.
+		deepStrictEqual(wave1.readLive(openStore(legacy, "alfred", root)).map((r) => r.key), ["k1"]);
 		// Write an un-checkpointed WAL frame in a child that SIGKILLs itself without closing SQLite.
 		await new Promise((resolve, reject) => {
 			const code = `const { openSqlite } = await import(${JSON.stringify(SQLITE_URL)});
@@ -305,7 +307,10 @@ d.exec("PRAGMA journal_mode=WAL");
 d.exec("PRAGMA wal_autocheckpoint=0");
 d.exec("INSERT INTO rows (id, key, subject, first_seen, source, tag, action, state, owner, note, link, archived, archive_seq) VALUES (2, 'k2', 'uncheckpointed', '2026-12-08 09:00', 'github', 'pr-review', 'notify', 'open', 'wayne', 'wal-frame', '', 0, NULL)");
 process.kill(process.pid, "SIGKILL");`;
-			const child = spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", code, join(legacy, "inbox.sqlite")], { stdio: ["ignore", "pipe", "pipe"] });
+			const child = spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", code, join(legacy, "inbox.sqlite")], {
+				env: { ...process.env, WAYNE_BOTS_DIR: root },
+				stdio: ["ignore", "pipe", "pipe"],
+			});
 			let stderr = "";
 			child.stderr.on("data", (d) => (stderr += d));
 			child.on("error", reject);
@@ -314,38 +319,52 @@ process.kill(process.pid, "SIGKILL");`;
 				else reject(new Error(`expected SIGKILL, got status=${status} signal=${signal}: ${stderr}`));
 			});
 		});
-		ok(existsSync(join(legacy, "inbox.sqlite-wal")) && statSync(join(legacy, "inbox.sqlite-wal")).size > 0, "un-checkpointed WAL must exist before migrate");
+		ok(existsSync(join(legacy, "inbox.sqlite-wal")) && statSync(join(legacy, "inbox.sqlite-wal")).size > 0, "un-checkpointed WAL must exist before the import");
+
+		// The bot's first access imports the database: it folds the WAL, reads both rows and fences the file.
+		deepStrictEqual(live(openStore(legacy, "alfred", root)).map((r) => r.key), ["k1", "k2"]);
+		ok(!existsSync(join(legacy, "inbox.sqlite-wal")) && !existsSync(join(legacy, "inbox.sqlite-shm")), "the import must fold and remove the legacy sidecars");
+		strictEqual(readFileSync(join(legacy, "inbox.sqlite"), "utf8"), "# moved to wayne-bot.sqlite (see inbox.sqlite.migrated)\n");
 
 		await migrateInbox("alfred", { root });
-		for (const f of ["inbox.sqlite", "ledger.tsv.migrated", "archive.tsv.migrated", "ledger.tsv", "archive.tsv"]) {
+		for (const f of ["inbox.sqlite", "inbox.sqlite.migrated", "ledger.tsv.migrated", "archive.tsv.migrated", "ledger.tsv", "archive.tsv"]) {
 			ok(existsSync(join(target, f)), `${f} must be at target`);
 			ok(!existsSync(join(legacy, f)), `${f} must be gone from legacy`);
 		}
 		ok(!existsSync(join(legacy, "inbox.sqlite-wal")) && !existsSync(join(legacy, "inbox.sqlite-shm")), "sidecars must not remain in legacy");
-		deepStrictEqual(readLive(openStore(target, "alfred")).map((r) => r.key), ["k1", "k2"]);
+		deepStrictEqual(live(openStore(target, "alfred", root)).map((r) => r.key), ["k1", "k2"]);
 
-		recordDirect(openStore(target, "alfred"), "pr-review", "do", "k3", "post-cutover", "github");
+		recordDirect(openStore(target, "alfred", root), "pr-review", "do", "k3", "post-cutover", "github");
 		await rollbackInbox("alfred", { root });
 		ok(!existsSync(target), "target dir must be gone after rollback");
-		deepStrictEqual(live(legacy).map((r) => r.key), ["k1", "k2", "pr-review:k3"]);
+		deepStrictEqual(live(openStore(legacy, "alfred", root)).map((r) => r.key), ["k1", "k2", "pr-review:k3"]);
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
 });
 
-await check("U22: refuses naming inbox.sqlite while a second connection is held open on the source, changing nothing", async () => {
+await check("U22: a second connection held open on the Wave 1 inbox.sqlite makes the bot's import refuse naming it, changing nothing", async () => {
 	const { tmp, root, legacy } = buildFixture();
 	const prevWait = process.env.INBOX_LOCK_WAIT_MS;
 	process.env.INBOX_LOCK_WAIT_MS = "100";
 	let conn;
 	try {
-		live(legacy);
+		wave1.readLive(openStore(legacy, "alfred", root));
 		conn = openSqlite(join(legacy, "inbox.sqlite"));
-		conn.prepare("SELECT 1 FROM rows LIMIT 1").get();
-		const before = tree(tmp);
-		await rejects(() => migrateInbox("alfred", { root }), isRefusal(/inbox\.sqlite/));
-		deepStrictEqual(tree(tmp), before, "a refusal must move no file and write no manifest");
+		conn.exec("BEGIN");
+		conn.prepare("SELECT count(*) AS n FROM rows").get();
+		const before = tree(legacy);
+		let thrown;
+		try {
+			live(openStore(legacy, "alfred", root));
+		} catch (e) {
+			thrown = e;
+		}
+		ok(thrown instanceof InboxError && thrown.message.includes("open in another process"), `expected the import refusal, got ${thrown}`);
+		ok(thrown.message.includes(join(legacy, "inbox.sqlite")), thrown.message);
+		deepStrictEqual(tree(legacy), before, "a refusal must change no legacy file");
 	} finally {
+		conn?.exec("ROLLBACK");
 		conn?.close();
 		if (prevWait === undefined) delete process.env.INBOX_LOCK_WAIT_MS;
 		else process.env.INBOX_LOCK_WAIT_MS = prevWait;
@@ -353,28 +372,25 @@ await check("U22: refuses naming inbox.sqlite while a second connection is held 
 	}
 });
 
-await check("U34: while migration holds source ledger.tsv.lock after detachWal, child recordDirect blocks then writes only to a fresh file, never source WAL", async () => {
+await check("U34: a child recordDirect started while migration runs lands in the shared partition; the moved target reads it and the source gets no WAL", async () => {
 	const { tmp, root, legacy } = buildFixture();
 	const target = join(root, "alfred", "inbox");
-	const pause = new Int32Array(new SharedArrayBuffer(4));
 	let childDone;
-	let childResult;
 	try {
-		live(legacy);
-		recordDirect(openStore(legacy, "alfred"), "pr-review", "do", "k2", "before move", "github");
+		wave1.readLive(openStore(legacy, "alfred", root));
+		recordDirect(openStore(legacy, "alfred", root), "pr-review", "do", "k2", "before move", "github");
 		await migrateInbox("alfred", {
 			root,
 			afterDetach: () => {
-				ok(!existsSync(join(legacy, "inbox.sqlite-wal")), "detachWal must fold and remove source WAL");
 				const code = `const { openStore } = await import(${JSON.stringify(STORE_URL)});
 const { recordDirect } = await import(${JSON.stringify(LEDGER_URL)});
 try {
-	console.log("OK:" + recordDirect(openStore(process.argv[1], "alfred"), "pr-review", "do", "k-during", "during move", "github"));
+	console.log("OK:" + recordDirect(openStore(process.argv[1], "alfred", process.argv[2]), "pr-review", "do", "k-during", "during move", "github"));
 } catch (e) {
 	console.log("ERR:" + e.message);
 }`;
-				const child = spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", code, legacy], {
-					env: { ...process.env, INBOX_LOCK_WAIT_MS: "5000" },
+				const child = spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", code, legacy, root], {
+					env: { ...process.env, WAYNE_BOTS_DIR: root, INBOX_LOCK_WAIT_MS: "5000" },
 					stdio: ["ignore", "pipe", "pipe"],
 				});
 				let stdout = "";
@@ -383,23 +399,16 @@ try {
 				child.stderr.on("data", (d) => (stderr += d));
 				childDone = new Promise((resolve, reject) => {
 					child.on("error", reject);
-					child.on("close", (status) => {
-						childResult = { status, stdout, stderr };
-						resolve(childResult);
-					});
+					child.on("close", (status) => resolve({ status, stdout, stderr }));
 				});
-				// Give the child process enough time to reach the fenced lock while migration still holds it.
-				Atomics.wait(pause, 0, 0, 250);
-				strictEqual(childResult, undefined, "child recordDirect must block on ledger.tsv.lock while migration holds it");
-				ok(!existsSync(join(legacy, "inbox.sqlite-wal")), "child must not write into a source inbox.sqlite-wal while migration runs");
 			},
 		});
 		const res = await childDone;
-		ok(res.stdout.startsWith("OK:") || res.stdout.startsWith("ERR:"), `unexpected child output: stdout=${res.stdout} stderr=${res.stderr}`);
-		deepStrictEqual(live(target).map((r) => r.key), ["k1", "pr-review:k2"], "moved target must hold every row committed before the move");
-		if (res.stdout.startsWith("OK:")) {
-			deepStrictEqual(live(legacy).map((r) => r.key), ["pr-review:k-during"], "fresh file at source must hold only the post-move row");
-		}
+		strictEqual(res.status, 0, res.stderr);
+		ok(res.stdout.startsWith("OK:"), `child output: stdout=${res.stdout} stderr=${res.stderr}`);
+		// Rows are partitioned by bot slug in the shared database, so the target and the source path read one set.
+		deepStrictEqual(live(openStore(target, "alfred", root)).map((r) => r.key), ["k1", "pr-review:k2", "pr-review:k-during"]);
+		ok(!existsSync(join(legacy, "inbox.sqlite-wal")) && !existsSync(join(legacy, "inbox.sqlite-shm")), "no sidecar may appear in the source dir");
 	} finally {
 		await childDone?.catch(() => {});
 		rmSync(tmp, { recursive: true, force: true });

@@ -12,7 +12,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BIN_DIR, nextFire, onPath, readJobs, writeJobs, type Job } from "./jobs.ts";
-import { maxId } from "./db.ts";
+import { maxId } from "../../state/rows.ts";
 import { InboxError, stamp, withRulesLock } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 

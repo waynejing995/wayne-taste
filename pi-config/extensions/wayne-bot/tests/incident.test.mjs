@@ -20,7 +20,8 @@ import { archived, live } from "../inbox/tests/rows.mjs";
 let failed = 0;
 async function check(label, fn) {
 	const dir = mkdtempSync(join(tmpdir(), "inbox-incident-"));
-	const store = openStore(dir, "alfred");
+	process.env.WAYNE_BOTS_DIR = dir;
+	const store = openStore(dir, "alfred", dir);
 	writeFileSync(join(dir, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 	try {
 		await fn(dir, store);
@@ -53,7 +54,7 @@ await check("U12: 6 failures keep one incident row with backoff 1,1,1,2,4m, then
 	// Simulate delivery cursor tracking so we prove fires 2-6 produce no new row / card.
 	let cursor = 0;
 	const newCardIds = () => {
-		const fresh = live(dir).filter((r) => Number(r.id) > cursor && (r.action === "notify" || r.action === "do"));
+		const fresh = live(store).filter((r) => Number(r.id) > cursor && (r.action === "notify" || r.action === "do"));
 		if (fresh.length) cursor = Math.max(...fresh.map((r) => Number(r.id)));
 		return fresh.map((r) => r.id);
 	};
@@ -71,17 +72,17 @@ await check("U12: 6 failures keep one incident row with backoff 1,1,1,2,4m, then
 		if (lines.length) {
 			firedAt.push(stamp(now));
 			if (firedAt.length === 1) {
-				strictEqual(live(dir).length, 1);
-				strictEqual(live(dir)[0].key, "incident:probe");
-				strictEqual(live(dir)[0].action, "notify");
-				strictEqual(live(dir)[0].first_seen, "2026-11-10 12:00");
-				strictEqual(jobs.readJobs(store)[0].incident_row, live(dir)[0].id);
-				deepStrictEqual(newCardIds(), [live(dir)[0].id]);
+				strictEqual(live(store).length, 1);
+				strictEqual(live(store)[0].key, "incident:probe");
+				strictEqual(live(store)[0].action, "notify");
+				strictEqual(live(store)[0].first_seen, "2026-11-10 12:00");
+				strictEqual(jobs.readJobs(store)[0].incident_row, live(store)[0].id);
+				deepStrictEqual(newCardIds(), [live(store)[0].id]);
 			} else if (firedAt.length <= 6) {
 				const k = firedAt.length;
-				strictEqual(live(dir).length, 1, `fire ${k} creates no new row`);
+				strictEqual(live(store).length, 1, `fire ${k} creates no new row`);
 				deepStrictEqual(newCardIds(), [], `fire ${k} pushes no new card`);
-				const row = live(dir)[0];
+				const row = live(store)[0];
 				strictEqual(row.key, "incident:probe");
 				ok(row.note.startsWith(`failing ×${k} since 2026-11-10 12:00:`), row.note);
 				ok(row.note.includes(`err-${k}`), row.note);
@@ -104,8 +105,8 @@ await check("U12: 6 failures keep one incident row with backoff 1,1,1,2,4m, then
 	strictEqual(firedAt[6], "2026-11-10 12:17");
 
 	// Recovery closes incident:probe and adds one "probe recovered" notify row
-	const openRows = live(dir);
-	const closedRows = archived(dir);
+	const openRows = live(store);
+	const closedRows = archived(store);
 	strictEqual(openRows.length, 1);
 	strictEqual(openRows[0].action, "notify");
 	strictEqual(openRows[0].subject, "probe recovered");
@@ -126,7 +127,7 @@ await check("U12: 6 failures keep one incident row with backoff 1,1,1,2,4m, then
 	const nextAt = at(recoveredJob.next_fire);
 	const lines2 = await jobs.runDue(store, { session: false }, nextAt);
 	ok(lines2[0].startsWith("fail probe "));
-	const open2 = live(dir).filter((r) => r.key === "incident:probe");
+	const open2 = live(store).filter((r) => r.key === "incident:probe");
 	strictEqual(open2.length, 1);
 	ok(open2[0].id !== closedRows[0].id, "second streak opens a distinct row id");
 	strictEqual(jobs.readJobs(store)[0].incident_row, open2[0].id);
@@ -145,8 +146,8 @@ await check("settle() with stale fire returns skipped and writes nothing", (_dir
 		error: "boom",
 	});
 	strictEqual(out, "skipped: fire moved");
-	strictEqual(live(store.dir).length, 0);
-	strictEqual(archived(store.dir).length, 0);
+	strictEqual(live(store).length, 0);
+	strictEqual(archived(store).length, 0);
 	strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-10 12:05");
 	strictEqual(jobs.readJobs(store)[0].streak, undefined);
 });
@@ -164,7 +165,7 @@ await check("U13 property: N>=1 failures then 1 success produces exact 2 rows (o
 			(useEvery, quiet, everyMin, cronExpr, failCount) => {
 				const d = mkdtempSync(join(tmpdir(), "inbox-u13-"));
 				try {
-					const s = openStore(d, "alfred");
+					const s = openStore(d, "alfred", d);
 					writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 					const base = at("2026-11-10 10:00");
 					const job = {
@@ -199,10 +200,10 @@ await check("U13 property: N>=1 failures then 1 success produces exact 2 rows (o
 						text: "ok",
 					});
 
-					const all = [...live(d), ...archived(d)];
+					const all = [...live(s), ...archived(s)];
 					strictEqual(all.length, 2, `expected 2 rows, got ${all.length}`);
-					const inc = archived(d).filter((r) => r.key === "incident:propjob" && r.state === "done");
-					const rec = live(d).filter((r) => r.subject === "propjob recovered" && r.action === "notify");
+					const inc = archived(s).filter((r) => r.key === "incident:propjob" && r.state === "done");
+					const rec = live(s).filter((r) => r.subject === "propjob recovered" && r.action === "notify");
 					strictEqual(inc.length, 1);
 					strictEqual(rec.length, 1);
 					strictEqual(inc[0].note, `recovered after ${failCount} failures`);
@@ -252,7 +253,7 @@ await check("U14 property: backoffUntil - fire <= 60 min for any period P>=1 and
 	// Real 20-failure sequence never disables the job and keeps backoff <= 60 min
 	const d = mkdtempSync(join(tmpdir(), "inbox-u14-seq-"));
 	try {
-		const s = openStore(d, "alfred");
+		const s = openStore(d, "alfred", d);
 		writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 		jobs.writeJobs(s, [{ name: "stay-on", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "shell", argv: ["true"] } }]);
 		for (let i = 0; i < 20; i++) {
@@ -294,7 +295,7 @@ await check("U44: DISPATCHED leaves an open incident untouched; a following ok r
 	const seeded = jobs.readJobs(store)[0];
 	strictEqual(seeded.streak, 2);
 	strictEqual(seeded.backoff_until, undefined);
-	const incident = live(dir).find((r) => r.key === "incident:u44a");
+	const incident = live(store).find((r) => r.key === "incident:u44a");
 	ok(incident, "seeded an open incident row");
 	strictEqual(seeded.incident_row, incident.id);
 	ok(incident.note.startsWith("failing ×2 since 2026-11-10 12:00:"), incident.note);
@@ -307,11 +308,11 @@ await check("U44: DISPATCHED leaves an open incident untouched; a following ok r
 	strictEqual(afterDispatch.streak, 2, "streak unchanged by DISPATCHED");
 	strictEqual(afterDispatch.backoff_until, undefined, "backoff_until unchanged by DISPATCHED");
 	strictEqual(afterDispatch.incident_row, incident.id, "incident_row unchanged by DISPATCHED");
-	const rowsAfterDispatch = live(dir);
+	const rowsAfterDispatch = live(store);
 	const stillOpen = rowsAfterDispatch.find((r) => r.id === incident.id);
 	ok(stillOpen, "incident row still open after DISPATCHED");
 	strictEqual(stillOpen.note, incident.note, "incident note unchanged by DISPATCHED");
-	strictEqual(archived(dir).filter((r) => r.key === "incident:u44a").length, 0, "nothing archived by DISPATCHED");
+	strictEqual(archived(store).filter((r) => r.key === "incident:u44a").length, 0, "nothing archived by DISPATCHED");
 	ok(!rowsAfterDispatch.some((r) => r.subject === "u44a recovered"), "no recovered row after DISPATCHED");
 
 	// ok on a completed run closes the row and writes one recovered row
@@ -322,8 +323,8 @@ await check("U44: DISPATCHED leaves an open incident untouched; a following ok r
 	strictEqual(afterOk.streak, undefined);
 	strictEqual(afterOk.backoff_until, undefined);
 	strictEqual(afterOk.incident_row, undefined);
-	strictEqual(live(dir).filter((r) => r.subject === "u44a recovered").length, 1, "exactly one recovered row");
-	const closed = archived(dir).filter((r) => r.key === "incident:u44a");
+	strictEqual(live(store).filter((r) => r.subject === "u44a recovered").length, 1, "exactly one recovered row");
+	const closed = archived(store).filter((r) => r.key === "incident:u44a");
 	strictEqual(closed.length, 1);
 	strictEqual(closed[0].state, "done");
 	strictEqual(closed[0].note, "recovered after 2 failures");
@@ -333,7 +334,7 @@ await check("U44: a judge SKIP on a completed run also recovers", async (dir, st
 	seedIncident(store, "u44b");
 	const seeded = jobs.readJobs(store)[0];
 	strictEqual(seeded.streak, 2);
-	const incident = live(dir).find((r) => r.key === "incident:u44b");
+	const incident = live(store).find((r) => r.key === "incident:u44b");
 	strictEqual(seeded.incident_row, incident.id);
 
 	pastDue(store, "u44b");
@@ -343,8 +344,8 @@ await check("U44: a judge SKIP on a completed run also recovers", async (dir, st
 	strictEqual(afterSkip.streak, undefined);
 	strictEqual(afterSkip.backoff_until, undefined);
 	strictEqual(afterSkip.incident_row, undefined);
-	strictEqual(live(dir).filter((r) => r.subject === "u44b recovered").length, 1, "one recovered row");
-	const closed = archived(dir).filter((r) => r.key === "incident:u44b");
+	strictEqual(live(store).filter((r) => r.subject === "u44b recovered").length, 1, "one recovered row");
+	const closed = archived(store).filter((r) => r.key === "incident:u44b");
 	strictEqual(closed.length, 1, "incident closed by the judge SKIP");
 	strictEqual(closed[0].state, "done");
 	strictEqual(closed[0].note, "recovered after 2 failures");

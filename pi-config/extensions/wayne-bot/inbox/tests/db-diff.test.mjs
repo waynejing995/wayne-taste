@@ -9,11 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fc from "fast-check";
 import { createJiti } from "../../tests/host.mjs";
+import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const oracle = await jiti.import("./fixtures/ledger-8eda00a.ts");
 const ledger = await jiti.import("../cli/ledger.ts");
-const db = await jiti.import("../cli/db.ts");
+const db = await jiti.import("../../state/rows.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 
 const SEARCH_COLUMNS = ["key", "subject", "note", "link", "owner", "tag", "source"];
@@ -458,8 +459,10 @@ await check("U26 + U27: fast-check differential against frozen 8eda00a oracle, m
 						}
 					}
 
-					const storeOld = openStore(dirOld, "alfred");
-					const storeNew = openStore(dirNew, "alfred");
+					// The oracle stays on the TSV files; the new build reads its own state database under its bots root.
+					const storeOld = openStore(dirOld, "alfred", dirOld);
+					makeBot(join(root, "bots"), "alfred", { inbox: dirNew });
+					const storeNew = openStore(dirNew, "alfred", join(root, "bots"));
 					const baseMs = Date.parse("2026-12-09T10:00:00Z");
 
 					const initialMax = seeded ? 5 : 0;
@@ -595,7 +598,8 @@ await check("U28: fast-check search equals substring scan over 7 columns for ASC
 			({ rows, mutations, subQueries, noiseQueries }) => {
 				const dir = mkdtempSync(join(tmpdir(), "inbox-search-fc-"));
 				try {
-					const store = openStore(dir, "alfred");
+					makeBot(join(dir, "bots"), "alfred", { inbox: dir });
+					const store = openStore(dir, "alfred", join(dir, "bots"));
 					db.withRows(store, (tx) => {
 						for (const r of rows) {
 							tx.insert(
@@ -686,7 +690,8 @@ await check("U29: fast-check exportTsv round-trips into oracle with identical li
 						writeFileSync(join(dirNew, "ledger.tsv"), SEED_LEDGER);
 						writeFileSync(join(dirNew, "archive.tsv"), SEED_ARCHIVE);
 					}
-					const storeNew = openStore(dirNew, "alfred");
+					makeBot(join(root, "bots"), "alfred", { inbox: dirNew });
+					const storeNew = openStore(dirNew, "alfred", join(root, "bots"));
 					const baseMs = Date.parse("2026-12-09T11:00:00Z");
 
 					const model = {
@@ -703,7 +708,7 @@ await check("U29: fast-check exportTsv round-trips into oracle with identical li
 					fc.modelRun(() => ({ model, real }), cmds);
 
 					db.exportTsv(storeNew, dirExp);
-					const storeExp = openStore(dirExp, "alfred");
+					const storeExp = openStore(dirExp, "alfred", dirExp);
 
 					strictEqual(oracle.listRows(storeExp), ledger.listRows(storeNew), "exported listRows mismatch");
 					deepStrictEqual(
@@ -737,7 +742,8 @@ await check("U30: oracle on imported inbox throws 'header is' and leaves tombsto
 		writeFileSync(join(dir, "ledger.tsv"), SEED_LEDGER);
 		writeFileSync(join(dir, "archive.tsv"), SEED_ARCHIVE);
 
-		const store = openStore(dir, "alfred");
+		makeBot(join(dir, "bots"), "alfred", { inbox: dir });
+		const store = openStore(dir, "alfred", join(dir, "bots"));
 		// Trigger import and tombstone creation.
 		const liveBefore = ledger.listRows(store);
 		ok(liveBefore.includes("seed:open:1"));
@@ -746,8 +752,8 @@ await check("U30: oracle on imported inbox throws 'header is' and leaves tombsto
 		const archiveFile = join(dir, "archive.tsv");
 		const ledgerTombBefore = readFileSync(ledgerFile);
 		const archiveTombBefore = readFileSync(archiveFile);
-		ok(ledgerTombBefore.toString("utf8").startsWith("# moved to inbox.sqlite"));
-		ok(archiveTombBefore.toString("utf8").startsWith("# moved to inbox.sqlite"));
+		ok(ledgerTombBefore.toString("utf8").startsWith("# moved to wayne-bot.sqlite"));
+		ok(archiveTombBefore.toString("utf8").startsWith("# moved to wayne-bot.sqlite"));
 		ok(existsSync(join(dir, "ledger.tsv.migrated")));
 		ok(existsSync(join(dir, "archive.tsv.migrated")));
 

@@ -161,14 +161,18 @@ function rulesSource(name: string): boolean {
 	return name === "rules.yaml" || name.endsWith("/rules.yaml");
 }
 
-/** Fast path: the kind is recorded and every source is already a tombstone or gone. */
+/** Fast path: the kind is recorded and every source is already a tombstone, gone, or was never there. */
 function fenced(store: InboxStore, spec: KindSpec): boolean {
 	const row = importRow(store, spec.kind);
 	if (!row || row.fenced_at === null) return false;
+	// A source the import recorded nothing for was absent then; absent now, it is still fenced. Without this a
+	// later process sees the source missing, re-runs the import and reprints it.
+	const recorded = (JSON.parse(row.record) as ImportRecord).files ?? {};
 	return spec.sources.every((name) => {
 		if (rulesSource(name)) return true;
 		const file = store.file(name);
-		return !existsSync(file) || sourceMoved(file);
+		if (!existsSync(file)) return !recorded[name];
+		return sourceMoved(file);
 	});
 }
 
@@ -292,13 +296,18 @@ function importLocked(store: InboxStore, spec: KindSpec, opts?: ImportOpts): Imp
 		inserted = true;
 	}, { busyTimeoutMs: store.busyTimeoutMs });
 	step(opts, "after-commit");
-	if (inserted) process.stderr.write(`imported ${store.slug} ${spec.kind}: ${countsText(counts)}\n`);
+	// An import that found nothing is not news: a bot whose legacy files were never there would otherwise announce
+	// "imported 0" on its first access, and a tool surfaces that stderr line as a warning.
+	if (inserted && Object.values(counts).some((n) => n > 0)) process.stderr.write(`imported ${store.slug} ${spec.kind}: ${countsText(counts)}\n`);
 	const recorded = importRow(store, spec.kind);
 	const record = JSON.parse(recorded?.record ?? "{}") as ImportRecord;
 	for (const name of spec.sources) {
 		// rules.yaml is the operator's policy file: the kind's rules edit rewrites it, a tombstone would drop every rule.
 		if (rulesSource(name)) continue;
-		if (sourceMoved(store.file(name)) && !record.files?.[name]) continue;
+		// Already moved, or never there: the fence leaves it. A source that existed at import time keeps its recorded
+		// sha, so one deleted since is still re-tombstoned. Writing a tombstone for a source that was never there
+		// would make the next process see it absent, fail the fast path and import the bot again.
+		if ((sourceMoved(store.file(name)) || !existsSync(store.file(name))) && !record.files?.[name]) continue;
 		fenceSource(store.file(name), record.files?.[name]?.sha256, opts);
 	}
 	if (spec.rules) rewriteRules(store, spec.rules, opts);

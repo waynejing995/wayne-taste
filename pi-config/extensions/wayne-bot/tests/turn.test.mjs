@@ -333,7 +333,7 @@ try {
 		strictEqual(jobOf(store).turn_fire, undefined);
 		strictEqual(jobOf(store).last.status, "skipped");
 		ok(jobOf(store).last.detail.includes("not delivered within 30 min"), jobOf(store).last.detail);
-		strictEqual(live(bot.inbox).length, 0, "a skipped fire writes no row");
+		strictEqual(live(store).length, 0, "a skipped fire writes no row");
 		await held.kill();
 		await until(async () => !(await listOwners()).some((o) => o.chatId === leaseIds(bot).home));
 
@@ -403,7 +403,7 @@ try {
 		strictEqual(failedJob.turn_fire, undefined);
 		strictEqual(failedJob.last.status, "fail");
 		ok(failedJob.next_fire !== "2026-11-10 12:00");
-		ok(live(bot.inbox).some((r) => r.key === "incident:wake"), "fail uses the incident path");
+		ok(live(store).some((r) => r.key === "incident:wake"), "fail uses the incident path");
 
 		writeTurn(store, { next_fire: "2026-11-10 14:00" });
 		await offer(host, store, at("2026-11-10 14:00"));

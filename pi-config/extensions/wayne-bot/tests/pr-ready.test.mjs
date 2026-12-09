@@ -532,7 +532,7 @@ await check("watch-prs records one matching review through the inbox launcher", 
 		writeFileSync(join(inboxDir, "cursors", "github-prs.since"), "2000-01-01T00:00:00Z\n");
 		const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 		equal(result.status, 0, result.stdout + result.stderr);
-		const rows = live(inboxDir);
+		const rows = live(openStore(inboxDir, "alfred", join(dir, "bots")));
 		equal(rows.length, 1, result.stdout + result.stderr);
 		const row = rows[0];
 		equal(row.key, "github:o/r#17:review:456");
@@ -595,7 +595,7 @@ await check("watch-prs records a marker-less correction that supersedes an auto-
 		writeFileSync(join(inboxDir, "cursors", "github-prs.since"), "2026-12-01T00:00:30Z\n");
 		const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 		equal(result.status, 0, result.stdout + result.stderr);
-		const recorded = live(inboxDir);
+		const recorded = live(openStore(inboxDir, "alfred", join(dir, "bots")));
 		deepStrictEqual(recorded.map((row) => row.key).sort(), [
 			"github:o/r#1614:comment:7483795240",
 			"github:o/r#1614:comment:90",
@@ -634,7 +634,7 @@ await check("watch-prs skips check runs and merges from before the cursor", () =
 		writeFileSync(join(inboxDir, "cursors", "github-prs.since"), `${since}\n`);
 		const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 		equal(result.status, 0, result.stdout + result.stderr);
-		const keys = live(inboxDir).map((row) => row.key).sort();
+		const keys = live(openStore(inboxDir, "alfred", join(dir, "bots"))).map((row) => row.key).sort();
 		deepStrictEqual(keys, [
 			"github:o/r#18:check:edge-check",
 			"github:o/r#18:check:new-check",
@@ -669,7 +669,7 @@ await check("watch-prs flags a PR that turns CONFLICTING once per head sha", () 
 			const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 			equal(result.status, 0, result.stdout + result.stderr);
 		};
-		const conflictRows = () => live(inboxDir).filter((row) => row.key.includes(":conflict:"));
+		const conflictRows = () => live(openStore(inboxDir, "alfred", join(dir, "bots"))).filter((row) => row.key.includes(":conflict:"));
 
 		tick([open(21, "MERGEABLE")]); // green and mergeable: no conflict row
 		deepStrictEqual(conflictRows(), []);
@@ -706,7 +706,7 @@ await check("watch-prs emits no conflict for MERGEABLE or UNKNOWN PRs", () => {
 		writeFileSync(join(inboxDir, "cursors", "github-prs.since"), "2000-01-01T00:00:00Z\n");
 		const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 		equal(result.status, 0, result.stdout + result.stderr);
-		const keys = live(inboxDir).map((row) => row.key).filter((key) => key.includes(":conflict:"));
+		const keys = live(openStore(inboxDir, "alfred", join(dir, "bots"))).map((row) => row.key).filter((key) => key.includes(":conflict:"));
 		deepStrictEqual(keys, [], result.stdout + result.stderr);
 	});
 });
@@ -778,7 +778,7 @@ await check("U22: template github-prs job executes watch-prs.sh with fake gh fir
 			else process.env.WAYNE_BOTS_DIR = savedBotsDir;
 		}
 
-		const recorded = live(inboxDir);
+		const recorded = live(openStore(inboxDir, "alfred", join(dir, "bots")));
 		equal(recorded.length, 1);
 		equal(recorded[0].key, "github:o/r#42:review:901");
 		equal(recorded[0].tag, "pr-review");
