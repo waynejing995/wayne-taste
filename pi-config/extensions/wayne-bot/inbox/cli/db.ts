@@ -189,14 +189,17 @@ function migrate(db: SqliteDb): void {
 	}
 }
 
-/** ledger.tsv / archive.tsv as parsed rows, with ids checked: a whole number, and unique among the live rows. */
+/** ledger.tsv / archive.tsv as parsed rows, with cell counts and ids checked: exact column count, a whole number id, and unique among the live rows. */
 function checkedRows(text: string, file: string, live: boolean): Row[] {
 	const rows = parseTsv(text, file);
-	// Physical line numbers of the non-empty lines (parseTsv drops empty ones): the header is first, row i is at i + 1.
-	const lines = text.split("\n").flatMap((line, i) => (line === "" ? [] : [i + 1]));
+	// Physical line numbers and raw text of the non-empty lines (parseTsv drops empty ones): the header is first, row i is at i + 1.
+	const lines = text.split("\n").flatMap((raw, i) => (raw === "" ? [] : [{ line: i + 1, raw }]));
 	const seen = new Set<string>();
 	rows.forEach((row, i) => {
-		const at = `${file}:${lines[i + 1]}`;
+		const { line, raw } = lines[i + 1];
+		const at = `${file}:${line}`;
+		const n = raw.split("\t").length;
+		if (n !== COLUMNS.length) throw new InboxError(`${at}: ${n} cells, expected ${COLUMNS.length}`);
 		if (!/^\d+$/.test(row.id)) throw new InboxError(`${at}: id '${row.id}' is not a whole number`);
 		if (live) {
 			if (seen.has(row.id)) throw new InboxError(`${at}: id ${row.id} appears twice among live rows`);

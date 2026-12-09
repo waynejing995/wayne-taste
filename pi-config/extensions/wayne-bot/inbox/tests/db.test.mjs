@@ -358,6 +358,50 @@ await check("U13: two live rows with one id fail with the second row's line", (d
 	failingImport(dir, store, formatTsv([row({ id: "3", key: "a" }), row({ id: "3", key: "b" })]), undefined, "ledger.tsv:3: id 3 appears twice among live rows");
 });
 
+await check("U13: a truncated row or a row with extra cells fails with file and line, untouched", (dir) => {
+	const checkCase = (sub, seedLedger, seedArchive, badFile, line, expectedCells) => {
+		const subDir = path.join(dir, sub);
+		fs.mkdirSync(subDir);
+		const store = openStore(subDir);
+		const ledgerPath = path.join(subDir, "ledger.tsv");
+		const archivePath = path.join(subDir, "archive.tsv");
+		fs.writeFileSync(ledgerPath, seedLedger);
+		fs.writeFileSync(archivePath, seedArchive);
+		const badPath = path.join(subDir, badFile);
+		const assertFailsCleanly = () => {
+			const err = expectInbox(() => db.readLive(store), `${badPath}:${line}`);
+			ok(err.message.includes(`${expectedCells} cells, expected 11`), err.message);
+			strictEqual(fs.readFileSync(ledgerPath, "utf8"), seedLedger);
+			strictEqual(fs.readFileSync(archivePath, "utf8"), seedArchive);
+			ok(!fs.existsSync(`${ledgerPath}.migrated`));
+			ok(!fs.existsSync(`${archivePath}.migrated`));
+			strictEqual(rawQuery(subDir, "SELECT count(*) AS n FROM rows")[0].n, 0);
+			strictEqual(rawQuery(subDir, "SELECT count(*) AS n FROM meta WHERE k = 'imported'")[0].n, 0);
+		};
+		assertFailsCleanly();
+		assertFailsCleanly();
+	};
+
+	const truncatedRow = ["2", "b", "subject", "2026-12-09 10:00", "test", "test"].join("\t");
+	checkCase(
+		"truncated",
+		formatTsv([row({ id: "3", key: "live" })]),
+		`${formatTsv([row({ id: "1", key: "a", state: "done" })])}${truncatedRow}\n`,
+		"archive.tsv",
+		3,
+		6,
+	);
+
+	checkCase(
+		"extra",
+		`${formatTsv([row({ id: "2", key: "live" })]).replace(/\n$/, "")}\textra\n`,
+		formatTsv([row({ id: "1", key: "arch", state: "done" })]),
+		"ledger.tsv",
+		2,
+		12,
+	);
+});
+
 await check("U14: two processes opening one unimported 2,000-row inbox at once import it once", async (dir, store) => {
 	const rows = Array.from({ length: 2000 }, (_, i) => row({ id: String(i + 1), key: `r:${i}` }));
 	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv(rows));
