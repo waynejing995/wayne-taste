@@ -16,9 +16,10 @@ const { pollGithub, REPO_EVENT_KINDS } = await jiti.import("../cli/github/poll.t
 const { readCursor, writeCursor } = await jiti.import("../cli/github/cursor.ts");
 const { AUTO } = await jiti.import("../cli/github/auto-review.ts");
 const { inbox } = await jiti.import("../cli/main.ts");
-const { InboxError, readTsv } = await jiti.import("../cli/ledger.ts");
+const { InboxError } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const jobs = await jiti.import("../cli/jobs.ts");
+import { archived, live } from "./rows.mjs";
 
 let failed = 0;
 
@@ -40,11 +41,11 @@ function writeRules(dir, yaml) {
 }
 
 function ledgerRows(dir) {
-	return readTsv(join(dir, "ledger.tsv"));
+	return live(dir);
 }
 
 function archiveRows(dir) {
-	return readTsv(join(dir, "archive.tsv"));
+	return archived(dir);
 }
 
 function hashDir(dir) {

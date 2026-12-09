@@ -18,9 +18,10 @@ import YAML from "yaml";
 import { AgentTailer } from "../agents.ts";
 import { addAgent, readAgents } from "../cli/agents.ts";
 import { inbox } from "../cli/main.ts";
-import { parseLedger } from "../card.ts";
+import { setRows } from "../cli/ledger.ts";
 import { cardStatus, latestLine, paneLine, phaseOf, probeAgents, resultOf, runProbe, teamsSender } from "../cli/probe.ts";
 import { openStore } from "../cli/store.ts";
+import { archived as archivedRows, live as liveRows, reseed } from "./rows.mjs";
 import "../../bin/strip-types.mjs";
 const { isAgentSend } = await import("pi-ext-m365/teams-digest");
 
@@ -111,7 +112,6 @@ function makeFixture(dir) {
 	const store = openStore(dir);
 	const rulesFile = path.join(dir, "rules.yaml");
 	const stateFile = path.join(dir, "cursors", "agents.json");
-	const ledgerFile = path.join(dir, "ledger.tsv");
 	const f = {
 		dir,
 		store,
@@ -160,13 +160,11 @@ function makeFixture(dir) {
 		},
 		/** Ledger keys (the second column), optionally those starting with `prefix`. */
 		ledgerKeys(prefix = "") {
-			if (!fs.existsSync(ledgerFile)) return [];
-			return fs.readFileSync(ledgerFile, "utf8").split("\n").slice(1).filter(Boolean).map((l) => l.split("\t")[1]).filter((k) => k.startsWith(prefix));
+			return liveRows(dir).map((r) => r.key).filter((k) => k.startsWith(prefix));
 		},
 		/** Every key ever recorded with `prefix`, archived rows first: one live row per session archives the earlier ones. */
 		reportedKeys(prefix) {
-			const keys = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").slice(1).filter(Boolean).map((l) => l.split("\t")[1]) : []);
-			return [...keys(path.join(dir, "archive.tsv")), ...keys(ledgerFile)].filter((k) => k.startsWith(prefix));
+			return [...archivedRows(dir), ...liveRows(dir)].map((r) => r.key).filter((k) => k.startsWith(prefix));
 		},
 		/** The live rules tag a result row `agent-result`, which is what fires an agent-result then. */
 		tagResults() {
@@ -680,13 +678,13 @@ await check("the probe result event marks retro instead of starting another retr
 		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true, rstatus: "done", rmtime: now, rhash: "1".repeat(16), rretro: true }));
 		f.tagResults();
 		await f.run();
-		const [row] = parseLedger(fs.readFileSync(path.join(f.dir, "ledger.tsv"), "utf8"));
+		const [row] = liveRows(f.dir);
 		strictEqual(row.note, "RESULT status: done (retro).");
 		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true, rstatus: "done", rmtime: now, rhash: "2".repeat(16), rretro: false }));
 		f.tagResults();
 		f.now += 120;
 		await f.run();
-		const [next] = parseLedger(fs.readFileSync(path.join(f.dir, "ledger.tsv"), "utf8"));
+		const [next] = liveRows(f.dir);
 		strictEqual(next.note, "RESULT status: done.");
 	}),
 );
@@ -1335,8 +1333,8 @@ await check("a turn end with an unchanged RESULT makes no result row and one no-
 		strictEqual(f.reportedKeys("agents:alpha:result:").length, 1, "the unchanged RESULT is not a second result row");
 		const idle = f.ledgerKeys("agents:alpha:").filter((k) => k.includes(":idle:"));
 		strictEqual(idle.length, 1, "one no-result row for the turn end");
-		const note = fs.readFileSync(path.join(f.dir, "ledger.tsv"), "utf8").split("\n").find((line) => line.includes(":idle:"));
-		ok(note.includes("turn ended with no new RESULT. Last output: still the same answer"), note);
+		const idleRow = liveRows(f.dir).find((r) => r.key.includes(":idle:"));
+		ok(idleRow?.note.includes("turn ended with no new RESULT. Last output: still the same answer"), idleRow?.note);
 	}),
 );
 
@@ -1358,24 +1356,23 @@ await check("one live row per session: a second row archives the first, a claime
 		await f.run({ noDigest: true });
 		f.now = T0 + 60;
 		await f.run({ noDigest: true });
-		const ledger = fs.readFileSync(path.join(f.dir, "ledger.tsv"), "utf8").split("\n");
-		const blocked = ledger.find((line) => line.includes(":ask:"));
-		ok(blocked, ledger.join("\n"));
-		const claimed = blocked.replace("\topen\t", "\tclaimed\t");
-		fs.writeFileSync(path.join(f.dir, "ledger.tsv"), ledger.map((line) => (line === blocked ? claimed : line)).join("\n"));
+		const rows = liveRows(f.dir);
+		const blocked = rows.find((r) => r.key.includes(":ask:"));
+		ok(blocked, JSON.stringify(rows));
+		setRows(f.store, [blocked.id], { state: "claimed" });
 		const hash = "c".repeat(16);
 		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true, rmtime: now, rstatus: "done", rhash: hash, rfile: "/runs/RESULT.md" }));
 		f.now = T0 + 120;
 		await f.run({ noDigest: true });
-		const live = fs.readFileSync(path.join(f.dir, "ledger.tsv"), "utf8");
-		ok(live.includes(":ask:") && live.includes("claimed"), "a claimed row stays live");
-		ok(live.includes(`agents:alpha:result:${hash}`), live);
+		const liveAfter = liveRows(f.dir);
+		ok(liveAfter.some((r) => r.key.includes(":ask:") && r.state === "claimed"), "a claimed row stays live");
+		ok(liveAfter.some((r) => r.key === `agents:alpha:result:${hash}`), JSON.stringify(liveAfter));
 		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true }));
 		f.now = T0 + 240;
 		await f.run({ noDigest: true });
-		const archive = fs.readFileSync(path.join(f.dir, "archive.tsv"), "utf8");
-		ok(archive.includes(`agents:alpha:result:${hash}`) && archive.includes("superseded by #"), archive);
-		ok(!fs.readFileSync(path.join(f.dir, "ledger.tsv"), "utf8").includes(`agents:alpha:result:${hash}`), "the superseded result row left the ledger");
+		const archive = archivedRows(f.dir);
+		ok(archive.some((r) => r.key === `agents:alpha:result:${hash}` && r.note.includes("superseded by #")), JSON.stringify(archive));
+		ok(!liveRows(f.dir).some((r) => r.key === `agents:alpha:result:${hash}`), "the superseded result row left the ledger");
 	}),
 );
 
@@ -1391,7 +1388,7 @@ await check("a result row no session was shown yet stays live when the next row 
 		f.now = T0 + 120;
 		await f.run({ noDigest: true });
 		deepStrictEqual(f.ledgerKeys("agents:alpha:").sort(), [`agents:alpha:gone:`, `agents:alpha:result:${hash}`].sort(), "delivery has not reached the result row: it stays beside the gone row");
-		const resultId = fs.readFileSync(path.join(f.dir, "ledger.tsv"), "utf8").split("\n").find((l) => l.includes(`:result:${hash}`)).split("\t")[0];
+		const resultId = liveRows(f.dir).find((r) => r.key.includes(`:result:${hash}`)).id;
 		fs.writeFileSync(cursor, `${resultId}\n`);
 		f.watch("alpha", (now, want) => ({ ...blocked(false)(now, want), rmtime: T0, rstatus: "done", rhash: hash, rfile: "/runs/RESULT.md" }));
 		for (const at of [240, 360]) {
@@ -1433,7 +1430,6 @@ const gz = (value) => gzipSync(Buffer.from(value)).toString("base64");
 const askCall = (id, question) => ({ type: "message", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id, name: "ask", arguments: { questions: [{ id: "q", question, options: [{ label: "yes" }, { label: "no" }] }] } }] } });
 const asking = (id, question) => (now, want) => ({ ...ompLive(now, want), state: "blocked", ask: gz(jsonl(askCall(id, question))) });
 const idleNow = (now, want) => ({ ...ompLive(now, want), waiting: true });
-const ledgerLines = (f, file = "ledger.tsv") => (fs.existsSync(path.join(f.dir, file)) ? fs.readFileSync(path.join(f.dir, file), "utf8").split("\n").slice(1).filter(Boolean) : []);
 
 await check("idle while async jobs run is quiet until the later turn ends", () =>
 	withFixture(async (f) => {
@@ -1479,7 +1475,7 @@ await check("both sensors on one turn end make one row", () =>
 		await f.run({ noDigest: true });
 		strictEqual(f.reportedKeys("agents:alpha:").length, 2, f.reportedKeys("agents:alpha:").join(" "));
 		strictEqual(f.ledgerKeys("agents:alpha:").length, 1, "one live row per session");
-		ok(ledgerLines(f)[0].includes("Last output: round two over"), ledgerLines(f)[0]);
+		ok(liveRows(f.dir)[0].note.includes("Last output: round two over"), liveRows(f.dir)[0].note);
 	}),
 );
 
@@ -1521,8 +1517,8 @@ await check("gone is a pane that holds only a shell; the row carries the resume 
 		f.now = T0 + 120;
 		await f.run(real);
 		deepStrictEqual(f.ledgerKeys("agents:alpha:"), [`agents:alpha:gone:${agentPid}`]);
-		const [line] = ledgerLines(f);
-		ok(line.includes(`no agent process in tern pane 1 on local. RESULT status: none. Resume: cd ${process.cwd()} && omp --resume s, then inbox agent add alpha --mux tern --pane <new pane>`), line);
+		const [row] = liveRows(f.dir);
+		ok(row.note.includes(`no agent process in tern pane 1 on local. RESULT status: none. Resume: cd ${process.cwd()} && omp --resume s, then inbox agent add alpha --mux tern --pane <new pane>`), row.note);
 		ok(f.logs.some((l) => l.startsWith("alpha: ended gone -> ")), f.logs.join("\n"));
 		deepStrictEqual(f.state().watches.alpha.agent, seen.agent, "the agent is kept after gone");
 		f.now = T0 + 240;
@@ -1540,7 +1536,7 @@ await check("a first ask sighting makes no row, the second makes one with the qu
 		f.now = T0 + 120;
 		await f.run({ noDigest: true });
 		deepStrictEqual(f.ledgerKeys("agents:alpha:"), ["agents:alpha:ask:toolu_9"]);
-		ok(ledgerLines(f)[0].includes("waiting on ask: ship it now? [options: yes | no]"), ledgerLines(f)[0]);
+		ok(liveRows(f.dir)[0].note.includes("waiting on ask: ship it now? [options: yes | no]"), liveRows(f.dir)[0].note);
 		ok(f.logs.some((l) => l.startsWith("alpha: ask ask -> ")), f.logs.join("\n"));
 		f.now = T0 + 240;
 		await f.run({ noDigest: true });
@@ -1549,8 +1545,8 @@ await check("a first ask sighting makes no row, the second makes one with the qu
 		f.now = T0 + 360;
 		await f.run({ noDigest: true });
 		deepStrictEqual(f.ledgerKeys("agents:alpha:"), []);
-		const [archived] = ledgerLines(f, "archive.tsv");
-		ok(archived.includes("agents:alpha:ask:toolu_9") && archived.includes("[ask resolved in the session]"), archived);
+		const [archived] = archivedRows(f.dir);
+		ok(archived.key === "agents:alpha:ask:toolu_9" && archived.note.includes("[ask resolved in the session]"), JSON.stringify(archived));
 		strictEqual(f.state().watches.alpha.ask, undefined);
 	}),
 );
@@ -1575,11 +1571,11 @@ await check("an ask the session reports is a row at once, and its answer archive
 		f.watch("alpha", ompLive);
 		await tail(f, ["ask", T0 + 10, { ask: { id: "toolu_3", kind: "ask", question: "which branch?", options: ["main", "dev"] } }]);
 		deepStrictEqual(f.ledgerKeys("agents:alpha:"), ["agents:alpha:ask:toolu_3"]);
-		ok(ledgerLines(f)[0].includes("waiting on ask: which branch? [options: main | dev]"), ledgerLines(f)[0]);
+		ok(liveRows(f.dir)[0].note.includes("waiting on ask: which branch? [options: main | dev]"), liveRows(f.dir)[0].note);
 		strictEqual(f.state().watches.alpha.phase, "asking");
 		await tail(f, ["ask-resolved", T0 + 20]);
 		deepStrictEqual(f.ledgerKeys("agents:alpha:"), []);
-		ok(ledgerLines(f, "archive.tsv")[0].includes("[ask resolved in the session]"), ledgerLines(f, "archive.tsv")[0]);
+		ok(archivedRows(f.dir)[0].note.includes("[ask resolved in the session]"), archivedRows(f.dir)[0].note);
 		strictEqual(f.state().watches.alpha.phase, "working");
 	}),
 );
@@ -1663,7 +1659,7 @@ await check("stall and turn-end rows carry the session; a stall an older build k
 		await f.run({ noDigest: true });
 		// What the older build made for beta's quiet spell.
 		const stamp = (s) => { const d = new Date(s * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-		fs.writeFileSync(path.join(f.dir, "archive.tsv"), `id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink\n1\tagents:beta:${GEN}:stalled:${T0}\tagent beta\t${stamp(T0 + 1800)}\tagents\tagent\tnotify\tdone\t\tno output for 30 min\t\n`);
+		reseed(f.dir, { archive: `id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink\n1\tagents:beta:${GEN}:stalled:${T0}\tagent beta\t${stamp(T0 + 1800)}\tagents\tagent\tnotify\tdone\t\tno output for 30 min\t\n` });
 		f.now = T0 + 31 * 60;
 		await f.run({ noDigest: true });
 		deepStrictEqual(f.ledgerKeys("agents:"), [`agents:alpha:s1:stalled:${T0}`]);
