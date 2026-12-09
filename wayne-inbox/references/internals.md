@@ -72,6 +72,7 @@ $B ls | enable <slug> | disable <slug>
 $I setup                                # rules.yaml from the template if missing, cursors, first fires; fails naming a missing tool
 $I ls                                   # live rows (open + claimed)
 $I search [<term>...] [--month YYYY-MM] [--state live|done|all] [--limit N]   # search live and archived rows
+$I export-tsv <dir>                     # the live rows and the archive as the previous build's TSV files (rollback)
 $I set <id> --state claimed --owner <who>
 $I done <id>... --note <outcome>        # finished: out of the live ledger, into the archive
 $I add --source github --place <repo> --key <k> --subject <s> --field k=v ...   # what the watchers call
