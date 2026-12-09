@@ -37,6 +37,7 @@ export const groups = [
 	{ label: "inbox tools", script: join(root, "inbox", "tests", "tools.test.mjs"), local: false },
 	{ label: "inbox ledger log", script: join(root, "inbox", "tests", "ledger-log.test.mjs"), local: false },
 	{ label: "inbox db", script: join(root, "inbox", "tests", "db.test.mjs"), local: false },
+	{ label: "inbox db diff", script: join(root, "inbox", "tests", "db-diff.test.mjs"), local: false },
 	{ label: "rules block cli", script: join(root, "tests", "rules-block-cli.test.mjs"), local: false },
 	{ label: "board cli", script: join(root, "tests", "board-cli.test.ts"), runtime: "bun", args: ["test", join(root, "tests", "board-cli.test.ts")], cwd: root, local: false },
 	{ label: "mcp server", script: join(root, "mcp", "tests", "server.test.mjs"), local: false, runtime: "bun", isolated: true },
