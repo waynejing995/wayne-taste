@@ -2,7 +2,7 @@
  * U23: Package load isolation and shared `comms` status row.
  *
  * Loading m365 registers only teams_* and outlook_* tools and commands outlook, teams.
- * Loading wayne-bot registers the 12 inbox_* and 5 board_* tools once each and command bot only (no inbox).
+ * Loading wayne-bot registers the 13 inbox_* and 5 board_* tools once each and command bot only (no inbox).
  * Both write their parts onto the shared `globalThis[Symbol.for("wayne.pi-ext.status-row")]` Map.
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
@@ -94,7 +94,7 @@ try {
 		deepStrictEqual([...mHost.commands].sort(), ["outlook", "teams"]);
 	});
 
-	await check("U23/U10: wayne-bot registers all 12 inbox_* and 5 board_* tools once each and command bot only (no inbox)", () => {
+	await check("U23/U10: wayne-bot registers all 13 inbox_* and 5 board_* tools once each and command bot only (no inbox)", () => {
 		deepStrictEqual([...wHost.tools].sort(), [
 			"board_comment",
 			"board_create",
@@ -110,6 +110,7 @@ try {
 			"inbox_fact_drop",
 			"inbox_facts",
 			"inbox_ls",
+			"inbox_search",
 			"inbox_set",
 			"inbox_then",
 			"inbox_then_done",
