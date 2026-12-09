@@ -7,7 +7,11 @@ import { PassThrough } from "node:stream";
 import YAML from "yaml";
 import { AgentTailer, readEntries } from "../agents.ts";
 import { readAgents } from "../cli/agents.ts";
+import { InboxError } from "../cli/ledger.ts";
+import { readObserved, updateObserved } from "../cli/observed.ts";
 import { openStore } from "../cli/store.ts";
+import { getCursor, putCursor } from "../../state/cursors.ts";
+import { withWrite } from "../../state/db.ts";
 
 
 let failed = 0;
@@ -74,13 +78,12 @@ function fixture(home, extra = {}) {
 		/** The `since` `inbox agent add` writes now (Asia/Shanghai, to the second). */
 		since() { return new Date(clock + 8 * 3600_000).toISOString().slice(0, 19).replace("T", " "); },
 		fail(value) { failAdd = value; },
-		saved() { return JSON.parse(fs.readFileSync(cursor, "utf8")); },
-		/** The local byte cursor. No cursor file yet is a fresh start, at 0. */
-		offset() { return fs.existsSync(cursor) ? JSON.parse(fs.readFileSync(cursor, "utf8")).hosts.local.offset : 0; },
-		/** The watches' records (cursors/agents.json): the state the tailer shares with the probe. */
+		saved() { return getCursor(store, "agent-events"); },
+		/** The local byte cursor. No cursor yet is a fresh start, at 0. */
+		offset() { return getCursor(store, "agent-events")?.hosts?.local?.offset ?? 0; },
+		/** The watches' records (cursor `observed`): the state the tailer shares with the probe. */
 		observed() {
-			const file = path.join(dir, "cursors", "agents.json");
-			return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).watches : {};
+			return readObserved(store).watches;
 		},
 		close() { tailer.stop(); fs.rmSync(dir, { recursive: true, force: true }); },
 		changeCount() { return changeCount; },
@@ -225,10 +228,9 @@ await check("an event of another session under the same name does not reach a li
 	equal(f.offset(), fs.statSync(f.file).size, "dropped, nothing held");
 	deepStrictEqual(f.warnings, []);
 	// The probe saw no agent left in the pane: the name is free for the session that reports under it next.
-	const records = path.join(f.dir, "cursors", "agents.json");
-	const state = JSON.parse(fs.readFileSync(records, "utf8"));
-	state.watches.one.phase = "gone";
-	fs.writeFileSync(records, JSON.stringify(state));
+	await updateObserved(f.store, (state) => {
+		state.watches.one.phase = "gone";
+	});
 	f.append(f.event("idle", 5, { ...other, text: "relaunched" }));
 	await f.tailer.poke();
 	deepStrictEqual([...f.rows.keys()], ["agents:one:other:idle:5"]);
@@ -241,8 +243,7 @@ await check("an event of another session under the same name does not reach a li
 await check("a watch reaches its session whatever name the session reports under", () => withFixture(async (f) => {
 	await f.start();
 	// `inbox agent add` bound the watch to the session it found in the pane; that session was started with no name.
-	fs.mkdirSync(path.join(f.dir, "cursors"), { recursive: true });
-	fs.writeFileSync(path.join(f.dir, "cursors", "agents.json"), JSON.stringify({ watches: { one: { phase: "working", at: 0, by: "probe", agent: { pid: 17, session: "session", sessionFile: "/s.jsonl", cwd: "/w" } } } }));
+	putCursor(f.store, "observed", { watches: { one: { phase: "working", at: 0, by: "probe", agent: { pid: 17, session: "session", sessionFile: "/s.jsonl", cwd: "/w" } } } });
 	f.append(f.event("idle", 1, { name: "", text: "unnamed session" }));
 	f.append(f.event("idle", 2, { name: "", session: "elsewhere", pid: 5, text: "an unwatched pane session" }));
 	await f.tailer.poke();
@@ -651,8 +652,10 @@ await check("invalid lines advance but corrupt cursors fail startup", () => with
 	equal(f.saved().hosts.local.offset, fs.statSync(f.file).size);
 	equal(f.warnings.length, 2);
 	f.tailer.stop();
-	fs.writeFileSync(f.cursor, "not JSON");
-	throws(() => f.tailer.start(), SyntaxError);
+	withWrite(f.store.root, (db) => {
+		db.prepare("UPDATE cursors SET value = 'not JSON' WHERE bot_slug = ? AND name = 'agent-events'").run(f.store.slug);
+	});
+	throws(() => f.tailer.start(), InboxError);
 }));
 
 await check("real ssh child reconnects from the advanced byte offset", () => withFixture(async (f) => {

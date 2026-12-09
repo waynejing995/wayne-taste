@@ -19,9 +19,14 @@ import { AgentTailer } from "../agents.ts";
 import { addAgent, readAgents } from "../cli/agents.ts";
 import { inbox } from "../cli/main.ts";
 import { setRows } from "../cli/ledger.ts";
+import { readObserved, updateObserved } from "../cli/observed.ts";
 import { cardStatus, latestLine, paneLine, phaseOf, probeAgents, resultOf, runProbe, teamsSender } from "../cli/probe.ts";
 import { openStore } from "../cli/store.ts";
-import { archived as archivedRows, live as liveRows, reseed } from "./rows.mjs";
+import { readThens } from "../cli/thens.ts";
+import { getCursor, putCursor } from "../../state/cursors.ts";
+import { withRows } from "../../state/rows.ts";
+import { saveThens } from "../../state/thens.ts";
+import { archived as archivedRows, live as liveRows } from "./rows.mjs";
 import "../../bin/strip-types.mjs";
 const { isAgentSend } = await import("pi-ext-m365/teams-digest");
 
@@ -158,7 +163,7 @@ function makeFixture(dir) {
 			return f.sends.filter((s) => s.spec).map((s) => ({ target: s.target.kind, title: s.spec.title, message: s.message, agents: s.spec.agents }));
 		},
 		state() {
-			return JSON.parse(fs.readFileSync(stateFile, "utf8"));
+			return readObserved(store);
 		},
 		/** Ledger keys (the second column), optionally those starting with `prefix`. */
 		ledgerKeys(prefix = "") {
@@ -695,24 +700,23 @@ const HASH = "3".repeat(16);
 
 await check("a then armed on a RESULT version does not fire on its row; the next version fires it", () =>
 	withFixture(async (f) => {
-		const thens = path.join(f.dir, "thens.json");
-		fs.writeFileSync(thens, JSON.stringify([
-			{ row: "7", n: 1, when: "agent-result:alpha", action: "round 2", added: "2026-11-06 14:00", after: 0, generation: GEN, baseline: { version: HASH } },
-		]));
+		saveThens(f.store, (all) => {
+			all.splice(0, all.length, { row: "7", n: 1, when: "agent-result:alpha", action: "round 2", added: "2026-11-06 14:00", after: 0, generation: GEN, baseline: { version: HASH } });
+		});
 		f.watch("alpha", (now, want) => ({ ...partialResult("h-url")(now, want), waiting: true, rhash: HASH, rfile: "/runs/RESULT.md" }));
 		f.tagResults();
 		await f.run();
 		f.now = T0 + 120;
 		await f.run();
 		deepStrictEqual(f.reportedKeys("agents:alpha:result:"), [`agents:alpha:result:${HASH}`], "the version no row reported makes its one row");
-		strictEqual(JSON.parse(fs.readFileSync(thens, "utf8"))[0].fired, undefined, "the RESULT version from before the then is not its answer");
+		strictEqual(readThens(f.store)[0].fired, undefined, "the RESULT version from before the then is not its answer");
 		const next = "4".repeat(16);
 		f.watch("alpha", (now, want) => ({ ...partialResult("h-url")(now, want), waiting: true, rhash: next, rfile: "/runs/RESULT.md" }));
 		f.tagResults();
 		f.now = T0 + 240;
 		await f.run();
 		deepStrictEqual(f.reportedKeys("agents:alpha:result:"), [`agents:alpha:result:${HASH}`, `agents:alpha:result:${next}`], "same status and open, new version: one row");
-		ok(JSON.parse(fs.readFileSync(thens, "utf8"))[0].fired, "the next version fires the then");
+		ok(readThens(f.store)[0].fired, "the next version fires the then");
 		f.now = T0 + 360;
 		await f.run();
 		strictEqual(f.reportedKeys("agents:alpha:result:").length, 2, "the next probe adds nothing");
@@ -803,8 +807,7 @@ await check("the digest goes out as the progress card, built here and sent with 
 		f.watch("alpha", ompLive);
 		f.watch("beta", (now, want) => ({ ...ompLive(now, want), state: "blocked", waiting: true, smtime: now - 45 * 60 }));
 		// Seen before, active 45 min ago: the idle minutes count from the session's last output.
-		fs.mkdirSync(path.join(f.dir, "cursors"), { recursive: true });
-		fs.writeFileSync(path.join(f.dir, "cursors", "agents.json"), JSON.stringify({ watches: { beta: { phase: "asking", at: (T0 - 120) * 1000, by: "probe", active: T0 - 45 * 60 } } }));
+		putCursor(f.store, "observed", { watches: { beta: { phase: "asking", at: (T0 - 120) * 1000, by: "probe", active: T0 - 45 * 60 } } });
 		await f.run();
 		const [card] = f.cards();
 		strictEqual(card.target, "self");
@@ -1380,9 +1383,7 @@ await check("one live row per session: a second row archives the first, a claime
 
 await check("a result row no session was shown yet stays live when the next row of the session comes", () =>
 	withFixture(async (f) => {
-		const cursor = path.join(f.dir, "cursors", "session-push.id");
-		fs.mkdirSync(path.dirname(cursor), { recursive: true });
-		fs.writeFileSync(cursor, "0\n");
+		putCursor(f.store, "session-push", 0);
 		const hash = "d".repeat(16);
 		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true, rmtime: now, rstatus: "done", rhash: hash, rfile: "/runs/RESULT.md" }));
 		await f.run({ noDigest: true });
@@ -1391,7 +1392,7 @@ await check("a result row no session was shown yet stays live when the next row 
 		await f.run({ noDigest: true });
 		deepStrictEqual(f.ledgerKeys("agents:alpha:").sort(), [`agents:alpha:gone:`, `agents:alpha:result:${hash}`].sort(), "delivery has not reached the result row: it stays beside the gone row");
 		const resultId = liveRows(f.store).find((r) => r.key.includes(`:result:${hash}`)).id;
-		fs.writeFileSync(cursor, `${resultId}\n`);
+		putCursor(f.store, "session-push", Number(resultId));
 		f.watch("alpha", (now, want) => ({ ...blocked(false)(now, want), rmtime: T0, rstatus: "done", rhash: hash, rfile: "/runs/RESULT.md" }));
 		for (const at of [240, 360]) {
 			f.now = T0 + at;
@@ -1405,9 +1406,9 @@ await check("a result row no session was shown yet stays live when the next row 
 await check("a probe that recorded a row runs checkThens in the same process", () =>
 	withFixture(async (f) => {
 		fs.writeFileSync(path.join(f.dir, "ledger.tsv"), "id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink\n7\task:row\trow\t2026-11-06 14:00\tcoordinator\task-wayne\tnotify\topen\twayne\t\t\n");
-		fs.writeFileSync(path.join(f.dir, "thens.json"), JSON.stringify([
-			{ row: "7", n: 1, when: "agent-result:alpha", action: "report it", added: "2026-11-06 14:00", after: 0, generation: GEN, baseline: { version: "0".repeat(16) } },
-		]));
+		saveThens(f.store, (all) => {
+			all.splice(0, all.length, { row: "7", n: 1, when: "agent-result:alpha", action: "report it", added: "2026-11-06 14:00", after: 0, generation: GEN, baseline: { version: "0".repeat(16) } });
+		});
 		const hash = "d".repeat(16);
 		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true, rmtime: now, rstatus: "done", rhash: hash, rfile: "/runs/RESULT.md" }));
 		f.tagResults();
@@ -1630,7 +1631,7 @@ await check("agent add prints what it attached to (pid, session, phase, RESULT, 
 		deepStrictEqual(Object.keys(readAgents(f.store)[0]), ["name", "mux", "host", "pane", "result", "goal", "since"]);
 		const seen = f.state().watches.alpha;
 		deepStrictEqual([seen.phase, seen.by, seen.agent], ["idle", "probe", { pid: agentPid, session: "01a1-sess", sessionFile: session, cwd: process.cwd() }]);
-		deepStrictEqual(JSON.parse(fs.readFileSync(path.join(f.dir, "thens.json"), "utf8")).map((t) => [t.action, t.baseline, t.generation]), [["read it and reply", { version }, undefined]]);
+		deepStrictEqual(readThens(f.store).map((t) => [t.action, t.baseline, t.generation]), [["read it and reply", { version }, undefined]]);
 		// A session with no reporter events is still watched, and the print says who watches it.
 		fs.rmSync(eventsFile);
 		match(await inbox(["agent", "add", "alpha", "--mux", "tern", "--pane", "1"], f.store), /\nreporter events of this session on local: 0 \(no reporter has written for it: only the probe watches it\)\nno plan armed$/);
@@ -1642,10 +1643,9 @@ await check("a re-add of the session a name already watches keeps its record; an
 		const p = (pid, session) => async () => ({ ...ompLive(T0, false), agent_pid: pid, session: `/sessions/p/t_${session}.jsonl`, cwd: "/w" });
 		const add = (probe) => addAgent(f.store, { name: "alpha", mux: "tern", pane: "1" }, probe);
 		await add(p(41, "s1"));
-		const records = path.join(f.dir, "cursors", "agents.json");
-		const state = f.state();
-		Object.assign(state.watches.alpha, { phase: "asking", by: "event", digested: "sent" });
-		fs.writeFileSync(records, JSON.stringify(state));
+		await updateObserved(f.store, (state) => {
+			Object.assign(state.watches.alpha, { phase: "asking", by: "event", digested: "sent" });
+		});
 		await add(p(41, "s1"));
 		deepStrictEqual([f.state().watches.alpha.phase, f.state().watches.alpha.digested], ["asking", "sent"], "the same session: what was known of it stays");
 		await add(p(42, "s2"));
@@ -1661,7 +1661,7 @@ await check("stall and turn-end rows carry the session; a stall an older build k
 		await f.run({ noDigest: true });
 		// What the older build made for beta's quiet spell.
 		const stamp = (s) => { const d = new Date(s * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-		reseed(f.store, { archive: `id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink\n1\tagents:beta:${GEN}:stalled:${T0}\tagent beta\t${stamp(T0 + 1800)}\tagents\tagent\tnotify\tdone\t\tno output for 30 min\t\n` });
+		withRows(f.store, (tx) => tx.insert({ key: `agents:beta:${GEN}:stalled:${T0}`, subject: "agent beta", first_seen: stamp(T0 + 1800), source: "agents", tag: "agent", action: "notify", state: "done", owner: "", note: "no output for 30 min", link: "" }, true));
 		f.now = T0 + 31 * 60;
 		await f.run({ noDigest: true });
 		deepStrictEqual(f.ledgerKeys("agents:"), [`agents:alpha:s1:stalled:${T0}`]);

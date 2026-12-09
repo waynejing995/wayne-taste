@@ -38,7 +38,7 @@ export function card(store: InboxStore, rows: Row[], launcher: string): string {
 	const lines = rows.map((r) => {
 		const head = `#${r.id} [${r.action}] ${r.tag}${r.owner ? ` · owner ${r.owner}` : ""}`;
 		const text = [r.subject, r.note, r.link].filter(Boolean).join("\n  ").replace(UNTRUSTED_TAG_RE, `‹$1${UNTRUSTED_TAG}`);
-		// A then row: the action is the coordinator's own promise (thens.json, written only by `inbox then`), so it is
+		// A then row: the action is the coordinator's own promise (thens in state db, written only by `inbox then`), so it is
 		// the instruction; what triggered it (a RESULT line, a run conclusion) stays fenced in the row text.
 		const m = r.source === "then" ? /^then:(\d+)\.(\d+):(fired|remind)$/.exec(r.key ?? "") : null;
 		const then = m && thens.find((t) => t.row === m[1] && t.n === Number(m[2]));

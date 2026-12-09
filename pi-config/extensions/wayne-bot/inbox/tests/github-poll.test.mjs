@@ -15,6 +15,8 @@ import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { pollGithub, REPO_EVENT_KINDS } = await jiti.import("../cli/github/poll.ts");
 const { readCursor, writeCursor } = await jiti.import("../cli/github/cursor.ts");
+const { getCursor } = await jiti.import("../../state/cursors.ts");
+const { tombstoneLine } = await jiti.import("../../state/legacy-import.ts");
 const { AUTO } = await jiti.import("../cli/github/auto-review.ts");
 const { inbox } = await jiti.import("../cli/main.ts");
 const { InboxError } = await jiti.import("../cli/ledger.ts");
@@ -342,7 +344,9 @@ await check("U12: seeds since from cursors/github-prs.since without modifying le
 	const firstAll = calls.find((a) => a.includes("all"));
 	ok(firstAll.includes("updated:>=2026-12-01"), `expected legacy seed date in ${JSON.stringify(firstAll)}`);
 	strictEqual(readCursor(store).prs["o/r"], "2026-12-08T14:00:00Z");
-	strictEqual(readFileSync(legacyFile, "utf8"), legacyBytes);
+	strictEqual(getCursor(store, "github-prs-seed"), "2026-12-01T08:30:00Z");
+	strictEqual(readFileSync(legacyFile, "utf8"), `${tombstoneLine("github-prs.since")}\n`);
+	strictEqual(readFileSync(`${legacyFile}.migrated`, "utf8"), legacyBytes);
 
 	calls.length = 0;
 	const now2 = new Date("2026-12-09T01:00:00Z");

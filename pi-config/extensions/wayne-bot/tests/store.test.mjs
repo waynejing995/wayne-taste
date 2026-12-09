@@ -74,7 +74,8 @@ const { readJobs, runDue, settle, writeJobs, parseStamp } = await jiti.import(".
 const { InboxError, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 import { archived, live } from "../inbox/tests/rows.mjs";
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
-const { checkThens } = await jiti.import("../inbox/cli/thens.ts");
+const { addThen, checkThens } = await jiti.import("../inbox/cli/thens.ts");
+const { getCursor } = await jiti.import("../state/cursors.ts");
 const { AgentTailer } = await jiti.import("../inbox/agents.ts");
 const { BotNotFound, createBot } = await jiti.import("../bots/registry.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
@@ -343,19 +344,19 @@ try {
 			writeFileSync(eventsFile, ev1);
 			await tailerA.poke();
 
-			const curA1 = JSON.parse(readFileSync(storeA.file("cursors", "agent-events.json"), "utf8"));
+			const curA1 = getCursor(storeA, "agent-events");
 			strictEqual(curA1.hosts.local.offset, Buffer.byteLength(ev1));
 
 			const ev2 = JSON.stringify({ v: 1, ts: "2026-12-07T01:01:00.000Z", name: "beta", pid: 202, session: "sb", seq: 1, type: "ask", ask: { id: "q2", kind: "ask", question: "For B?" } }) + "\n";
 			writeFileSync(eventsFile, ev1 + ev2);
 			await tailerB.poke();
 
-			const curB = JSON.parse(readFileSync(storeB.file("cursors", "agent-events.json"), "utf8"));
+			const curB = getCursor(storeB, "agent-events");
 			strictEqual(curB.hosts.local.offset, Buffer.byteLength(ev1 + ev2));
-			strictEqual(JSON.parse(readFileSync(storeA.file("cursors", "agent-events.json"), "utf8")).hosts.local.offset, Buffer.byteLength(ev1), "A's cursor stays separate from B's");
+			strictEqual(getCursor(storeA, "agent-events").hosts.local.offset, Buffer.byteLength(ev1), "A's cursor stays separate from B's");
 
 			await tailerA.poke();
-			const curA2 = JSON.parse(readFileSync(storeA.file("cursors", "agent-events.json"), "utf8"));
+			const curA2 = getCursor(storeA, "agent-events");
 			strictEqual(curA2.hosts.local.offset, Buffer.byteLength(ev1 + ev2));
 
 			const rowsA = live(storeA);
@@ -513,14 +514,8 @@ try {
 					// Arm one at: then per bot firing in the same minute
 					recordDirect(storeA, "ask-wayne", "notify", `seed-a-${seq}`, `SEED-A-${seq}`, "test");
 					recordDirect(storeB, "ask-wayne", "notify", `seed-b-${seq}`, `SEED-B-${seq}`, "test");
-					writeFileSync(
-						storeA.file("thens.json"),
-						JSON.stringify([{ row: "1", n: 1, when: "at:2026-11-10 12:00", action: `THEN-A-${seq}`, added: "2026-11-10 11:00", after: 1 }]),
-					);
-					writeFileSync(
-						storeB.file("thens.json"),
-						JSON.stringify([{ row: "1", n: 1, when: "at:2026-11-10 12:00", action: `THEN-B-${seq}`, added: "2026-11-10 11:00", after: 1 }]),
-					);
+					addThen(storeA, "1", "at:2026-11-10 12:00", `THEN-A-${seq}`);
+					addThen(storeB, "1", "at:2026-11-10 12:00", `THEN-B-${seq}`);
 
 					const observed = { A: new Set(), B: new Set() };
 					const tracked = /(?:^|\/)(wayne-bot\.sqlite|rules\.yaml|thens\.json|cursors\/[^/]+)(?:\.\d+\.tmp|\.tmp)?$/;
@@ -606,7 +601,7 @@ try {
 						await Promise.all([ctxA.idle(), ctxB.idle()]);
 
 						for (const who of ["A", "B"]) {
-							for (const cat of ["wayne-bot.sqlite", "rules.yaml", "thens.json", "cursors"]) {
+							for (const cat of ["wayne-bot.sqlite", "rules.yaml", "cursors"]) {
 								ok(observed[who].has(cat), `bot ${who} missing fs write spy observation for ${cat}; saw ${[...observed[who]].join(",")}`);
 							}
 						}

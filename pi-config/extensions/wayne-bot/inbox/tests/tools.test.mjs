@@ -54,6 +54,8 @@ const fails = (name, params) => call(name, params).then((t) => `succeeded: ${t}`
 const { readAgents } = await jiti.import("../cli/agents.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { LAUNCHER } = await jiti.import("../delivery.ts");
+const { putCursor } = await jiti.import("../../state/cursors.ts");
+const { withWrite } = await jiti.import("../../state/db.ts");
 const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred", process.env.WAYNE_BOTS_DIR);
 const ledger = () => live(store).map((r) => [r.id, r.state, r.owner]);
 const names = () => readAgents(store).map((a) => a.name).sort();
@@ -112,8 +114,7 @@ await check("agent add, ls and close register and drop a session", async () => {
 	const columns = async () => { const line = (await call("inbox_agent_ls", {})).split("\t"); return [line[0], line[1], line[2], line[3], line[4], line.at(-1)]; };
 	deepStrictEqual(await columns(), ["r7", "tern", "local", "42", result, "working"], "the add's own probe is the first observation");
 	// The last column is the phase of the watch's record, as a sensor last wrote it.
-	mkdirSync(join(process.env.WAYNE_INBOX_DIR, "cursors"), { recursive: true });
-	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "cursors", "agents.json"), JSON.stringify({ watches: { r7: { phase: "idle", at: 1, by: "probe" } } }));
+	putCursor(store, "observed", { watches: { r7: { phase: "idle", at: 1, by: "probe" } } });
 	deepStrictEqual(await columns(), ["r7", "tern", "local", "42", result, "idle"]);
 	panes.close("42");
 	const report = await fails("inbox_agent_close", { name: "r7" });
@@ -151,7 +152,9 @@ await check("agent add with the name --help registers a session called --help", 
 
 await check("agent ls keeps the trailing empty fields of its last row", async () => {
 	// No record, so no phase: the row ends in empty fields.
-	rmSync(join(process.env.WAYNE_INBOX_DIR, "cursors", "agents.json"));
+	withWrite(store.root, (db) => {
+		db.prepare("DELETE FROM cursors WHERE bot_slug = ? AND name = 'observed'").run(store.slug);
+	});
 	const line = await call("inbox_agent_ls", {});
 	deepStrictEqual([line.split("\t").length, line.endsWith("\t\t")], [8, true]);
 });

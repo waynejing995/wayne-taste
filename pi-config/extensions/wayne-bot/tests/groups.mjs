@@ -24,6 +24,7 @@ export const groups = [
 	{ label: "state import", script: join(root, "tests", "state-import.test.mjs"), local: false, isolated: true },
 	{ label: "state search", script: join(root, "tests", "state-search.prop.test.mjs"), local: false, isolated: true },
 	{ label: "rows import", script: join(root, "tests", "rows-import.test.mjs"), local: false, isolated: true },
+	{ label: "thens cursors import", script: join(root, "tests", "thens-cursors-import.test.mjs"), local: false, isolated: true },
 	{ label: "bot heartbeat", script: join(root, "tests", "heartbeat.test.mjs"), local: false },
 	{ label: "bot home", script: join(root, "tests", "home.test.mjs"), local: false, isolated: true },
 	{ label: "bot peers", script: join(root, "tests", "peers.test.mjs"), local: false },

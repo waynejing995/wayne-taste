@@ -7,7 +7,7 @@
  * A watch is its omp session: an event reaches the watch whose record holds that session (see `match`), whatever
  * name or pane it was launched with, and the entry's pane follows the session.
  *
- * Only the byte cursors are this file's own state (cursors/agent-events.json `{ hosts }`), so a restart resumes where
+ * Only the byte cursors are this file's own state (cursor `agent-events` `{ hosts }`), so a restart resumes where
  * it stopped. Everything runs through one promise chain: events are handled strictly in order, and a cursor never
  * moves past a line whose row was not recorded. Every entry of agent_watch in rules.yaml is tailed.
  */
@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import YAML from "yaml";
+import { getCursor, putCursor } from "../state/cursors.ts";
 import { followPane, legacyReported, resolveAsks } from "./cli/agents.ts";
 import { readObserved, updateObserved, type Observed } from "./cli/observed.ts";
 import { resultOf } from "./cli/probe.ts";
@@ -87,7 +88,6 @@ export function readEntries(text: string): Entry[] {
 export class AgentTailer {
 	private readonly store: InboxStore;
 	private readonly eventsFile: string;
-	private readonly cursorFile: string;
 	private readonly rulesFile: string;
 	private readonly inbox: Deps["inbox"];
 	private readonly spawn: typeof spawnProcess;
@@ -111,7 +111,6 @@ export class AgentTailer {
 		this.deps = deps;
 		this.store = deps.store;
 		this.eventsFile = path.join(os.homedir(), ".wayne", "inbox", "agent-events.jsonl");
-		this.cursorFile = deps.store.file("cursors", "agent-events.json");
 		this.rulesFile = deps.store.file("rules.yaml");
 		this.inbox = deps.inbox;
 		this.spawn = deps.spawn ?? spawnProcess;
@@ -135,13 +134,8 @@ export class AgentTailer {
 		// Lines queued before a stop were never recorded; the cursor re-reads them.
 		this.local.lines = [];
 		this.local.blocked = false;
-		try {
-			// `names` in a file an older build wrote is not read: the per-watch state is cli/observed.ts now.
-			this.hosts = JSON.parse(fs.readFileSync(this.cursorFile, "utf8")).hosts ?? {};
-		} catch (e) {
-			// A missing cursor is a fresh start (a line read again makes a row the ledger already knows by key); a broken one is not guessed at.
-			if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-		}
+		// `names` in a file an older build wrote is not read: the per-watch state is cli/observed.ts now.
+		this.hosts = getCursor<{ hosts?: Record<string, Cursor> }>(this.store, "agent-events")?.hosts ?? {};
 		this.running = true;
 		this.cursor("local");
 		this.connectedSince.set("local", this.now());
@@ -229,10 +223,7 @@ export class AgentTailer {
 	}
 
 	private save(): void {
-		fs.mkdirSync(path.dirname(this.cursorFile), { recursive: true });
-		const tmp = `${this.cursorFile}.tmp`;
-		fs.writeFileSync(tmp, `${JSON.stringify({ hosts: this.hosts }, null, 2)}\n`);
-		fs.renameSync(tmp, this.cursorFile);
+		putCursor(this.store, "agent-events", { hosts: this.hosts });
 	}
 
 	private async refresh(force = false): Promise<void> {

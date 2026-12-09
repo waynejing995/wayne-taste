@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import YAML from "yaml";
+import { getCursor } from "../../state/cursors.ts";
 import * as db from "../../state/rows.ts";
 import type { SearchState } from "../../state/rows.ts";
 import type { InboxStore } from "./store.ts";
@@ -187,8 +188,7 @@ export function withRulesLock<T>(store: InboxStore, fn: () => T): T {
  */
 export function supersedeSession(store: InboxStore, place: string, keep: string, skip: string[]): string[] {
 	const prefix = `agents:${place}:`;
-	const cursorFile = store.file("cursors", "session-push.id");
-	const delivered = fs.existsSync(cursorFile) ? Number(fs.readFileSync(cursorFile, "utf8").trim()) : Infinity;
+	const delivered = getCursor<number>(store, "session-push") ?? Infinity;
 	return db.withRows(store, (tx) => {
 		// An ask-wayne row is Wayne's question about the session (`done --verdict waiting-user`): it stays until answered.
 		const gone = tx.live().filter((row) => row.source === "agents" && row.tag !== "ask-wayne" && row.key.startsWith(prefix) && row.state === "open" && row.id !== keep && !skip.includes(row.id)

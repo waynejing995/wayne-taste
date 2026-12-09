@@ -12,6 +12,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BIN_DIR, nextFire, onPath, readJobs, writeJobs, type Job } from "./jobs.ts";
+import { getCursor, putCursor } from "../../state/cursors.ts";
+import { ensureBotImported } from "../../state/legacy-import.ts";
 import { maxId } from "../../state/rows.ts";
 import { InboxError, stamp, withRulesLock } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
@@ -35,11 +37,11 @@ export function initInbox(store: InboxStore): string[] {
 		fs.copyFileSync(TEMPLATE, rules, fs.constants.COPYFILE_EXCL);
 		made.push(`created ${rules} from the template`);
 	}
-	const push = store.file("cursors", "session-push.id");
-	if (!fs.existsSync(push)) {
+	ensureBotImported(store);
+	if (getCursor<number>(store, "session-push") === undefined) {
 		const max = maxId(store, "live");
-		fs.writeFileSync(push, `${max}\n`);
-		made.push(`started ${push} at row ${max}`);
+		putCursor(store, "session-push", max);
+		made.push(`started session-push cursor at row ${max}`);
 	}
 	withRulesLock(store, () => {
 		const jobs = readJobs(store);

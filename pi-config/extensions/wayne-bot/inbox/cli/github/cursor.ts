@@ -1,7 +1,7 @@
 /**
- * Versioned per-inbox GitHub poll cursor stored at `cursors/github.json`.
+ * Versioned per-inbox GitHub poll cursor stored in cursor `github` on the state database.
  */
-import * as fs from "node:fs";
+import { getCursor, putCursor } from "../../../state/cursors.ts";
 import { InboxError } from "../ledger.ts";
 import type { InboxStore } from "../store.ts";
 
@@ -17,37 +17,23 @@ function isStringMap(v: unknown): v is Record<string, string> {
 	return Object.values(v).every((item) => typeof item === "string");
 }
 
-/** Read `cursors/github.json`. Missing file -> empty v1 cursor; malformed -> InboxError naming the file. */
-export function readCursor(store: InboxStore): GithubCursor {
-	const file = store.file("cursors", "github.json");
-	let raw: string;
-	try {
-		raw = fs.readFileSync(file, "utf8");
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, prs: {}, events: {} };
-		throw new InboxError(`${file}: ${(e as Error).message}`);
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch (e) {
-		throw new InboxError(`${file}: ${(e as Error).message}`);
-	}
+/** Validate a parsed GitHub cursor value. Throws InboxError naming `where` when invalid. */
+export function validateGithubCursor(parsed: unknown, where: string): GithubCursor {
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-		throw new InboxError(`${file}: expected a JSON object`);
+		throw new InboxError(`${where}: expected a JSON object`);
 	}
 	const obj = parsed as Record<string, unknown>;
 	if (obj.version !== 1) {
-		throw new InboxError(`${file}: unsupported cursor version ${JSON.stringify(obj.version)}, expected 1`);
+		throw new InboxError(`${where}: unsupported cursor version ${JSON.stringify(obj.version)}, expected 1`);
 	}
 	if (!isStringMap(obj.prs)) {
-		throw new InboxError(`${file}: prs must be an object mapping strings to strings`);
+		throw new InboxError(`${where}: prs must be an object mapping strings to strings`);
 	}
 	if (!isStringMap(obj.events)) {
-		throw new InboxError(`${file}: events must be an object mapping strings to strings`);
+		throw new InboxError(`${where}: events must be an object mapping strings to strings`);
 	}
 	if (obj.notifications !== undefined && typeof obj.notifications !== "string") {
-		throw new InboxError(`${file}: notifications must be a string`);
+		throw new InboxError(`${where}: notifications must be a string`);
 	}
 	const out: GithubCursor = {
 		version: 1,
@@ -58,12 +44,20 @@ export function readCursor(store: InboxStore): GithubCursor {
 	return out;
 }
 
-/** Atomically write `cursors/github.json` via `cursors/.github.json.<pid>.tmp`. */
+/** Read GitHub cursor. Missing cursor -> empty v1 cursor; malformed -> InboxError naming the source. */
+export function readCursor(store: InboxStore): GithubCursor {
+	const raw = getCursor<unknown>(store, "github");
+	if (raw === undefined) return { version: 1, prs: {}, events: {} };
+	return validateGithubCursor(raw, store.file("cursors", "github.json"));
+}
+
+/** Store the GitHub cursor in the state database in one transaction. */
 export function writeCursor(store: InboxStore, cursor: GithubCursor): void {
-	const dir = store.file("cursors");
-	fs.mkdirSync(dir, { recursive: true });
-	const file = store.file("cursors", "github.json");
-	const tmp = store.file("cursors", `.github.json.${process.pid}.tmp`);
-	fs.writeFileSync(tmp, `${JSON.stringify(cursor, null, 2)}\n`);
-	fs.renameSync(tmp, file);
+	const out: GithubCursor = {
+		version: 1,
+		prs: { ...cursor.prs },
+		events: { ...cursor.events },
+	};
+	if (cursor.notifications !== undefined) out.notifications = cursor.notifications;
+	putCursor(store, "github", out);
 }

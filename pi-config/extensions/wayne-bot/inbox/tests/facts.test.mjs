@@ -16,6 +16,7 @@ const { readFacts } = await jiti.import("../cli/facts.ts");
 const { stamp, withLock } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { addThen } = await jiti.import("../cli/thens.ts");
+const { saveThens } = await jiti.import("../../state/thens.ts");
 
 let failed = 0;
 let store;
@@ -235,10 +236,9 @@ await check("migration refuses a row whose fired then is still open", async () =
 	const header = "id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink";
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n7\tteams-fact:release-window\tRelease after 19:00\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\twayne\t\t\n`);
 	addThen(store, "7", "at:2099-01-01 00:00", "tell the team", undefined);
-	const { readThens } = await jiti.import("../cli/thens.ts");
-	const [armed] = readThens(store);
-	armed.fired = "2026-11-13 09:10";
-	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "thens.json"), JSON.stringify([armed]));
+	saveThens(store, (all) => {
+		all[0].fired = "2026-11-13 09:10";
+	});
 	const { migrateFacts } = await jiti.import("../cli/facts.ts");
 	try { migrateFacts(store, live(store)); ok(false, "migration archived a row with an open then"); }
 	catch (error) { ok(error instanceof Error && /open then-actions/.test(error.message), error instanceof Error ? error.message : error); }

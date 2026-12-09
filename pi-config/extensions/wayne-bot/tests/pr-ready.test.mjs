@@ -13,6 +13,9 @@ import { live } from "../inbox/tests/rows.mjs";
 const { parseAutoReview } = await jiti.import("../inbox/cli/github/auto-review.ts");
 const { runDue, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { readCursor } = await jiti.import("../inbox/cli/github/cursor.ts");
+const { getCursor } = await jiti.import("../state/cursors.ts");
+const { tombstoneLine } = await jiti.import("../state/legacy-import.ts");
 const { TEMPLATE, missingTools } = await jiti.import("../inbox/cli/setup.ts");
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -532,17 +535,19 @@ await check("watch-prs records one matching review through the inbox launcher", 
 		writeFileSync(join(inboxDir, "cursors", "github-prs.since"), "2000-01-01T00:00:00Z\n");
 		const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 		equal(result.status, 0, result.stdout + result.stderr);
-		const rows = live(openStore(inboxDir, "alfred", join(dir, "bots")));
+		const store = openStore(inboxDir, "alfred", join(dir, "bots"));
+		const rows = live(store);
 		equal(rows.length, 1, result.stdout + result.stderr);
 		const row = rows[0];
 		equal(row.key, "github:o/r#17:review:456");
 		equal(row.tag, "pr-review");
 		equal(row.action, "notify");
-		ok(existsSync(join(inboxDir, "cursors", "github.json")), "cursors/github.json must be written");
-		const cursor = JSON.parse(readFileSync(join(inboxDir, "cursors", "github.json"), "utf8"));
+		const cursor = readCursor(store);
 		equal(cursor.version, 1);
 		ok(typeof cursor.prs["o/r"] === "string" && cursor.prs["o/r"].length > 0, JSON.stringify(cursor));
-		equal(readFileSync(join(inboxDir, "cursors", "github-prs.since"), "utf8"), "2000-01-01T00:00:00Z\n");
+		equal(getCursor(store, "github-prs-seed"), "2000-01-01T00:00:00Z");
+		equal(readFileSync(join(inboxDir, "cursors", "github-prs.since"), "utf8"), `${tombstoneLine("github-prs.since")}\n`);
+		equal(readFileSync(join(inboxDir, "cursors", "github-prs.since.migrated"), "utf8"), "2000-01-01T00:00:00Z\n");
 	});
 });
 await check("watch-prs records a marker-less correction that supersedes an auto-review (TRACE#1614)", () => {

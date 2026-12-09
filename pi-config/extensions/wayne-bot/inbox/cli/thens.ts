@@ -15,11 +15,12 @@
  * `inbox done <row-id>` refuses while a fired then of that row is open (`--force --note <why>` closes them). An unfired then stays armed
  * after its row is done: the obligation is the trigger's, not the row's. A watch is never removed by closing its thens: only `inbox agent close` ends it.
  *
- * State: thens.json in the inbox directory, rewritten whole (tmp + rename) under thens.json.lock. The rows live in
- * inbox.sqlite and thens.json does not change them.
+ * State: `thens` in the state database, updated under `thens.json.lock`. The rows live in the state database too and
+ * `thens` does not change them.
  */
-import * as fs from "node:fs";
 import { keysExist, maxId, readLive, rowsWithKeyPrefix, withRows } from "../../state/rows.ts";
+import { importKind } from "../../state/legacy-import.ts";
+import { listThens, saveThens, THENS_KIND } from "../../state/thens.ts";
 import { clean, InboxError, recordDirect, stamp, withLock } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 import { parseStamp, runProcess } from "./jobs.ts";
@@ -54,23 +55,17 @@ const TRIGGERS: [RegExp, string][] = [
 ];
 
 export function readThens(store: InboxStore): Then[] {
-	const file = store.file("thens.json");
-	try {
-		return JSON.parse(fs.readFileSync(file, "utf8")) as Then[];
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw new InboxError(`${file}: ${(e as Error).message}`);
-	}
+	return listThens(store);
 }
 
 function writeThens(store: InboxStore, thens: Then[]): void {
-	const file = store.file("thens.json");
-	const tmp = `${file}.tmp`;
-	fs.writeFileSync(tmp, `${JSON.stringify(thens, null, 2)}\n`);
-	fs.renameSync(tmp, file);
+	saveThens(store, (all) => {
+		all.splice(0, all.length, ...thens);
+	});
 }
 
 function withThens<T>(store: InboxStore, fn: (thens: Then[], save: () => void) => T): T {
+	importKind(store, THENS_KIND);
 	return withLock(store.file("thens.json.lock"), 2000, () => {
 		const thens = readThens(store);
 		return fn(thens, () => writeThens(store, thens));

@@ -26,6 +26,7 @@ const { inbox } = await jiti.import("../cli/main.ts");
 const jobs = await jiti.import("../cli/jobs.ts");
 const { stamp } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
+const { getCursor } = await jiti.import("../../state/cursors.ts");
 const { receiptInstructions } = await jiti.import("../cli/digest.ts");
 const { createHost } = await jiti.import("../../bots/host.ts");
 const { findBot } = await jiti.import("../../bots/registry.ts");
@@ -657,7 +658,7 @@ await check("setup fills an empty inbox from the template and keeps an existing 
 	ok(out.includes("created") && out.includes("tools: ok"), out);
 	const names = jobs.readJobs(store).map((j) => `${j.name}:${j.enabled === false ? "off" : j.next_fire ? "due" : "?"}`);
 	deepStrictEqual(names, ["agent-probe:due", "github-prs:off", "teams-digest:off"]);
-	strictEqual(readFileSync(join(home, "cursors", "session-push.id"), "utf8"), "0\n");
+	strictEqual(getCursor(store, "session-push"), 0);
 });
 
 await check("setup fails loud naming a missing tool", async () => {

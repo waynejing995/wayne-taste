@@ -4,7 +4,7 @@
  *   node inbox/tests/github-gh.test.mjs
  */
 import { deepStrictEqual, match, ok, rejects, strictEqual, throws } from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createJiti } from "../../tests/host.mjs";
@@ -13,6 +13,7 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { redact } = await jiti.import("../cli/github/redact.ts");
 const { GH_TIMEOUT_MS, ghJson, realGh } = await jiti.import("../cli/github/gh.ts");
 const { readCursor, writeCursor } = await jiti.import("../cli/github/cursor.ts");
+const { getCursor } = await jiti.import("../../state/cursors.ts");
 const { InboxError } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 
@@ -149,10 +150,8 @@ await check("U3: missing cursor -> empty v1; writeCursor then readCursor round-t
 	};
 	writeCursor(store, cursor);
 	deepStrictEqual(readCursor(store), cursor);
-
-	const files = readdirSync(store.file("cursors"));
-	deepStrictEqual(files, ["github.json"]);
-	ok(!files.some((f) => f.includes(".tmp")), "unexpected temp file left behind");
+	deepStrictEqual(getCursor(store, "github"), cursor);
+	ok(!existsSync(store.file("cursors", "github.json")), "cursor must live in state db, not cursors/github.json");
 });
 
 // U4: malformed cursor files throw InboxError naming the file and leave bytes unchanged

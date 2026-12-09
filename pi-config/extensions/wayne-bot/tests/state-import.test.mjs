@@ -6,7 +6,7 @@
  */
 import { deepStrictEqual, ok, strictEqual, throws } from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti } from "./host.mjs";
@@ -16,7 +16,6 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { withBotRead, withRead } = await jiti.import("../state/db.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { InboxError } = await jiti.import("../inbox/cli/ledger.ts");
-const { readCursor, writeCursor } = await jiti.import("../inbox/cli/github/cursor.ts");
 const {
 	importKind,
 	isImported,
@@ -24,6 +23,15 @@ const {
 	rewriteRules,
 	tombstoneLine,
 } = await jiti.import("../state/legacy-import.ts");
+
+function writeLegacyCursor(store, cursor) {
+	const dir = store.file("cursors");
+	mkdirSync(dir, { recursive: true });
+	const file = store.file("cursors", "github.json");
+	const tmp = store.file("cursors", `.github.json.${process.pid}.tmp`);
+	writeFileSync(tmp, `${JSON.stringify(cursor, null, 2)}\n`);
+	renameSync(tmp, file);
+}
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -47,27 +55,6 @@ const TEST_KIND = {
 		const n = payload.a.length + payload.b.length;
 			db.prepare("INSERT INTO meta (k, v) VALUES (?, ?)").run(`test-import:${store.slug}`, String(n));
 		return { items: n };
-	},
-};
-
-/** A test-only cursors kind: the legacy `cursors/github.json`, imported into the cursors table as its raw text. */
-const CURSOR_KIND = {
-	kind: "cursors",
-	locks: ["cursors/github.json.lock"],
-	sources: ["cursors/github.json"],
-	read(store) {
-		const file = store.file("cursors/github.json");
-		if (!existsSync(file)) return null;
-		const text = readFileSync(file, "utf8");
-		// A Wave 1 tombstone is already moved: the kind reads it as absent.
-		if (text.startsWith("# moved to ")) return null;
-		return text;
-	},
-	insert(db, store, payload) {
-		if (payload === null) return { cursors: 0 };
-		db.prepare("INSERT INTO cursors (bot_slug, name, value, updated_at) VALUES (?, ?, ?, ?)")
-			.run(store.slug, "github", payload, new Date().toISOString());
-		return { cursors: 1 };
 	},
 };
 
@@ -109,7 +96,6 @@ function record(store, kind) {
 
 try {
 	registerKind(TEST_KIND);
-	registerKind(CURSOR_KIND);
 
 	await check("U4: import twice inserts nothing the second time, prints nothing, and leaves one bot_imports row", () => {
 		const store = fresh("u4");
@@ -295,9 +281,9 @@ try {
 	await check("U45: an older build that read the cursor before the import renames valid JSON over the tombstone; the next access throws naming the path until the file is deleted, and the DB keeps the imported value", () => {
 		const store = fresh("u45");
 		const cursor = { version: 1, prs: { "o/r": "2026-12-08T12:00:00Z" }, events: {} };
-		writeCursor(store, cursor);
+		writeLegacyCursor(store, cursor);
 		// The older build's reader holds the pre-import cursor: it will rename its next position over whatever is there.
-		deepStrictEqual(readCursor(store), cursor);
+		deepStrictEqual(JSON.parse(readFileSync(store.file("cursors", "github.json"), "utf8")), cursor);
 		// The import runs through a bot-scoped access; github.json becomes a tombstone and the bot is memoized.
 		withBotRead(store, 0, () => 0);
 		strictEqual(readFileSync(store.file("cursors", "github.json"), "utf8"), `${tombstoneLine("github.json")}\n`);
@@ -305,7 +291,7 @@ try {
 		withBotRead(store, 0, () => 0);
 		strictEqual(stderr.length, quiet, "the second access re-imported");
 		// The older build, unaware of the tombstone, renames fresh valid JSON (the legacy writeCursor shape) over it.
-		writeCursor(store, { version: 1, prs: { "o/r": "2026-12-09T12:00:00Z" }, events: {} });
+		writeLegacyCursor(store, { version: 1, prs: { "o/r": "2026-12-09T12:00:00Z" }, events: {} });
 		let thrown;
 		try {
 			withBotRead(store, 0, () => 0);
@@ -318,7 +304,7 @@ try {
 		// With the rebuilt file gone the access succeeds, and the database holds the imported cursor.
 		rmSync(store.file("cursors", "github.json"));
 		const value = withBotRead(store, undefined, (db) => db.prepare("SELECT value FROM cursors WHERE bot_slug = ? AND name = ?").get(store.slug, "github")?.value);
-		strictEqual(value, `${JSON.stringify(cursor, null, 2)}\n`);
+		deepStrictEqual(JSON.parse(value), cursor);
 	});
 
 	await check("U45: an older build that creates a source the import never saw is caught on the next access, without a tombstone having been written", () => {

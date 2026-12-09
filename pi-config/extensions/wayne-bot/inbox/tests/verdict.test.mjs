@@ -5,7 +5,7 @@
  *   node inbox/tests/verdict.test.mjs
  */
 import { deepStrictEqual, match, ok, rejects, strictEqual } from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti } from "../../tests/host.mjs";
@@ -15,6 +15,7 @@ const { inbox } = await jiti.import("../cli/main.ts");
 const { recordAgentRow } = await jiti.import("../cli/agents.ts");
 const { needsVerdict } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
+const { getCursor, putCursor } = await jiti.import("../../state/cursors.ts");
 const { live: liveRows, archived: archivedRows } = await import("./rows.mjs");
 
 const RULES = `agents:
@@ -166,13 +167,12 @@ await check("across a deploy the same last output is still one row: an older tai
 	// sends `agents:<name>:<session>:idle:<n>`. Both name session s1.
 	match(idleRow("agents:n:launch-0001:s1:7", "waiting on I5"), /^do \d+ agent-no-result$/);
 	match(idleRow("agents:n:s1:idle:200", "waiting on I5"), /^skip repeat/);
-	// cursors/agent-said.json as the older build wrote it: the launch id, no session.
-	const file = join(home, "cursors", "agent-said.json");
-	const { said } = JSON.parse(readFileSync(file, "utf8")).n;
-	writeFileSync(file, JSON.stringify({ n: { generation: "launch-0001", said } }));
+	// cursor `agent-said` as the older build wrote it: the launch id, no session.
+	const { said } = getCursor(store, "agent-said").n;
+	putCursor(store, "agent-said", { n: { generation: "launch-0001", said } });
 	match(idleRow("agents:n:s1:idle:300", "waiting on I5"), /^skip repeat/);
 	match(idleRow("agents:n:s1:idle:400", "I5 is back"), /^do \d+ agent-no-result$/);
-	deepStrictEqual(Object.keys(JSON.parse(readFileSync(file, "utf8")).n), ["session", "said"]);
+	deepStrictEqual(Object.keys(getCursor(store, "agent-said").n), ["session", "said"]);
 });
 
 console.log(failed === 0 ? "all green" : `${failed} failed`);

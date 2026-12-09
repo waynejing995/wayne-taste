@@ -8,7 +8,8 @@ import { spawn } from "node:child_process";
 import { deepStrictEqual, match, ok, rejects, strictEqual } from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createJiti } from "../../tests/host.mjs";
 import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 import { fakePanes } from "./pane.mjs";
@@ -21,11 +22,29 @@ fakePanes(process.env.HOME);
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../cli/main.ts");
 const { checkThens, readThens } = await jiti.import("../cli/thens.ts");
+const { saveThens } = await jiti.import("../../state/thens.ts");
 const { sweep } = await jiti.import("../cli/sweep.ts");
 const { closeAgent, killGuard, readAgents, writeAgents } = await jiti.import("../cli/agents.ts");
 const { parseStamp } = await jiti.import("../cli/jobs.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { AgentTailer } = await jiti.import("../agents.ts");
+
+const INBOX_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
+const HOOK = join(INBOX_DIR, "..", "bin", "strip-types.mjs");
+function holdWriteLock(file) {
+	const sqliteUrl = pathToFileURL(join(INBOX_DIR, "cli", "sqlite.ts")).href;
+	const code = `const { openSqlite } = await import(${JSON.stringify(sqliteUrl)});
+const d = openSqlite(process.argv[1]);
+d.exec("BEGIN IMMEDIATE");
+console.log("ready");
+setInterval(() => {}, 1000);`;
+	return new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", code, file], { stdio: ["ignore", "pipe", "pipe"] });
+		child.stdout.on("data", (d) => { if (String(d).includes("ready")) resolve(child); });
+		child.stderr.on("data", (d) => reject(new Error(String(d))));
+		child.on("error", reject);
+	});
+}
 
 const RULES = `github:
   acme/app:
@@ -396,9 +415,16 @@ await check("a failed plan save puts the old registration back", async () => {
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "plan one"], store);
 	const before = readThens(store);
 	const watched = readAgents(store);
-	mkdirSync(join(home, "thens.json.tmp"));
-	await rejects(() => inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:2", "--row", id, "--then", "plan two"], store));
-	rmSync(join(home, "thens.json.tmp"), { recursive: true });
+	const savedWait = process.env.INBOX_LOCK_WAIT_MS;
+	process.env.INBOX_LOCK_WAIT_MS = "50";
+	const holder = await holdWriteLock(join(home, "bots", "wayne-bot.sqlite"));
+	try {
+		await rejects(() => inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:2", "--row", id, "--then", "plan two"], store));
+	} finally {
+		holder.kill("SIGKILL");
+		if (savedWait === undefined) delete process.env.INBOX_LOCK_WAIT_MS;
+		else process.env.INBOX_LOCK_WAIT_MS = savedWait;
+	}
 	deepStrictEqual(readAgents(store), watched, "the old registration is back");
 	deepStrictEqual(readThens(store), before, "the plans are unchanged");
 });
@@ -484,9 +510,9 @@ await check("a then armed on an existing RESULT does not fire on that version an
 	const id = await row();
 	const baseline = "e".repeat(16);
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "the next result", "--result", "/tmp/RESULT.md"], store);
-	const stored = readThens(store);
-	stored.find((t) => t.action === "the next result").baseline = { version: baseline };
-	writeFileSync(join(home, "thens.json"), `${JSON.stringify(stored, null, 2)}\n`);
+	saveThens(store, (all) => {
+		all.find((t) => t.action === "the next result").baseline = { version: baseline };
+	});
 	const same = () => inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${baseline}`, "--subject", "agent fixer", "--note", "RESULT status: done", "--field", "event=result"], store);
 	await same();
 	deepStrictEqual(await checkThens(store, { now: T0 }), [], "the version it was armed on is not the trigger");
@@ -499,14 +525,14 @@ await check("a then armed on an existing RESULT does not fire on that version an
 await check("an old then with generation and a stat-format baseline fires on a new version row, and keeps its generation", async () => {
 	const id = await row();
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "old plan"], store);
-	const stored = readThens(store);
-	Object.assign(stored[0], { generation: "launch-0001", baseline: { version: "1793973600.000000000 1793973600.000000000", said: "done:" } });
-	writeFileSync(join(home, "thens.json"), `${JSON.stringify(stored, null, 2)}\n`);
+	saveThens(store, (all) => {
+		Object.assign(all[0], { generation: "launch-0001", baseline: { version: "1793973600.000000000 1793973600.000000000", said: "done:" } });
+	});
 	deepStrictEqual(await checkThens(store, { now: T0 }), [], "nothing reported yet");
 	await inbox(["add", "--source", "agents", "--place", "fixer", "--key", `agents:fixer:result:${"1".repeat(16)}`, "--subject", "agent fixer", "--note", "RESULT status: partial", "--field", "event=result"], store);
 	await checkThens(store, { now: T0 });
 	ok(thenRows().some((r) => r.note.includes("you owe: old plan")), thenRows().map((r) => r.note).join("\n"));
-	strictEqual(readThens(store)[0].generation, "launch-0001", "a rewrite of thens.json keeps the field it does not read");
+	strictEqual(readThens(store)[0].generation, "launch-0001", "a rewrite of thens keeps the field it does not read");
 });
 
 await check("concurrent agent add and then-done in two processes: neither times out, state stays consistent", async () => {

@@ -1,13 +1,15 @@
 /**
- * What is known about each watched agent session: one record per watch in cursors/agents.json, written by both
- * sensors (the probe, and the event tailer of the m365 inbox extension). Rows are made on a change of the record, by
- * whichever sensor sees it first, so one turn end seen by both is one row.
+ * What is known about each watched agent session: one record per watch in cursor `observed` on the state database,
+ * written by both sensors (the probe, and the event tailer of the m365 inbox extension). Rows are made on a change
+ * of the record, by whichever sensor sees it first, so one turn end seen by both is one row.
  *
- * Every access is a read of the file, and every change a read-modify-write under cursors/agents.json.lock: the probe
+ * Every access reads the cursor, and every change is a read-modify-write under `cursors/agents.json.lock`: the probe
  * is a child process and the tailer lives in the coordinator, so no process may keep a copy in memory.
  */
 import * as fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { getCursor, putCursor } from "../../state/cursors.ts";
+import { ensureBotImported } from "../../state/legacy-import.ts";
 import { InboxError } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 
@@ -39,26 +41,21 @@ export interface ObservedFile {
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 40_000;
 
-/** The records as they are now. A missing file is no observation yet. */
+/** The records as they are now. Absent cursor is no observation yet. */
 export function readObserved(store: InboxStore): ObservedFile {
-	let text: string;
-	try {
-		text = fs.readFileSync(store.file("cursors", "agents.json"), "utf8");
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "ENOENT") return { watches: {} };
-		throw e;
-	}
-	const saved = JSON.parse(text) as Partial<ObservedFile>;
+	const saved = getCursor<Partial<ObservedFile>>(store, "observed");
+	if (!saved) return { watches: {} };
 	return { ...saved, watches: saved.watches ?? {} };
 }
 
 /**
- * One read-modify-write of the records under their lock. `change` edits the file object in place and may record
- * the rows the change owes: when it throws, nothing is saved, so the same change is seen (and owed) again.
+ * One read-modify-write of the records under their lock. `change` edits the state object in place and may await
+ * or record the rows the change owes (no SQLite write transaction is held across `change`); when it throws,
+ * nothing is saved, so the same change is seen (and owed) again.
  */
 export async function updateObserved<T>(store: InboxStore, change: (state: ObservedFile) => T | Promise<T>): Promise<T> {
-	const file = store.file("cursors", "agents.json");
-	const lock = `${file}.lock`;
+	ensureBotImported(store);
+	const lock = store.file("cursors", "agents.json.lock");
 	fs.mkdirSync(store.file("cursors"), { recursive: true });
 	const deadline = Date.now() + LOCK_WAIT_MS;
 	for (;;) {
@@ -77,9 +74,7 @@ export async function updateObserved<T>(store: InboxStore, change: (state: Obser
 	try {
 		const state = readObserved(store);
 		const out = await change(state);
-		const tmp = `${file}.${process.pid}.tmp`;
-		fs.writeFileSync(tmp, `${JSON.stringify(state, null, 1)}\n`);
-		fs.renameSync(tmp, file);
+		putCursor(store, "observed", state);
 		return out;
 	} finally {
 		fs.rmSync(lock, { force: true });

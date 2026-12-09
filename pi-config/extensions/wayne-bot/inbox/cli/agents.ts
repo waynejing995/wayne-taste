@@ -3,7 +3,8 @@
  * bound in the watch's record, cli/observed.ts); the entry's pane is where that session is now.
  */
 import { createHash } from "node:crypto";
-import * as fs from "node:fs";
+import { getCursor, putCursor } from "../../state/cursors.ts";
+import { ensureBotImported } from "../../state/legacy-import.ts";
 import { rowsWithKeyPrefix, readLive, withRows } from "../../state/rows.ts";
 import { addEvent, clean, InboxError, stamp, supersedeSession, withLock, withRulesLock, type AddEvent, type Row } from "./ledger.ts";
 import { agentOf, phaseOf, runProbe, type Probe } from "./probe.ts";
@@ -251,18 +252,17 @@ export function recordAgentRow(store: InboxStore, ev: AddEvent): string {
 	const parts = ev.key.split(":");
 	const session = parts.length < 5 ? "" : parts[3] === "idle" ? parts[2]! : parts[3]!;
 	const hash = createHash("sha256").update(said).digest("hex").slice(0, 16);
-	const file = store.file("cursors", "agent-said.json");
-	return withLock(`${file}.lock`, 2000, () => {
-		const all = (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}) as Record<string, { session?: string; said: string }>;
+	ensureBotImported(store);
+	const lock = store.file("cursors", "agent-said.json.lock");
+	return withLock(lock, 2000, () => {
+		const all = getCursor<Record<string, { session?: string; said: string }>>(store, "agent-said") ?? {};
 		const prev = all[ev.place];
 		// An entry an older build wrote names no session: what it said is compared alone, so a deploy repeats no row.
 		if (prev && (prev.session ?? session) === session && prev.said === hash) return `skip repeat: same last output as the previous no-result row of ${ev.place}`;
 		const out = record(store, ev);
 		if (/^(do|notify) /.test(out)) {
 			all[ev.place] = { session, said: hash };
-			const tmp = `${file}.tmp`;
-			fs.writeFileSync(tmp, JSON.stringify(all, null, 2));
-			fs.renameSync(tmp, file);
+			putCursor(store, "agent-said", all);
 		}
 		return out;
 	});

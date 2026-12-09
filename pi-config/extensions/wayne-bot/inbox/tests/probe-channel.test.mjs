@@ -22,8 +22,10 @@ process.env.HOME = path.join(BOOT_ROOT, "home");
 
 const { addAgent, readAgents } = await import("../cli/agents.ts");
 const { InboxError } = await import("../cli/ledger.ts");
+const { readObserved } = await import("../cli/observed.ts");
 const { probeAgents, teamsSender } = await import("../cli/probe.ts");
 const { openStore } = await import("../cli/store.ts");
+const { putCursor } = await import("../../state/cursors.ts");
 await import("../../bin/strip-types.mjs");
 const { isAgentSend, cursorPath } = await import("pi-ext-m365/teams-digest");
 
@@ -124,7 +126,7 @@ function makeFixture(dir) {
 			fs.writeFileSync(cursorPath(KEY), JSON.stringify({ version: 1, key: KEY, watermark: "1", done: [], threads }));
 		},
 		state() {
-			return JSON.parse(fs.readFileSync(path.join(dir, "cursors", "agents.json"), "utf8"));
+			return readObserved(store);
 		},
 		channelSends() {
 			return f.sends.filter((s) => s.target.kind === "channel");
@@ -301,8 +303,7 @@ try {
 	await check("11. a malformed teams_watch block fails the run cleanly and still prunes removed agents", () =>
 		withFixture(async (f) => {
 			f.watch("xi", ompLive);
-			fs.mkdirSync(path.join(f.dir, "cursors"), { recursive: true });
-			fs.writeFileSync(path.join(f.dir, "cursors", "agents.json"), JSON.stringify({ watches: { gone: { phase: "working", at: 1, by: "probe" }, xi: { phase: "working", at: 1, by: "probe" } } }));
+			putCursor(f.store, "observed", { watches: { gone: { phase: "working", at: 1, by: "probe" }, xi: { phase: "working", at: 1, by: "probe" } } });
 			const rules = YAML.parse(fs.readFileSync(path.join(f.dir, "rules.yaml"), "utf8"));
 			rules.teams_watch.channels[0].channel_id = "";
 			fs.writeFileSync(path.join(f.dir, "rules.yaml"), YAML.stringify(rules));
@@ -338,8 +339,7 @@ try {
 	await check("13. malformed cursor JSON fails loudly via InboxError with 0 sends and still prunes removed agents", () =>
 		withFixture(async (f) => {
 			f.watch("sigma", ompLive);
-			fs.mkdirSync(path.join(f.dir, "cursors"), { recursive: true });
-			fs.writeFileSync(path.join(f.dir, "cursors", "agents.json"), JSON.stringify({ watches: { gone: { phase: "working", at: 1, by: "probe" }, sigma: { phase: "working", at: 1, by: "probe" } } }));
+			putCursor(f.store, "observed", { watches: { gone: { phase: "working", at: 1, by: "probe" }, sigma: { phase: "working", at: 1, by: "probe" } } });
 			fs.writeFileSync(cursorPath(KEY), "{not json");
 			let err;
 			try {

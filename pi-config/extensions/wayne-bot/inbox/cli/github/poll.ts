@@ -4,7 +4,7 @@
  * Each scope polls independently and writes its cursor position only after all
  * of its gh calls and ledger writes succeed.
  */
-import * as fs from "node:fs";
+import { getCursor } from "../../../state/cursors.ts";
 import { addEvent, firstMatch, InboxError, loadRules } from "../ledger.ts";
 import type { InboxStore } from "../store.ts";
 import { isAutoReview, isCorrection, parseAutoReview } from "./auto-review.ts";
@@ -187,13 +187,9 @@ function newestIso(candidates: string[]): string | undefined {
 }
 
 function readLegacySince(store: InboxStore): string | undefined {
-	try {
-		const raw = fs.readFileSync(store.file("cursors", "github-prs.since"), "utf8").trim();
-		return raw || undefined;
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		throw e;
-	}
+	const raw = getCursor<string>(store, "github-prs-seed");
+	const trimmed = typeof raw === "string" ? raw.trim() : "";
+	return trimmed || undefined;
 }
 
 function hasRepoEventRule(rules: { when?: Record<string, unknown> }[]): boolean {

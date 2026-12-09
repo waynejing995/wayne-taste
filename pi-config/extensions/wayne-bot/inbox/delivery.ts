@@ -2,9 +2,9 @@
  * Where inbox delivery keeps its state, shared by every harness that delivers inbox cards (the bot's home session,
  * the MCP server's channel): the ledger, the delivery cursor, and the lease that lets only one of them deliver.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Row } from "./card.ts";
+import { getCursor, putCursor } from "../state/cursors.ts";
 import { readLive } from "../state/rows.ts";
 import { BIN_DIR } from "./cli/jobs.ts";
 import type { InboxStore } from "./cli/store.ts";
@@ -26,18 +26,13 @@ export function readRows(store: InboxStore): Row[] {
 }
 
 export function readCursor(store: InboxStore): number | null {
-	const cursor = store.file("cursors", "session-push.id");
-	if (!fs.existsSync(cursor)) return null;
-	const n = Number(fs.readFileSync(cursor, "utf8").trim());
-	if (!Number.isInteger(n) || n < 0) throw new Error(`${cursor} does not hold a row id`);
+	const n = getCursor<number>(store, "session-push");
+	if (n === undefined) return null;
+	if (typeof n !== "number" || !Number.isInteger(n) || n < 0) throw new Error(`${store.file("cursors", "session-push.id")} does not hold a row id`);
 	return n;
 }
 
 export function writeCursor(store: InboxStore, id: number): void {
-	const cursor = store.file("cursors", "session-push.id");
-	fs.mkdirSync(path.dirname(cursor), { recursive: true });
-	const tmp = `${cursor}.tmp`;
-	fs.writeFileSync(tmp, `${id}\n`);
-	fs.renameSync(tmp, cursor);
+	putCursor(store, "session-push", id);
 }
 
