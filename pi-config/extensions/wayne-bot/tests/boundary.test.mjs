@@ -276,5 +276,76 @@ await check("U19: bin/ files parity, m365/bin absent, template github-prs runs w
 	}
 });
 
+/** The string literal bodies of one JS/TS source. Comments are skipped; a template literal's text counts whole. */
+function stringLiterals(text) {
+	const out = [];
+	for (let i = 0; i < text.length; ) {
+		const c = text[i];
+		if (c === "/" && text[i + 1] === "/") {
+			const end = text.indexOf("\n", i);
+			i = end < 0 ? text.length : end;
+		} else if (c === "/" && text[i + 1] === "*") {
+			const end = text.indexOf("*/", i + 2);
+			i = end < 0 ? text.length : end + 2;
+		} else if (c === '"' || c === "'" || c === "`") {
+			let j = i + 1;
+			while (j < text.length && text[j] !== c) j += text[j] === "\\" ? 2 : 1;
+			out.push(text.slice(i + 1, j));
+			i = j + 1;
+		} else i++;
+	}
+	return out;
+}
+
+/** A SQL statement in uppercase, as the state layer writes it. Prose in lowercase does not match. */
+const SQL_STATEMENT = /\b(?:SELECT\s[^]*?\sFROM\s|INSERT\s+INTO\s|UPDATE\s+\w+\s+SET\s|DELETE\s+FROM\s|CREATE\s+(?:TABLE|INDEX|TRIGGER|VIRTUAL)\s|DROP\s+(?:TABLE|INDEX|TRIGGER)\s|ALTER\s+TABLE\s|PRAGMA\s+\w|BEGIN\s+(?:IMMEDIATE|DEFERRED|EXCLUSIVE|TRANSACTION)\b)/;
+
+await check("U39: SQL statements in string literals appear only under state/ (the detector finds the SQL in state/rows.ts)", () => {
+	const holdsSql = (f) => stringLiterals(readFileSync(f, "utf8")).some((s) => SQL_STATEMENT.test(s));
+	ok(holdsSql(join(WAYNE_BOT, "state", "rows.ts")), "the detector finds no SQL in state/rows.ts");
+	const outside = walkCodeFiles(WAYNE_BOT)
+		.filter((f) => /\.(ts|mjs|js)$/.test(f))
+		.map((f) => f.slice(WAYNE_BOT.length + 1))
+		.filter((rel) => !rel.startsWith("state/") && !rel.split("/").includes("tests"))
+		.filter((rel) => holdsSql(join(WAYNE_BOT, rel)));
+	deepStrictEqual(outside, [], "SQL statements in string literals outside state/");
+});
+
+await check("U40: every bot-scoped table's first primary-key column is bot_slug, NOT NULL; inbox_rows and hints lead every index with it", async () => {
+	const jiti = createJiti(import.meta.url, { interopDefault: true });
+	const { withRead, withWrite } = await jiti.import("../state/db.ts");
+	const root = mkdtempSync(join(tmpdir(), "wayne-bot-u40-"));
+	try {
+		withWrite(root, () => {});
+		const read = (fn) => withRead(root, [], fn);
+		const tables = read((db) =>
+			db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts%'").all().map((r) => r.name),
+		);
+		const columns = (table) => read((db) => db.prepare(`PRAGMA table_info(${table})`).all());
+		const scoped = tables.filter((t) => columns(t).some((c) => c.name === "bot_slug")).sort();
+		deepStrictEqual(
+			scoped,
+			["agent_watches", "bot_imports", "cursors", "hints", "inbox_rows", "pr_watches", "schedule_claims", "schedule_state", "thens"],
+			"the bot-scoped tables",
+		);
+		for (const table of scoped) {
+			strictEqual(Number(columns(table).find((c) => c.name === "bot_slug").notnull), 1, `${table}.bot_slug must be NOT NULL`);
+			if (table === "inbox_rows" || table === "hints") {
+				const indexes = read((db) => db.prepare(`PRAGMA index_list(${table})`).all());
+				ok(indexes.length > 0, `${table} has no index`);
+				for (const index of indexes) {
+					const lead = read((db) => db.prepare(`PRAGMA index_info(${index.name})`).all())[0];
+					strictEqual(lead?.name, "bot_slug", `${table} index ${index.name} does not lead with bot_slug`);
+				}
+			} else {
+				const pk = columns(table).filter((c) => Number(c.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk));
+				strictEqual(pk[0]?.name, "bot_slug", `${table}: first primary-key column must be bot_slug`);
+			}
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
 console.log(failed === 0 ? "\nall green" : `\n${failed} check(s) failed`);
 process.exit(failed === 0 ? 0 : 1);

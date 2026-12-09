@@ -5,9 +5,11 @@
  * State lives under a mkdtemp root (WAYNE_BOTS_DIR and HOME point there); nothing touches ~/.wayne.
  */
 import { deepStrictEqual, ok, strictEqual, throws } from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createJiti } from "./host.mjs";
 import { makeBot } from "./helpers/bot-fixture.mjs";
 
@@ -27,6 +29,46 @@ async function check(label, fn) {
 		failed++;
 		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
 	}
+}
+
+const EXT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const HOOK = join(EXT_ROOT, "bin", "strip-types.mjs");
+const DB_URL = pathToFileURL(join(EXT_ROOT, "state", "db.ts")).href;
+
+/** A child that opens `root` as a writer, then runs one BEGIN IMMEDIATE/COMMIT, once the parent says go. */
+const RACER_CODE = [
+	`const { openState } = await import(${JSON.stringify(DB_URL)});`,
+	"const root = process.argv[1];",
+	'process.stdout.write("ready\\n");',
+	'await new Promise((go) => process.stdin.once("data", go));',
+	"const db = openState(root, { write: true });",
+	'db.exec("BEGIN IMMEDIATE");',
+	'db.exec("COMMIT");',
+	"db.close();",
+].join("\n");
+
+/**
+ * Two children open the same fresh root at once: each signals ready, then the parent releases both together so
+ * their first opens (the WAL switch and the migration) overlap. Resolves with each child's exit status and stderr.
+ */
+function openRace(root) {
+	const children = [0, 1].map(() =>
+		spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", RACER_CODE, root], { stdio: ["pipe", "pipe", "pipe"] }),
+	);
+	const ready = children.map((child) => new Promise((resolve) => child.stdout.once("data", resolve)));
+	const exits = children.map(
+		(child) =>
+			new Promise((resolve, reject) => {
+				let err = "";
+				child.stderr.on("data", (d) => (err += d));
+				child.on("error", reject);
+				child.on("close", (status) => resolve({ status, err }));
+			}),
+	);
+	return Promise.all(ready).then(() => {
+		for (const child of children) child.stdin.end("go\n");
+		return Promise.all(exits);
+	});
 }
 
 const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-state-db-"));
@@ -238,6 +280,13 @@ try {
 			throws(() => cliStore({}), (e) => e instanceof BotConfigError && e.message.includes("no bot profile uses inbox"));
 		} finally {
 			delete process.env.WAYNE_BOT_INBOX;
+		}
+	});
+
+	await check("U1: two processes opening a fresh root at once and running BEGIN IMMEDIATE/COMMIT never fail (30 rounds)", async () => {
+		for (let round = 0; round < 30; round++) {
+			const results = await openRace(join(tmp, `race-${round}`));
+			for (const [i, r] of results.entries()) strictEqual(r.status, 0, `round ${round}, child ${i}: ${r.err.trim()}`);
 		}
 	});
 

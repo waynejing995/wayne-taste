@@ -247,6 +247,8 @@ export function rewriteRules(store: InboxStore, edit: (doc: YAMLDocument) => Rul
 		if (!existsSync(file)) return { lifted: [] };
 		const before = readFileSync(file);
 		const doc = YAML.parseDocument(before.toString("utf8"));
+		// An empty or comment-only rules.yaml holds no runtime list to lift.
+		if (doc.contents === null) return { lifted: [] };
 		const nodes = () => JSON.stringify(doc.toJS());
 		const beforeNodes = nodes();
 		const result = edit(doc);

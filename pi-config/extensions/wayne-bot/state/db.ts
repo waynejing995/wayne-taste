@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { botsRoot } from "../bots/registry.ts";
+import { withLock } from "../inbox/cli/ledger.ts";
 import { openSqlite, type SqlValue, type SqliteDb, type SqliteStatement } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 
@@ -221,6 +222,32 @@ function migrate(db: SqliteDb): void {
 	}
 }
 
+/** Lock file that serializes the first open of a fresh database file. */
+const INIT_LOCK = "wayne-bot.sqlite.init.lock";
+
+/**
+ * A writer's first open of a file not yet in WAL: the switch and the migration run under one advisory lock. The
+ * journal-mode switch takes an exclusive lock the busy handler does not wait for, so two fresh opens raced on it
+ * and the loser failed at once. A connection that finds WAL already set skips the lock; `migrate` re-reads under
+ * BEGIN IMMEDIATE.
+ */
+function initialize(db: SqliteDb, root: string, busyTimeoutMs: number): void {
+	if (journalMode(db) === "wal") {
+		migrate(db);
+		return;
+	}
+	mapped(() =>
+		withLock(join(root, INIT_LOCK), busyTimeoutMs, () => {
+			if (journalMode(db) !== "wal") db.exec("PRAGMA journal_mode=WAL");
+			migrate(db);
+		}),
+	);
+}
+
+function journalMode(db: SqliteDb): string {
+	return String(Object.values(db.prepare("PRAGMA journal_mode").get() ?? {})[0]);
+}
+
 /**
  * A connection to the state database. A writer creates the root and the file, switches to WAL and migrates; a read
  * of a missing file, or of one whose schema a concurrent writer is still creating (`user_version` 0), gets
@@ -243,10 +270,7 @@ export function openState(root: string, opts: { write: boolean; busyTimeoutMs?: 
 			db.close();
 			return undefined;
 		}
-		if (opts.write) {
-			db.exec("PRAGMA journal_mode=WAL");
-			migrate(db);
-		}
+		if (opts.write) initialize(db, root, busy);
 		return db;
 	} catch (e) {
 		db.close();
