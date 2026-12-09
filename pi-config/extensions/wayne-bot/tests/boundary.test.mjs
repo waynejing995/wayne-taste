@@ -85,14 +85,15 @@ await check("U21 (board): no file under board/ imports bots/home or pi-ext-m365"
 	}
 });
 
-await check("U33: inbox SQL lives only in inbox/cli/db.ts; no static node:sqlite import under inbox/ or mcp/ production code", () => {
+await check("U33: inbox SQL lives only in inbox/cli/db.ts across extension production code; no static node:sqlite import under inbox/ or mcp/ production code", () => {
 	const production = (f) => !f.split("/").includes("tests") && !f.includes("/node_modules/");
-	const files = [...walkCodeFiles(join(WAYNE_BOT, "inbox")), ...walkCodeFiles(join(WAYNE_BOT, "mcp"))].filter(production);
+	const all = walkCodeFiles(WAYNE_BOT).filter(production);
+	const scoped = [...walkCodeFiles(join(WAYNE_BOT, "inbox")), ...walkCodeFiles(join(WAYNE_BOT, "mcp"))].filter(production);
 	for (const needle of ["rows_fts", "INSERT INTO rows", "UPDATE rows", "CREATE TABLE IF NOT EXISTS rows"]) {
-		const holders = files.filter((f) => readFileSync(f, "utf8").includes(needle));
+		const holders = all.filter((f) => readFileSync(f, "utf8").includes(needle));
 		deepStrictEqual(holders, [join(WAYNE_BOT, "inbox", "cli", "db.ts")], `inbox SQL needle '${needle}' lives outside inbox/cli/db.ts`);
 	}
-	for (const f of files) {
+	for (const f of scoped) {
 		const text = readFileSync(f, "utf8");
 		ok(!/^\s*import\s[^;]*["']node:sqlite["']/m.test(text), `${f} imports node:sqlite statically`);
 	}

@@ -4,7 +4,7 @@
  * the busy-lock error.
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -428,6 +428,26 @@ await check("U31: a writer that waits past the busy timeout raises the driver's 
 	} finally {
 		if (saved === undefined) delete process.env.INBOX_LOCK_WAIT_MS;
 		else process.env.INBOX_LOCK_WAIT_MS = saved;
+		await new Promise((resolve) => {
+			holder.once("exit", resolve);
+			holder.kill();
+		});
+	}
+});
+
+await check("U31: bin/inbox exits 1 with Error: database is locked and no stack trace while another process holds the write lock", async (dir, store) => {
+	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv([row({ id: "1", key: "seed" })]));
+	db.readLive(store);
+	const holder = await holdWriteLock(path.join(dir, "inbox.sqlite"));
+	const env = { ...process.env, WAYNE_BOT_INBOX: dir, INBOX_LOCK_WAIT_MS: "200" };
+	try {
+		const res = spawnSync(path.join(INBOX, "..", "bin", "inbox"), ["ask", "--key", "k", "x"], { env });
+		strictEqual(res.status, 1, res.stderr.toString());
+		const stderr = res.stderr.toString();
+		ok(stderr.startsWith("Error: "), stderr);
+		ok(stderr.includes("database is locked"), stderr);
+		ok(!stderr.includes("\n    at "), stderr);
+	} finally {
 		await new Promise((resolve) => {
 			holder.once("exit", resolve);
 			holder.kill();
