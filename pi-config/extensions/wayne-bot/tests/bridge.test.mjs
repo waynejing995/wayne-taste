@@ -43,7 +43,7 @@ for (const slug of ["alfred", "trace-dev"]) {
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { HOST_NAME, newToken, storeTokenHash } = await jiti.import("../remote/tokens.ts");
 const { BotConfigError, SLUG, listBots } = await jiti.import("../bots/registry.ts");
-const { openBoard, pendingWakes } = await jiti.import("../board/store.ts");
+const { openBoard, pendingWakes } = await jiti.import("../state/board.ts");
 const {
 	BridgeRefusal,
 	DEFAULT_PORT,
@@ -623,10 +623,10 @@ try {
 	});
 
 	await check("U12: ask creates waiting card, sets reply-to + mention, wakes alfred once, validates to and card/title", async () => {
-		// Reset board sqlite so card 1 is fresh for U12.
-		rmSync(join(root, "board.sqlite"), { force: true });
-		rmSync(join(root, "board.sqlite-wal"), { force: true });
-		rmSync(join(root, "board.sqlite-shm"), { force: true });
+		// Reset wayne-bot sqlite so card 1 is fresh for U12.
+		rmSync(join(root, "wayne-bot.sqlite"), { force: true });
+		rmSync(join(root, "wayne-bot.sqlite-wal"), { force: true });
+		rmSync(join(root, "wayne-bot.sqlite-shm"), { force: true });
 
 		const srv = await serveBridge({
 			port: 0,

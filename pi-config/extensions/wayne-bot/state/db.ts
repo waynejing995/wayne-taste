@@ -24,7 +24,7 @@ export interface BotScope {
 export const SCHEMA_VERSION = 1;
 
 /** Schema v1. Additive changes bump the version; a newer `user_version` is read, never downgraded. */
-const SCHEMA_V1 = `
+export const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_imports (
 	bot_slug TEXT NOT NULL,

@@ -36,7 +36,7 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { configureHome, syncHome, homeBot, homeError, tick, onAgentEnd, releaseHome, setCompacting } = await jiti.import("../bots/home.ts");
 const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { ringBell, listenBell } = await jiti.import("../board/bell.ts");
-const { openBoard, createCard, updateCard, addComment, pendingWakes } = await jiti.import("../board/store.ts");
+const { openBoard, createCard, updateCard, addComment, pendingWakes } = await jiti.import("../state/board.ts");
 const { listOwners } = await jiti.import("pi-ext-m365/lease");
 
 const BOTS = new Set(["alfred", "trace-dev"]);
@@ -110,7 +110,7 @@ configureHome({
 /** Stop any binding, drop the board file, and clear the send log: each check starts with no home, no rows, no sends. */
 function reset() {
 	releaseHome();
-	for (const suffix of ["", "-wal", "-shm"]) rmSync(join(root, "board.sqlite" + suffix), { force: true });
+	for (const suffix of ["", "-wal", "-shm"]) rmSync(join(root, "wayne-bot.sqlite" + suffix), { force: true });
 	sent = [];
 	failNextSend = false;
 }

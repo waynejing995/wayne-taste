@@ -8,12 +8,13 @@
  */
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import YAML, { type Document as YAMLDocument } from "yaml";
+import { botsRoot } from "../bots/registry.ts";
 import { InboxError, ledgerLockWaitMs, parseYaml, stamp, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
 import { openSqlite, type SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { setBotImportHook, withRead, withWrite } from "./db.ts";
+import { openState, setBotImportHook, withRead, withWrite } from "./db.ts";
 
 export type ImportKind = "rows" | "thens" | "cursors" | "agents" | "schedule" | "prs";
 
@@ -105,7 +106,7 @@ function step(opts: ImportOpts | undefined, name: ImportStep, file?: string): vo
 }
 
 /** A source that is a SQLite file, so the import must fold its WAL before reading it. */
-function isSqliteFile(file: string): boolean {
+export function isSqliteFile(file: string): boolean {
 	if (!existsSync(file)) return false;
 	const fd = openSync(file, "r");
 	try {
@@ -379,6 +380,141 @@ export function assertNoStrayRuntime(store: InboxStore): void {
 	if (stray.length === 0) return;
 	const key = stray[0];
 	throw new InboxError(`${file}: ${key} holds runtime state written by an older build; re-add each agent watch with \`inbox agent add\` (or drop it) and delete the key; compare with rules.yaml.migrated`);
+}
+
+export interface BoardImportReport {
+	inserted: boolean;
+	counts: { cards: number; comments: number; events: number; wakes: number };
+	sha256: string;
+}
+
+interface BoardImportRecord {
+	at: string;
+	sha256: string;
+	bytes: number;
+	counts: { cards: number; comments: number; events: number; wakes: number };
+}
+
+function boardImportRecord(root: string, busyTimeoutMs?: number): BoardImportRecord | undefined {
+	return withRead(
+		root,
+		undefined,
+		(db) => {
+			const row = db.prepare("SELECT v FROM meta WHERE k = 'board_import'").get();
+			return row ? (JSON.parse(String(row.v)) as BoardImportRecord) : undefined;
+		},
+		{ busyTimeoutMs },
+	);
+}
+
+/**
+ * Import `<root>/board.sqlite` once into `wayne-bot.sqlite`, preserving all IDs and `sqlite_sequence`,
+ * then fence it with `.migrated` and a tombstone. If already committed but not yet fenced, finishes the
+ * fence without importing again. Missing legacy file records nothing.
+ */
+export function importLegacyBoard(
+	root = botsRoot(),
+	opts?: ImportOpts & { busyTimeoutMs?: number },
+): BoardImportReport | undefined {
+	const legacy = join(root, "board.sqlite");
+	if (sourceMoved(legacy)) return undefined;
+	const existing = boardImportRecord(root, opts?.busyTimeoutMs);
+	if (existing) {
+		fenceSource(legacy, existing.sha256, opts);
+		return { inserted: false, counts: existing.counts, sha256: existing.sha256 };
+	}
+	if (!isSqliteFile(legacy)) return undefined;
+	return withLock(`${legacy}.lock`, ledgerLockWaitMs(), () => {
+		if (sourceMoved(legacy)) return undefined;
+		const lockedExisting = boardImportRecord(root, opts?.busyTimeoutMs);
+		if (lockedExisting) {
+			fenceSource(legacy, lockedExisting.sha256, opts);
+			return { inserted: false, counts: lockedExisting.counts, sha256: lockedExisting.sha256 };
+		}
+		if (!isSqliteFile(legacy)) return undefined;
+		detachLegacySqlite(legacy);
+		const bytes = readFileSync(legacy);
+		const sha = sha256(bytes);
+		step(opts, "before-commit");
+		let inserted = false;
+		let counts = { cards: 0, comments: 0, events: 0, wakes: 0 };
+		let recordedSha = sha;
+		const db = openState(root, { write: true, busyTimeoutMs: opts?.busyTimeoutMs }) as SqliteDb;
+		try {
+			db.prepare("ATTACH DATABASE ? AS legacy_board").run(legacy);
+			try {
+				db.exec("BEGIN IMMEDIATE");
+				try {
+					const again = db.prepare("SELECT v FROM meta WHERE k = 'board_import'").get();
+					if (again) {
+						const rec = JSON.parse(String(again.v)) as BoardImportRecord;
+						counts = rec.counts;
+						recordedSha = rec.sha256;
+					} else {
+						const cards = db
+							.prepare(
+								"INSERT INTO board_cards (id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at) SELECT id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at FROM legacy_board.cards",
+							)
+							.run().changes;
+						const comments = db
+							.prepare(
+								"INSERT INTO board_comments (id, card_id, author, body, mentions, created_at) SELECT id, card_id, author, body, mentions, created_at FROM legacy_board.comments",
+							)
+							.run().changes;
+						const events = db
+							.prepare(
+								"INSERT INTO board_events (id, card_id, kind, actor, comment_id, payload, created_at) SELECT id, card_id, kind, actor, comment_id, payload, created_at FROM legacy_board.board_events",
+							)
+							.run().changes;
+						const wakes = db
+							.prepare(
+								"INSERT INTO board_wakes (id, event_id, target_bot, card_id, created_at, delivered_at) SELECT id, event_id, target_bot, card_id, created_at, delivered_at FROM legacy_board.wakes",
+							)
+							.run().changes;
+						const hasLegacySeq =
+							db.prepare("SELECT name FROM legacy_board.sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").get() !== undefined;
+						for (const [oldTable, newTable] of [
+							["cards", "board_cards"],
+							["comments", "board_comments"],
+							["board_events", "board_events"],
+							["wakes", "board_wakes"],
+						] as const) {
+							const legacySeq = hasLegacySeq
+								? Number(db.prepare("SELECT seq FROM legacy_board.sqlite_sequence WHERE name = ?").get(oldTable)?.seq ?? 0)
+								: 0;
+							const maxId = Number(db.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM main.${newTable}`).get()?.m ?? 0);
+							const seq = Math.max(legacySeq, maxId);
+							if (seq > 0) {
+								db.prepare("DELETE FROM main.sqlite_sequence WHERE name = ?").run(newTable);
+								db.prepare("INSERT INTO main.sqlite_sequence (name, seq) VALUES (?, ?)").run(newTable, seq);
+							}
+						}
+						counts = { cards, comments, events, wakes };
+						const record: BoardImportRecord = {
+							at: stamp(new Date(), true),
+							sha256: sha,
+							bytes: bytes.length,
+							counts,
+						};
+						db.prepare("INSERT INTO meta (k, v) VALUES ('board_import', ?)").run(JSON.stringify(record));
+						inserted = true;
+					}
+					db.exec("COMMIT");
+				} catch (e) {
+					db.exec("ROLLBACK");
+					throw e;
+				}
+			} finally {
+				db.exec("DETACH DATABASE legacy_board");
+			}
+		} finally {
+			db.close();
+		}
+		step(opts, "after-commit");
+		if (inserted) process.stderr.write(`imported board: ${countsText(counts)}\n`);
+		fenceSource(legacy, recordedSha, opts);
+		return { inserted, counts, sha256: recordedSha };
+	});
 }
 
 setBotImportHook(ensureBotImported);

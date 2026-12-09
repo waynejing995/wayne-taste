@@ -81,20 +81,20 @@ try {
 		}
 
 		const jiti = createJiti(import.meta.url, { interopDefault: true });
-		const { openBoard } = await jiti.import("../board/store.ts");
+		const { openBoard } = await jiti.import("../state/board.ts");
 		const db = openBoard({ root: env.WAYNE_BOTS_DIR, busyTimeoutMs: 5000, create: false });
 		ok(db, "the board file is missing after 90 mutations");
 		try {
 			const count = (sql) => Number(db.prepare(sql).get().n);
-			strictEqual(count("SELECT COUNT(*) AS n FROM cards"), 30, "cards");
-			strictEqual(count("SELECT COUNT(*) AS n FROM comments"), 30, "comments");
+			strictEqual(count("SELECT COUNT(*) AS n FROM board_cards"), 30, "board_cards");
+			strictEqual(count("SELECT COUNT(*) AS n FROM board_comments"), 30, "board_comments");
 			strictEqual(count("SELECT COUNT(*) AS n FROM board_events"), 90, "board_events");
-			strictEqual(count("SELECT COUNT(*) AS n FROM wakes"), 120, "wakes");
-			strictEqual(count("SELECT COUNT(DISTINCT event_id || ':' || target_bot) AS n FROM wakes"), 120, "(event_id, target_bot) pairs");
+			strictEqual(count("SELECT COUNT(*) AS n FROM board_wakes"), 120, "board_wakes");
+			strictEqual(count("SELECT COUNT(DISTINCT event_id || ':' || target_bot) AS n FROM board_wakes"), 120, "(event_id, target_bot) pairs");
 			// Wake math per kind: create 30 (owner), status 30 (owner), comment 60 (owner + mentioned third bot).
 			deepStrictEqual(
 				db
-					.prepare("SELECT e.kind AS kind, COUNT(w.id) AS n FROM wakes w JOIN board_events e ON e.id = w.event_id GROUP BY e.kind ORDER BY kind")
+					.prepare("SELECT e.kind AS kind, COUNT(w.id) AS n FROM board_wakes w JOIN board_events e ON e.id = w.event_id GROUP BY e.kind ORDER BY kind")
 					.all()
 					.map((r) => ({ ...r })),
 				[

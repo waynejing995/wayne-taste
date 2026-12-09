@@ -65,16 +65,20 @@ await check("U21: m365 code has zero wayne-bot references", () => {
 	}
 });
 
-await check("U21 (board): only board/store.ts contains the board SQL (board_events, INSERT INTO wakes, UPDATE wakes, CREATE TABLE)", () => {
+await check("U21 (board): only state/board.ts contains the board SQL (board_events, INSERT INTO board_wakes, UPDATE board_wakes)", () => {
 	const files = [
 		...walkCodeFiles(join(WAYNE_BOT, "board")),
+		join(WAYNE_BOT, "state", "board.ts"),
 		join(WAYNE_BOT, "mcp", "board.ts"),
 		join(WAYNE_BOT, "bots", "home.ts"),
 		join(WAYNE_BOT, "index.ts"),
 	];
-	for (const needle of ["board_events", "INSERT INTO wakes", "UPDATE wakes", "CREATE TABLE"]) {
+	for (const needle of ["board_events", "INSERT INTO board_wakes", "UPDATE board_wakes"]) {
 		const holders = files.filter((f) => readFileSync(f, "utf8").includes(needle));
-		deepStrictEqual(holders, [join(WAYNE_BOT, "board", "store.ts")], `board SQL needle '${needle}' lives outside board/store.ts`);
+		deepStrictEqual(holders, [join(WAYNE_BOT, "state", "board.ts")], `board SQL needle '${needle}' lives outside state/board.ts`);
+	}
+	for (const f of files) {
+		ok(!readFileSync(f, "utf8").includes("CREATE TABLE"), `CREATE TABLE lives outside state/db.ts: ${f}`);
 	}
 });
 

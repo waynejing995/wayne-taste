@@ -6,7 +6,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import type { BellReply } from "./bell.ts";
-import { markDelivered, pendingWakes, type PendingWake } from "./store.ts";
+import { markDelivered, pendingWakes, type PendingWake } from "../state/board.ts";
 
 export type WakeSend = (
 	message: { customType: "board-wake"; content: string; display: true; details: { wakeIds: number[]; eventIds: number[]; cardIds: number[] } },

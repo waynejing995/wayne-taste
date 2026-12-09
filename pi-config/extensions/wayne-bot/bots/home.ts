@@ -13,7 +13,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { claim, describeOwner, type WatchLease } from "pi-ext-m365/lease";
 import { listenBell, type BellReply } from "../board/bell.ts";
-import { openBoard } from "../board/store.ts";
+import { openBoard } from "../state/board.ts";
 import { drainWakes, wakeIdsInBranch } from "../board/wake.ts";
 import { setStatusPart } from "../core/status-row.ts";
 import { card, type Row } from "../inbox/card.ts";

@@ -38,7 +38,7 @@ const ompMissing = Boolean(ompOk.error || ompOk.status !== 0);
 
 const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-bridge-smoke-"));
 const home = join(tmp, "home"); // coordinator HOME (bridge, board, token store)
-const bots = join(tmp, "bots"); // WAYNE_BOTS_DIR: bot profiles + board.sqlite + token hashes
+const bots = join(tmp, "bots"); // WAYNE_BOTS_DIR: bot profiles + wayne-bot.sqlite + token hashes
 const remoteHome = join(tmp, "remote-home"); // the remote host's HOME (remote-board, token file)
 const sessions = join(tmp, "sessions");
 const agentDir = join(tmp, "omp-agent");
@@ -284,7 +284,7 @@ async function settle(cardId) {
 // ---- board modules, loaded the way pi loads them ----
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { openBoard, pendingWakes } = await jiti.import("../board/store.ts");
+const { openBoard, pendingWakes } = await jiti.import("../state/board.ts");
 const { drainWakes, wakeIdsInBranch } = await jiti.import("../board/wake.ts");
 const { listenBell } = await jiti.import("../board/bell.ts");
 

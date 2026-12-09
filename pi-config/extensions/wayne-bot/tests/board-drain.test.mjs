@@ -17,7 +17,7 @@ delete process.env.WAYNE_BOT;
 mkdirSync(process.env.HOME, { recursive: true });
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { openBoard, createCard, updateCard, addComment, pendingWakes, markDelivered } = await jiti.import("../board/store.ts");
+const { openBoard, createCard, updateCard, addComment, pendingWakes, markDelivered } = await jiti.import("../state/board.ts");
 const { renderWake, wakeIdsInBranch, drainWakes } = await jiti.import("../board/wake.ts");
 
 const BOTS = new Set(["alfred", "trace-dev"]);
@@ -167,7 +167,7 @@ try {
 			db.prepare("INSERT INTO board_events (card_id, kind, actor, comment_id, payload, created_at) VALUES (?, 'future', 'trace-dev', NULL, '{}', ?)").run(cardId, at).lastInsertRowid,
 		);
 		const wakeId = Number(
-			db.prepare("INSERT INTO wakes (event_id, target_bot, card_id, created_at) VALUES (?, 'alfred', ?, ?)").run(eventId, cardId, at).lastInsertRowid,
+			db.prepare("INSERT INTO board_wakes (event_id, target_bot, card_id, created_at) VALUES (?, 'alfred', ?, ?)").run(eventId, cardId, at).lastInsertRowid,
 		);
 
 		const rows = pendingWakes(db, "alfred");

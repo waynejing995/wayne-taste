@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import * as http from "node:http";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { extractMentions } from "../board/store.ts";
+import { extractMentions } from "../state/board.ts";
 import { SLUG } from "../bots/registry.ts";
 import { hostForToken } from "./tokens.ts";
 

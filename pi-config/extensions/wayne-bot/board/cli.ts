@@ -1,5 +1,5 @@
 /**
- * `board`: the local board command line — create, list, show, update and comment over board/store.ts (see ../bin/board).
+ * `board`: the local board command line — create, list, show, update and comment over state/board.ts (see ../bin/board).
  *
  * Every command returns its stdout text. A usage or data error throws BoardError: `main` prints `Error: <message>` on
  * stderr and exits 1, and nothing is written, because every argument is checked before the write transaction opens.
@@ -9,7 +9,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { BotConfigError, listBots } from "../bots/registry.ts";
 import { type RingOutcome, ringBell } from "./bell.ts";
-import { addComment, BoardError, CARD_STATUSES, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, wakeDelivered } from "./store.ts";
+import { addComment, BoardError, CARD_STATUSES, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, wakeDelivered } from "../state/board.ts";
 
 const BUSY_TIMEOUT_MS = 5000;
 const USAGE = "Usage: board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, list, show, update, comment";

@@ -26,7 +26,7 @@ mkdirSync(process.env.HOME, { recursive: true });
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { bellName } = await jiti.import("../board/bell.ts");
-const { boardPath, openBoard, wakeDelivered } = await jiti.import("../board/store.ts");
+const { openBoard, wakeDelivered } = await jiti.import("../state/board.ts");
 
 const root = process.env.WAYNE_BOTS_DIR;
 for (const slug of ["alfred", "trace-dev"]) {
@@ -64,7 +64,7 @@ function board(args, { author, env = {} } = {}) {
 function counts() {
 	const db = openBoard({ root, busyTimeoutMs: 5000, create: false });
 	const n = (t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;
-	const out = { cards: n("cards"), comments: n("comments"), events: n("board_events"), wakes: n("wakes") };
+	const out = { cards: n("board_cards"), comments: n("board_comments"), events: n("board_events"), wakes: n("board_wakes") };
 	db.close();
 	return out;
 }

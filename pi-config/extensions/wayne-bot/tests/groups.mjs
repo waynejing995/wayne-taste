@@ -53,6 +53,7 @@ export const groups = [
 	{ label: "turn", script: join(root, "tests", "turn.test.mjs"), local: false, isolated: true },
 	{ label: "board bell", script: join(root, "tests", "board-bell.test.mjs"), local: false, isolated: true },
 	{ label: "board store", script: join(root, "tests", "board-store.test.mjs"), local: false },
+	{ label: "board import", script: join(root, "tests", "board-import.test.mjs"), local: false, isolated: true },
 	{ label: "board drain", script: join(root, "tests", "board-drain.test.mjs"), local: false },
 	{ label: "board cli local", script: join(root, "tests", "board-cli-local.test.mjs"), local: false, isolated: true },
 	{ label: "board tools", script: join(root, "tests", "board-tools.test.mjs"), local: false, isolated: true },

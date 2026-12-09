@@ -23,9 +23,10 @@ process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
 delete process.env.WAYNE_BOT;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const store = await jiti.import("../board/store.ts");
+const store = await jiti.import("../state/board.ts");
+const { stateDbPath } = await jiti.import("../state/db.ts");
 const {
-	BoardError, boardPath, openBoard, extractMentions,
+	BoardError, openBoard, extractMentions,
 	createCard, updateCard, addComment,
 	listCards, showCard, pendingWakes, markDelivered, wakeDelivered,
 } = store;
@@ -53,8 +54,9 @@ async function check(label, fn) {
 
 try {
 	await check("U1: open creates schema v1 in WAL; card and comment read back with arrays intact", () => {
-		strictEqual(boardPath("/x"), "/x/board.sqlite");
-		strictEqual(boardPath(), join(process.env.WAYNE_BOTS_DIR, "board.sqlite"));
+		strictEqual(stateDbPath("/x"), "/x/wayne-bot.sqlite");
+		strictEqual(stateDbPath(), join(process.env.WAYNE_BOTS_DIR, "wayne-bot.sqlite"));
+		strictEqual(store.boardPath, undefined);
 		strictEqual(openBoard({ root: join(tmp, "missing"), busyTimeoutMs: 100, create: false }), undefined);
 		const { db } = freshBoard();
 		const change = createCard(db, BOTS, "trace-dev", { title: "Fix CI flake", owner: "alfred", watchers: ["engai"], links: ["JIRA-1", "PR-9"], summary: "keep an eye" });
@@ -83,9 +85,9 @@ try {
 		const { db } = freshBoard();
 		createCard(db, BOTS, "alfred", { title: "a" });
 		addComment(db, BOTS, "alfred", 1, "hello");
-		throws(() => db.exec("UPDATE comments SET body='x'"), /comments are append-only/);
-		throws(() => db.exec("DELETE FROM comments"), /comments are append-only/);
-		throws(() => db.exec("INSERT INTO cards (title, status, created_by, created_at, updated_at) VALUES ('x', 'blocked', 'a', 't', 't')"), /CHECK/i);
+		throws(() => db.exec("UPDATE board_comments SET body='x'"), /comments are append-only/);
+		throws(() => db.exec("DELETE FROM board_comments"), /comments are append-only/);
+		throws(() => db.exec("INSERT INTO board_cards (title, status, created_by, created_at, updated_at) VALUES ('x', 'blocked', 'a', 't', 't')"), /CHECK/i);
 		throws(() => updateCard(db, BOTS, "alfred", 1, { status: "blocked" }), BoardError);
 		throws(() => createCard(db, BOTS, "alfred", { title: "a", owner: "nope" }), BoardError);
 		throws(() => createCard(db, BOTS, "alfred", { title: "a", watchers: ["nope"] }), BoardError);
@@ -107,7 +109,7 @@ try {
 		strictEqual(kind(c1.eventId), "created");
 		deepStrictEqual(payload(c1.eventId), { owner: "alfred", status: "open" });
 		strictEqual(count(db, "board_events"), 1);
-		strictEqual(count(db, "wakes"), 2);
+		strictEqual(count(db, "board_wakes"), 2);
 
 		const c2 = updateCard(db, BOTS, "trace-dev", c1.result.id, { owner: "engai" });
 		ok(c2.eventId);
@@ -115,7 +117,7 @@ try {
 		strictEqual(kind(c2.eventId), "assigned");
 		deepStrictEqual(payload(c2.eventId), { owner: ["alfred", "engai"] });
 		strictEqual(count(db, "board_events"), 2);
-		strictEqual(count(db, "wakes"), 3);
+		strictEqual(count(db, "board_wakes"), 3);
 
 		const c3 = createCard(db, BOTS, "trace-dev", { title: "b", owner: "engai", watchers: ["trace-dev"] });
 		deepStrictEqual(c3.targets, ["engai"]);
@@ -133,7 +135,7 @@ try {
 		deepStrictEqual(c5.ignoredMentions, []);
 
 		strictEqual(count(db, "board_events"), 5);
-		strictEqual(count(db, "wakes"), 8);
+		strictEqual(count(db, "board_wakes"), 8);
 		db.close();
 	});
 
@@ -144,7 +146,7 @@ try {
 		const runQueued = (op) =>
 			new Promise((resolve, reject) => {
 				const script = `
-					import { openBoard, updateCard, addComment } from "./board/store.ts";
+					import { openBoard, updateCard, addComment } from "./state/board.ts";
 					const db = openBoard({ root: ${JSON.stringify(root)}, busyTimeoutMs: 5000, create: false });
 					const bots = new Set(${JSON.stringify([...BOTS])});
 					process.stdout.write("ready\\n");
@@ -180,14 +182,14 @@ try {
 			});
 
 		db.exec("BEGIN IMMEDIATE");
-		db.exec("UPDATE cards SET owner = 'engai' WHERE id = 1");
+		db.exec("UPDATE board_cards SET owner = 'engai' WHERE id = 1");
 		const u = await runQueued("update");
 		deepStrictEqual(u.targets, ["engai"]);
 		strictEqual(showCard(db, 1).card.owner, "engai");
 		strictEqual(showCard(db, 1).card.status, "working");
 
 		db.exec("BEGIN IMMEDIATE");
-		db.exec("UPDATE cards SET owner = 'alfred' WHERE id = 1");
+		db.exec("UPDATE board_cards SET owner = 'alfred' WHERE id = 1");
 		const c = await runQueued("comment");
 		deepStrictEqual(c.targets, ["alfred"]);
 		db.close();
@@ -205,17 +207,17 @@ try {
 
 		createCard(db, BOTS, "trace-dev", { title: "b", owner: "engai", watchers: ["alfred"] });
 		const ev0 = count(db, "board_events");
-		const w0 = count(db, "wakes");
+		const w0 = count(db, "board_wakes");
 		for (const input of [{ summary: "new" }, { links: ["X-1"] }, { watchers: ["alfred", "engai"] }]) {
 			const change = updateCard(db, BOTS, "trace-dev", 2, input);
 			strictEqual(change.eventId, null);
 		}
 		strictEqual(count(db, "board_events"), ev0);
-		strictEqual(count(db, "wakes"), w0);
+		strictEqual(count(db, "board_wakes"), w0);
 		const quiet = createCard(db, BOTS, "trace-dev", { title: "c" });
 		strictEqual(quiet.eventId, null);
 		strictEqual(count(db, "board_events"), ev0);
-		strictEqual(count(db, "wakes"), w0);
+		strictEqual(count(db, "board_wakes"), w0);
 		db.close();
 	});
 
@@ -250,21 +252,21 @@ try {
 		const { db } = freshBoard();
 		createCard(db, BOTS, "trace-dev", { title: "a", owner: "alfred", watchers: ["trace-dev"] });
 		addComment(db, BOTS, "trace-dev", 1, "ok");
-		const c0 = count(db, "comments");
+		const c0 = count(db, "board_comments");
 		const e0 = count(db, "board_events");
-		const w0 = count(db, "wakes");
-		db.exec("CREATE TEMP TRIGGER wake_boom BEFORE INSERT ON wakes BEGIN SELECT RAISE(ABORT, 'boom'); END");
+		const w0 = count(db, "board_wakes");
+		db.exec("CREATE TEMP TRIGGER wake_boom BEFORE INSERT ON board_wakes BEGIN SELECT RAISE(ABORT, 'boom'); END");
 		throws(() => addComment(db, BOTS, "engai", 1, "two targets"), /boom/);
-		strictEqual(count(db, "comments"), c0);
+		strictEqual(count(db, "board_comments"), c0);
 		strictEqual(count(db, "board_events"), e0);
-		strictEqual(count(db, "wakes"), w0);
+		strictEqual(count(db, "board_wakes"), w0);
 		db.exec("DROP TRIGGER wake_boom");
 		const change = addComment(db, BOTS, "engai", 1, "two targets");
 		deepStrictEqual(change.targets, ["alfred", "trace-dev"]);
 		ok(change.eventId);
-		strictEqual(count(db, "comments"), c0 + 1);
+		strictEqual(count(db, "board_comments"), c0 + 1);
 		strictEqual(count(db, "board_events"), e0 + 1);
-		strictEqual(count(db, "wakes"), w0 + 2);
+		strictEqual(count(db, "board_wakes"), w0 + 2);
 		strictEqual(showCard(db, 1).pending.length, w0 + 2);
 		db.close();
 	});
@@ -273,9 +275,9 @@ try {
 		const { root, db } = freshBoard();
 		createCard(db, BOTS, "alfred", { title: "future-proof", owner: "trace-dev" });
 		db.exec("PRAGMA user_version = 2");
-		db.exec("ALTER TABLE cards ADD COLUMN extra TEXT");
+		db.exec("ALTER TABLE board_cards ADD COLUMN extra TEXT");
 		const ev = db.prepare("INSERT INTO board_events (card_id, kind, actor, comment_id, payload, created_at) VALUES (1, 'future', 'alfred', NULL, '{}', '2026-01-01T00:00:00.000Z')").run();
-		db.prepare("INSERT INTO wakes (event_id, target_bot, card_id, created_at) VALUES (?, 'trace-dev', 1, '2026-01-01T00:00:00.000Z')").run(Number(ev.lastInsertRowid));
+		db.prepare("INSERT INTO board_wakes (event_id, target_bot, card_id, created_at) VALUES (?, 'trace-dev', 1, '2026-01-01T00:00:00.000Z')").run(Number(ev.lastInsertRowid));
 		db.close();
 
 		const db2 = openBoard({ root, busyTimeoutMs: 200, create: false });
