@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createJiti, PI } from "../../tests/host.mjs";
+import { archived, live } from "./rows.mjs";
 import YAML from "yaml";
 
 const jiti = createJiti(import.meta.url, {
@@ -22,7 +23,7 @@ const jiti = createJiti(import.meta.url, {
 });
 const { inbox } = await jiti.import("../cli/main.ts");
 const jobs = await jiti.import("../cli/jobs.ts");
-const { readTsv, stamp } = await jiti.import("../cli/ledger.ts");
+const { stamp } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { receiptInstructions } = await jiti.import("../cli/digest.ts");
 const { createHost } = await jiti.import("../../bots/host.ts");
@@ -52,7 +53,7 @@ async function check(label, fn) {
 }
 
 const at = (text) => jobs.parseStamp(text);
-const rows = () => readTsv(join(home, "ledger.tsv"));
+const rows = () => live(home);
 const run = (...args) => inbox(args, store);
 function dueAt(next) {
 	const all = jobs.readJobs(store);
@@ -140,9 +141,9 @@ await check("judge SKIP is recorded as log, not pushed", async () => {
 	};
 	ok((await jobs.runDue(store, { session: true, judge }, at("2026-11-10 12:00")))[0].startsWith("skip triage"));
 	deepStrictEqual(rows(), [], "a log row is not kept live");
-	const archived = readTsv(join(home, "archive.tsv"));
-	strictEqual(archived[0].action, "log");
-	strictEqual(archived[0].state, "done");
+	const arch = archived(home);
+	strictEqual(arch[0].action, "log");
+	strictEqual(arch[0].state, "done");
 	strictEqual(jobs.readJobs(store)[0].last.status, "skip");
 	ok((await run("schedule", "widget")).includes("last skip"));
 });
@@ -709,13 +710,13 @@ await check("U30: BotHost.tick and concurrent bin/inbox schedule run --due claim
 		strictEqual(rows().length, 1);
 
 		// A settle() with an outdated fire returns skipped and writes nothing
-		const ledgerBefore = readFileSync(join(home, "ledger.tsv"), "utf8");
+		const ledgerBefore = live(home);
 		const rulesBefore = readFileSync(join(home, "rules.yaml"), "utf8");
 		strictEqual(
 			jobs.settle(store, "race", "2020-01-01T0000", new Date(), { action: "notify", status: "ok", detail: "late", text: "late" }),
 			"skipped: fire moved",
 		);
-		strictEqual(readFileSync(join(home, "ledger.tsv"), "utf8"), ledgerBefore);
+		deepStrictEqual(live(home), ledgerBefore);
 		strictEqual(readFileSync(join(home, "rules.yaml"), "utf8"), rulesBefore);
 	} finally {
 		host.close();
