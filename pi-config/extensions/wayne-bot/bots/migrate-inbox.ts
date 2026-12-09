@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { claim, describeOwner, listOwners, type WatchLease } from "pi-ext-m365/lease";
 import { replaceBlock } from "pi-ext-m365/rules-block";
+import { detachWal } from "../inbox/cli/db.ts";
 import { InboxError, ledgerLockWaitMs, parseYaml, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
 import { openStore } from "../inbox/cli/store.ts";
 import { BotConfigError, type BotProfile, botsRoot, expandHome, findBot, leaseIds, listBots } from "./registry.ts";
@@ -73,7 +74,16 @@ interface Manifest {
 
 /** The header lead m365 writes above the `teams_watch` block. */
 const TEAMS_HEADER = "# Teams watches";
-const MOVE_FILES: Record<string, true> = { "ledger.tsv": true, "archive.tsv": true, "thens.json": true, "facts.md": true, "facts-archive.md": true };
+const MOVE_FILES: Record<string, true> = {
+	"ledger.tsv": true,
+	"archive.tsv": true,
+	"inbox.sqlite": true,
+	"ledger.tsv.migrated": true,
+	"archive.tsv.migrated": true,
+	"thens.json": true,
+	"facts.md": true,
+	"facts-archive.md": true,
+};
 const KEEP_FILES: Record<string, true> = {
 	"personal-channel-note.md": true,
 	"agent-events.jsonl": true,
@@ -113,6 +123,7 @@ function classifyTop(name: string, teamsInRules: boolean): PlanEntry | undefined
 	if (KEEP_FILES[name] || KEEP_DIRS[name] || name.startsWith("retro-queue-archived-") || name.startsWith("rules.yaml.pre-"))
 		return { path: name, cls: "keep", why: "host-wide file" };
 	if (name === ".ledger.lock" || name.endsWith(".lock")) return { path: name, cls: "skip", why: "transient lock" };
+	if (name === "inbox.sqlite-wal" || name === "inbox.sqlite-shm") return { path: name, cls: "skip", why: "transient SQLite sidecar" };
 	return undefined;
 }
 
@@ -311,7 +322,7 @@ export function planMigration(slug: string, o: { to?: string; root?: string } = 
 	return { slug, source, target, entries, profiles, refusals };
 }
 
-export async function migrateInbox(slug: string, o: { to?: string; root?: string; dryRun?: boolean; now?: Date } = {}): Promise<string> {
+export async function migrateInbox(slug: string, o: { to?: string; root?: string; dryRun?: boolean; now?: Date; afterDetach?: () => void } = {}): Promise<string> {
 	const now = o.now ?? new Date();
 	const plan = planMigration(slug, o);
 	const bot = findBot(slug, o.root);
@@ -321,27 +332,31 @@ export async function migrateInbox(slug: string, o: { to?: string; root?: string
 	const leases = await claimBoth(bot, now);
 	try {
 		const store = openStore(plan.source);
-		return withLock(store.file("ledger.tsv.lock"), ledgerLockWaitMs(), () => withRulesLock(store, () => runMigration(o.root ?? botsRoot(), bot, plan, now))).join("\n");
+		return withLock(store.file("ledger.tsv.lock"), ledgerLockWaitMs(), () =>
+			withRulesLock(store, () => runMigration(o.root ?? botsRoot(), bot, plan, now, o.afterDetach)),
+		).join("\n");
 	} finally {
 		for (const l of leases) l.close();
 	}
 }
 
 /** The whole move, already under the source's ledger and rules locks and both of its leases. */
-function runMigration(root: string, bot: BotProfile, plan: MigrationPlan, now: Date): string[] {
+function runMigration(root: string, bot: BotProfile, plan: MigrationPlan, now: Date, afterDetach?: () => void): string[] {
 	const { source, target } = plan;
 	const out = [`migrated ${bot.slug}: ${source} -> ${target}`];
 	const rulesFile = path.join(source, "rules.yaml");
 	const rulesText = fs.readFileSync(rulesFile, "utf8");
 	const split = hasTeamsWatch(rulesText) ? planSplit(rulesText) : undefined;
 	if (split) checkSplitYaml(rulesText, split.half, split.targetText);
+	const { bots, errors } = splitListedBots(root);
+	if (errors.length) throw new InboxError(`refuses to migrate ${bot.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
+	const profiles = bots.filter((p) => resolveDir(p.inbox) === source).sort((a, b) => a.slug.localeCompare(b.slug));
+	if (fs.existsSync(path.join(source, "inbox.sqlite"))) detachWal(openStore(source));
+	afterDetach?.();
 	// Snapshot every file the run changes, with its sha256, and the manifest that reverses it.
 	const backup = path.join(bot.home, "migration-backups", backupStamp(now));
 	const manifestEntries: ManifestEntry[] = [];
 	const manifestProfiles: ManifestProfile[] = [];
-	const { bots, errors } = splitListedBots(root);
-	if (errors.length) throw new InboxError(`refuses to migrate ${bot.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
-	const profiles = bots.filter((p) => resolveDir(p.inbox) === source).sort((a, b) => a.slug.localeCompare(b.slug));
 	for (const e of plan.entries) {
 		if (e.cls === "keep" || e.cls === "skip") continue;
 		const buf = fs.readFileSync(path.join(source, e.path));
@@ -487,6 +502,7 @@ function runRollback(root: string, manifest: Manifest, backupDir: string): strin
 	}
 	const { bots: profiles, errors } = splitListedBots(root);
 	if (errors.length) throw new InboxError(`refuses to roll back ${manifest.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
+	if (fs.existsSync(path.join(target, "inbox.sqlite"))) detachWal(openStore(target));
 	const back = (rel: string) => {
 		const from = path.join(target, rel);
 		const to = path.join(source, rel);
