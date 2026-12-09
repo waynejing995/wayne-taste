@@ -4,7 +4,8 @@
  */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { addEvent, clean, finishRows, InboxError, readTsv, stamp, supersedeSession, withLedger, withLock, withRulesLock, type AddEvent, type Row } from "./ledger.ts";
+import { rowsWithKeyPrefix, readLive, withRows } from "./db.ts";
+import { addEvent, clean, InboxError, stamp, supersedeSession, withLock, withRulesLock, type AddEvent, type Row } from "./ledger.ts";
 import { agentOf, phaseOf, runProbe, type Probe } from "./probe.ts";
 import { readObserved, updateObserved, type Observed } from "./observed.ts";
 import type { InboxStore } from "./store.ts";
@@ -224,8 +225,7 @@ export function minuteAtLeast(stampText: string, mtime: number): boolean {
 export function legacyReported(store: InboxStore, name: string, mtime: number): boolean {
 	if (!mtime) return false;
 	const prefix = `agents:${name}:`;
-	const rows = [...readTsv(store.file("ledger.tsv")), ...readTsv(store.file("archive.tsv"))];
-	return rows.some((row) => row.source === "agents" && row.tag === "agent-result" && row.key.startsWith(prefix) && !VERSION_KEY.test(row.key) && minuteAtLeast(row.first_seen, mtime));
+	return rowsWithKeyPrefix(store, prefix).some((row) => row.source === "agents" && row.tag === "agent-result" && !VERSION_KEY.test(row.key) && minuteAtLeast(row.first_seen, mtime));
 }
 
 /** The text after `Last output: ` in a no-result note, without the `. Goal: …` the recorder appends. Empty when absent. */
@@ -285,16 +285,14 @@ function isAsk(row: Row, name: string): boolean {
 
 /** A live row already shows the session's ask. */
 export function askShown(store: InboxStore, name: string): boolean {
-	return readTsv(store.file("ledger.tsv")).some((row) => isAsk(row, name));
+	return readLive(store).some((row) => isAsk(row, name));
 }
 
 /** The session stopped asking: its live, unclaimed ask rows are archived. Returns their ids. */
 export function resolveAsks(store: InboxStore, name: string): string[] {
-	return withLedger(store, (rows, save) => {
-		const asks = rows.filter((row) => isAsk(row, name));
-		const ids = asks.map((row) => row.id);
-		for (const row of asks) row.note = clean(`${row.note} [ask resolved in the session]`);
-		if (ids.length) finishRows(store, rows, ids, undefined, save);
+	return withRows(store, (tx) => {
+		const ids = tx.live().filter((row) => isAsk(row, name)).map((row) => row.id);
+		if (ids.length) tx.archive(ids, (row) => clean(`${row.note} [ask resolved in the session]`));
 		return ids;
 	});
 }

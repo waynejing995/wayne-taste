@@ -55,7 +55,8 @@ async function loadDigestSurface() {
 	}
 }
 import { runProcess } from "./jobs.ts";
-import { InboxError, readRulesFile, readTsv } from "./ledger.ts";
+import { rowsWithKeyPrefix } from "./db.ts";
+import { InboxError, readRulesFile } from "./ledger.ts";
 import { readObserved, updateObserved, type Observed, type Phase } from "./observed.ts";
 import { m365Dir, openStore, type InboxStore } from "./store.ts";
 import { checkThens } from "./thens.ts";
@@ -616,7 +617,7 @@ function record(store: InboxStore, a: AgentEntry, session: string, e: Event): st
 
 /** A row of this quiet spell exists under a key an older build made (`agents:<name>:<launch id>:stalled:<n>`): a deploy does not report the stall again. */
 function stallShown(store: InboxStore, name: string, key: string): boolean {
-	return [...readTsv(store.file("ledger.tsv")), ...readTsv(store.file("archive.tsv"))].some((row) => row.key.startsWith(`agents:${name}:`) && row.key.endsWith(`:${key}`));
+	return rowsWithKeyPrefix(store, `agents:${name}:`).some((row) => row.key.endsWith(`:${key}`));
 }
 
 /**
@@ -625,8 +626,8 @@ function stallShown(store: InboxStore, name: string, key: string): boolean {
  * verdict rewrote; the note finds it under rules that tag it otherwise.
  */
 function turnEndShown(store: InboxStore, name: string, active: number): boolean {
-	return [...readTsv(store.file("ledger.tsv")), ...readTsv(store.file("archive.tsv"))].some((row) =>
-		row.source === "agents" && row.key.startsWith(`agents:${name}:`) && (row.tag === "agent-no-result" || row.note.startsWith("turn ended with no ")) && minuteAtLeast(row.first_seen, active));
+	return rowsWithKeyPrefix(store, `agents:${name}:`).some((row) =>
+		row.source === "agents" && (row.tag === "agent-no-result" || row.note.startsWith("turn ended with no ")) && minuteAtLeast(row.first_seen, active));
 }
 
 /** One probe pass over every watched session. Returns the log lines; throws when anything failed. */

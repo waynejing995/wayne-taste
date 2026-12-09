@@ -14,7 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { claim, describeOwner, listOwners, type WatchLease } from "pi-ext-m365/lease";
 import { replaceBlock } from "pi-ext-m365/rules-block";
-import { InboxError, parseYaml, withLedger, withRulesLock } from "../inbox/cli/ledger.ts";
+import { InboxError, ledgerLockWaitMs, parseYaml, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
 import { openStore } from "../inbox/cli/store.ts";
 import { BotConfigError, type BotProfile, botsRoot, expandHome, findBot, leaseIds, listBots } from "./registry.ts";
 
@@ -321,7 +321,7 @@ export async function migrateInbox(slug: string, o: { to?: string; root?: string
 	const leases = await claimBoth(bot, now);
 	try {
 		const store = openStore(plan.source);
-		return withLedger(store, () => withRulesLock(store, () => runMigration(o.root ?? botsRoot(), bot, plan, now))).join("\n");
+		return withLock(store.file("ledger.tsv.lock"), ledgerLockWaitMs(), () => withRulesLock(store, () => runMigration(o.root ?? botsRoot(), bot, plan, now))).join("\n");
 	} finally {
 		for (const l of leases) l.close();
 	}
@@ -453,8 +453,8 @@ export async function rollbackInbox(slug: string, o: { root?: string } = {}): Pr
 	try {
 		const legacy = openStore(source);
 		const tgt = openStore(target);
-		runOut = withLedger(legacy, () =>
-			withRulesLock(legacy, () => withLedger(tgt, () => withRulesLock(tgt, () => runRollback(root, manifest, backupDir)))),
+		runOut = withLock(legacy.file("ledger.tsv.lock"), ledgerLockWaitMs(), () =>
+			withRulesLock(legacy, () => withLock(tgt.file("ledger.tsv.lock"), ledgerLockWaitMs(), () => withRulesLock(tgt, () => runRollback(root, manifest, backupDir)))),
 		);
 	} finally {
 		for (const l of leases) l.close();

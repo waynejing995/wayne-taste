@@ -12,7 +12,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BIN_DIR, nextFire, onPath, readJobs, writeJobs, type Job } from "./jobs.ts";
-import { InboxError, readTsv, stamp, withRulesLock } from "./ledger.ts";
+import { maxId } from "./db.ts";
+import { InboxError, stamp, withRulesLock } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 
 export const TEMPLATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "templates", "rules.yaml");
@@ -36,7 +37,7 @@ export function initInbox(store: InboxStore): string[] {
 	}
 	const push = store.file("cursors", "session-push.id");
 	if (!fs.existsSync(push)) {
-		const max = readTsv(store.file("ledger.tsv")).reduce((m, r) => Math.max(m, Number(r.id) || 0), 0);
+		const max = maxId(store, "live");
 		fs.writeFileSync(push, `${max}\n`);
 		made.push(`started ${push} at row ${max}`);
 	}

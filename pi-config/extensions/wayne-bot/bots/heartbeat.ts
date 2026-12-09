@@ -4,9 +4,9 @@
  * detecting clock gaps, and publishing the shared `bot` status part.
  */
 import * as fs from "node:fs";
-import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readTsv } from "../inbox/cli/ledger.ts";
+import { readLive } from "../inbox/cli/db.ts";
+import { openStore } from "../inbox/cli/store.ts";
 import { classifyGap, GAP_MS, type ClockGap, type ClockReading } from "./clock.ts";
 import type { BotHost } from "./host.ts";
 import { BotConfigError, leaseIds, type BotProfile } from "./registry.ts";
@@ -202,7 +202,7 @@ export class Heartbeat {
 		for (const [slug, rec] of this.hosts) {
 			let inc = 0;
 			try {
-				inc = readTsv(path.join(rec.bot.inbox, "ledger.tsv")).filter((r) => (r.key ?? "").startsWith("incident:")).length;
+				inc = readLive(openStore(rec.bot.inbox)).filter((r) => (r.key ?? "").startsWith("incident:")).length;
 			} catch (e) {
 				errs.push(`${slug}: ${e instanceof Error ? e.message : String(e)}`);
 			}

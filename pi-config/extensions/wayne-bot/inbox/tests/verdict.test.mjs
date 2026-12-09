@@ -13,8 +13,9 @@ import { createJiti } from "../../tests/host.mjs";
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../cli/main.ts");
 const { recordAgentRow } = await jiti.import("../cli/agents.ts");
-const { needsVerdict, readTsv } = await jiti.import("../cli/ledger.ts");
+const { needsVerdict } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
+const { live: liveRows, archived: archivedRows } = await import("./rows.mjs");
 
 const RULES = `agents:
   "*":
@@ -52,8 +53,8 @@ async function check(label, fn) {
 	}
 }
 
-const live = () => readTsv(join(home, "ledger.tsv"));
-const archived = () => readTsv(join(home, "archive.tsv"));
+const live = () => liveRows(home);
+const archived = () => archivedRows(home);
 /** One agent row as the probe or the tailer records it; returns its id. */
 const agentRow = (event, key, note = "last said: which branch?") =>
 	recordAgentRow(store, { source: "agents", place: "n", key, subject: `n ${event}`, fields: [`event=${event}`], note }).split(" ")[1];

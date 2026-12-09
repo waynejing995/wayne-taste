@@ -19,7 +19,8 @@
  * themselves are unchanged, so ledger.tsv keeps its format.
  */
 import * as fs from "node:fs";
-import { clean, finishRows, InboxError, readTsv, recordDirect, stamp, withLedger, withLock, type Row } from "./ledger.ts";
+import { keysExist, maxId, readLive, rowsWithKeyPrefix, withRows } from "./db.ts";
+import { clean, InboxError, recordDirect, stamp, withLock } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 import { parseStamp, runProcess } from "./jobs.ts";
 import { readAgents } from "./agents.ts";
@@ -76,7 +77,6 @@ function withThens<T>(store: InboxStore, fn: (thens: Then[], save: () => void) =
 	});
 }
 
-const allRows = (store: InboxStore): Row[] => [...readTsv(store.file("ledger.tsv")), ...readTsv(store.file("archive.tsv"))];
 const label = (t: Then) => `${t.row}.${t.n}`;
 
 /**
@@ -99,9 +99,8 @@ export function addThen(store: InboxStore, row: string, when: string, action: st
 	// Date() rolls an impossible time over (13th month, 99:00) instead of failing; the round trip catches it.
 	if (when.startsWith("at:") && stamp(parseStamp(when.slice(3))) !== when.slice(3)) throw new InboxError(`bad time in '${when}'`);
 	if (!clean(action)) throw new InboxError("then needs the action text after --");
-	const live = readTsv(store.file("ledger.tsv"));
-	if (!live.some((r) => r.id === row)) throw new InboxError(`no such live id: ${row}`);
-	const after = allRows(store).reduce((max, r) => Math.max(max, Number(r.id)), 0);
+	if (!readLive(store).some((r) => r.id === row)) throw new InboxError(`no such live id: ${row}`);
+	const after = maxId(store, "all");
 	const baseline = agent?.baseline;
 	// `agent add` arms its plan as it writes the entry (`commit`); any other then needs the watch to be there.
 	if (!commit && when.startsWith("agent-result:")) {
@@ -146,25 +145,24 @@ export function thenDone(store: InboxStore, row: string, n: string, note = ""): 
 /** Archive every live card of one then. The note replaces the card's, so a `--note` is kept with the close mark. */
 function archiveThenCards(store: InboxStore, row: string, n: string, note: string): void {
 	const prefix = `then:${row}.${n}:`;
-	withLedger(store, (rows, save) => {
-		const ids = rows.filter((r) => r.key.startsWith(prefix)).map((r) => r.id);
-		if (ids.length) finishRows(store, rows, ids, note, save);
+	withRows(store, (tx) => {
+		const ids = tx.live().filter((r) => r.key.startsWith(prefix)).map((r) => r.id);
+		if (ids.length) tx.archive(ids, () => note);
 	});
 }
 
 /** One live card per then: the previous unclaimed cards are archived naming the reminder that replaced them. */
 function supersedeThenCards(store: InboxStore, ids: string[], by: string): void {
 	if (!ids.length) return;
-	withLedger(store, (rows, save) => {
-		const gone = rows.filter((row) => ids.includes(row.id) && row.state === "open");
-		for (const row of gone) row.note = clean(`${row.note} [superseded by #${by}]`);
-		if (gone.length) finishRows(store, rows, gone.map((row) => row.id), undefined, save);
+	withRows(store, (tx) => {
+		const gone = tx.live().filter((row) => ids.includes(row.id) && row.state === "open");
+		if (gone.length) tx.archive(gone.map((row) => row.id), (row) => clean(`${row.note} [superseded by #${by}]`));
 	});
 }
 
 /** Called by `done`: refuse a then's live card, and refuse while a fired then of these rows is open. */
 export function guardDone(store: InboxStore, ids: string[], force: boolean, note: string | undefined): void {
-	const live = readTsv(store.file("ledger.tsv"));
+	const live = readLive(store);
 	for (const id of ids) {
 		const row = live.find((r) => r.id === id);
 		const card = row && /^then:(\d+)\.(\d+):/.exec(row.key);
@@ -191,16 +189,16 @@ export function openThenLines(store: InboxStore): string[] {
 }
 
 /** Has the trigger happened? The reason when it has, undefined when not yet. Throws when it cannot tell (gh failed). */
-async function happened(store: InboxStore, t: Then, rows: Row[], now: Date, gh: boolean): Promise<string | undefined> {
+async function happened(store: InboxStore, t: Then, now: Date, gh: boolean): Promise<string | undefined> {
 	const [kind, ...rest] = t.when.split(":");
 	const arg = rest.join(":");
-	if (kind === "pr-merged") return rows.some((r) => r.key === `github:${arg}:merged`) ? "merged" : undefined;
+	if (kind === "pr-merged") return keysExist(store, [`github:${arg}:merged`]).size ? "merged" : undefined;
 	if (kind === "at") return parseStamp(arg) <= now ? `it is ${stamp(now)}` : undefined;
 	if (kind === "agent-result") {
 		const prefix = `agents:${arg}:`;
 		const baseline = t.baseline?.version ? `${prefix}result:${t.baseline.version}` : "";
 		// Only rows recorded as a RESULT; `inbox set` / `done --note` rewrite notes, never tags.
-		const hit = rows.find((r) => Number(r.id) > t.after && r.source === "agents" && r.tag === "agent-result" && r.key.startsWith(prefix) && r.key !== baseline);
+		const hit = rowsWithKeyPrefix(store, prefix).find((r) => Number(r.id) > t.after && r.source === "agents" && r.tag === "agent-result" && r.key !== baseline);
 		return hit ? `${/^RESULT status: [a-z_]+/.exec(hit.note)?.[0] ?? "RESULT"} (row #${hit.id})` : undefined;
 	}
 	if (kind === "gh-run" && gh) {
@@ -225,12 +223,11 @@ export async function checkThens(store: InboxStore, o: CheckOptions = {}): Promi
 	const now = o.now ?? new Date();
 	const pending = readThens(store).filter((t) => !t.done);
 	if (!pending.length) return [];
-	const rows = allRows(store);
 	const lines: string[] = [];
 	const fired = new Map<string, string>();
 	for (const t of pending.filter((x) => !x.fired)) {
 		try {
-			const why = await happened(store, t, rows, now, o.gh ?? false);
+			const why = await happened(store, t, now, o.gh ?? false);
 			if (why) fired.set(label(t), why);
 		} catch (e) {
 			lines.push(`fail then ${label(t)}: ${(e as Error).message}`);
@@ -259,7 +256,7 @@ export async function checkThens(store: InboxStore, o: CheckOptions = {}): Promi
 				changed = true;
 			} else if (remindDue(t)) {
 				const count = (typeof t.reminded === "number" ? t.reminded : t.reminded ? 1 : 0) + 1;
-				const previous = readTsv(store.file("ledger.tsv")).filter((r) => r.key.startsWith(`then:${label(t)}:`) && r.state === "open").map((r) => r.id);
+				const previous = readLive(store).filter((r) => r.key.startsWith(`then:${label(t)}:`) && r.state === "open").map((r) => r.id);
 				const out = recordDirect(store, "then", "do", `${label(t)}:remind:${count}`, `then #${label(t)} reminder ${count}: ${t.when}`, "then",
 					`Reminder ${count}: trigger ${t.when} happened at ${t.fired}; you still owe: ${t.action} [row #${t.row}; close with \`inbox then-done ${t.row} ${t.n}\`]`, "", "coordinator");
 				const made = /^(do|notify) (\d+) /.exec(out);

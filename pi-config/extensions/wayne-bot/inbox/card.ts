@@ -1,5 +1,5 @@
 /**
- * Reading ledger.tsv and writing the card the agent sees. No pi or Graph import, so its test runs on plain node.
+ * Writing the card the agent sees. No pi or Graph import, so its test runs on plain node.
  */
 import * as fs from "node:fs";
 import { needsVerdict } from "./cli/ledger.ts";
@@ -20,22 +20,6 @@ export type Row = Record<string, string>;
 /** Fences the row text other people wrote (mail subjects and previews, PR titles, digest text) on a card. */
 const UNTRUSTED_TAG = "untrusted-inbox-content";
 const UNTRUSTED_TAG_RE = new RegExp(`<(/?)${UNTRUSTED_TAG}`, "gi");
-
-/**
- * ledger.tsv's rows. The inbox CLI writes it the way Python's csv module did: a cell holding `"` is wrapped in quotes
- * with the quote doubled. Its cells never hold a tab or a newline (`clean` in cli/ledger.ts), so splitting on them is safe.
- */
-export function parseLedger(text: string): Row[] {
-	const [header, ...lines] = text.split("\n").filter(Boolean);
-	if (header === undefined) return [];
-	const cols = header.split("\t");
-	return lines.map((line) => {
-		const cells = line
-			.split("\t")
-			.map((c) => (c.length >= 2 && c.startsWith('"') && c.endsWith('"') ? c.slice(1, -1).replaceAll('""', '"') : c));
-		return Object.fromEntries(cols.map((c, i) => [c, cells[i] ?? ""]));
-	});
-}
 
 const RETRO =
 	"Run one `wayne-compress` retro round in that session before closing it (wayne-inbox/references/delegate.md, retro paragraph: move RESULT.md to RESULT-round<N>.md first; candidates only, apply nothing).";

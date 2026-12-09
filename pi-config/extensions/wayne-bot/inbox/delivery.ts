@@ -4,7 +4,8 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { parseLedger, type Row } from "./card.ts";
+import type { Row } from "./card.ts";
+import { readLive } from "./cli/db.ts";
 import { BIN_DIR } from "./cli/jobs.ts";
 import type { InboxStore } from "./cli/store.ts";
 
@@ -13,8 +14,7 @@ export const LAUNCHER = path.join(BIN_DIR, "inbox");
 export const PUSHED = new Set(["notify", "do"]);
 
 export function readRows(store: InboxStore): Row[] {
-	const ledger = store.file("ledger.tsv");
-	return fs.existsSync(ledger) ? parseLedger(fs.readFileSync(ledger, "utf8")) : [];
+	return readLive(store);
 }
 
 export function readCursor(store: InboxStore): number | null {

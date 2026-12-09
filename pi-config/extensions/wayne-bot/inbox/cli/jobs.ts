@@ -15,7 +15,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
-import { clean, finishRows, InboxError, openIncident, readTsv, recordDirect, setNote, stamp, withLedger, withRulesLock } from "./ledger.ts";
+import { readLive, withRows } from "./db.ts";
+import { clean, InboxError, openIncident, recordDirect, setNote, stamp, withRulesLock } from "./ledger.ts";
 import { readList, SCHEDULE_LIST, writeList } from "./lists.ts";
 import type { InboxStore } from "./store.ts";
 
@@ -593,7 +594,7 @@ function settleLocked(store: InboxStore, jobs: Job[], job: Job, fire: string, at
 		if (streak === 1 || !job.incident_row) {
 			job.incident_row = openIncident(store, job.name, `${job.name} failing`, tail, job.owner || "wayne", stamp(at));
 		} else {
-			const open = readTsv(store.file("ledger.tsv")).find((r) => r.id === job.incident_row);
+			const open = readLive(store).find((r) => r.id === job.incident_row);
 			if (open) setNote(store, open.id, `failing ×${streak} since ${open.first_seen}: ${tail}`);
 			else job.incident_row = openIncident(store, job.name, `${job.name} failing`, `failing ×${streak} since ${stamp(at)}: ${tail}`, job.owner || "wayne", stamp(at));
 		}
@@ -608,7 +609,7 @@ function settleLocked(store: InboxStore, jobs: Job[], job: Job, fire: string, at
 		const prevStreak = Number(job.streak ?? 0);
 		if (job.incident_row) {
 			const rowId = job.incident_row;
-			withLedger(store, (rows, save) => finishRows(store, rows, [rowId], `recovered after ${prevStreak} failures`, save));
+			withRows(store, (tx) => tx.archive([rowId], () => `recovered after ${prevStreak} failures`));
 		}
 		delete job.streak;
 		delete job.backoff_until;

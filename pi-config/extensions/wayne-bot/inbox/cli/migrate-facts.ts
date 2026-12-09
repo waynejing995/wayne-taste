@@ -5,7 +5,7 @@
  * Archived facts are not migrated. Do not point --dir at the live inbox until the checkout is applied.
  */
 import * as path from "node:path";
-import { readTsv } from "./ledger.ts";
+import { readLive } from "./db.ts";
 import { migrateFacts, planMigration } from "./facts.ts";
 import { openStore } from "./store.ts";
 
@@ -15,7 +15,7 @@ const dir = dirIndex >= 0 ? args[dirIndex + 1] : undefined;
 if (!dir) throw new Error("--dir is required; point it at a copy, not the live inbox");
 
 const store = openStore(path.resolve(dir));
-const openFacts = readTsv(store.file("ledger.tsv")).filter((row) => row.tag === "teams-fact");
+const openFacts = readLive(store).filter((row) => row.tag === "teams-fact");
 const dry = args.includes("--dry-run");
 const result = dry ? planMigration(store, openFacts) : migrateFacts(store, openFacts);
 console.log(`${dry ? "would write" : "wrote"} ${result.written} facts and ${dry ? "close" : "closed"} ${result.closed.length} rows`);

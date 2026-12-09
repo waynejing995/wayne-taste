@@ -8,7 +8,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { addAgent, type AgentEntry, MUXES, readAgents } from "./agents.ts";
-import { InboxError, readTsv, recordDirect, STATES } from "./ledger.ts";
+import { readLive } from "./db.ts";
+import { InboxError, recordDirect, STATES } from "./ledger.ts";
 import { runProbe, type Probe } from "./probe.ts";
 import type { InboxStore } from "./store.ts";
 
@@ -327,7 +328,7 @@ function flagProblems(o: DispatchOpts, template: string): string[] {
 function preflight(store: InboxStore, name: string, row: string): void {
 	if (readAgents(store).some((a) => a.name === name)) throw new InboxError(`${name} is already watched: close it first (inbox agent close ${name})`);
 	if (row !== "auto") {
-		const live = readTsv(store.file("ledger.tsv")).some((r) => r.id === row && STATES.includes(r.state));
+		const live = readLive(store).some((r) => r.id === row && STATES.includes(r.state));
 		if (!live) throw new InboxError(`row ${row} is not a live ledger row (inbox ls)`);
 	}
 }

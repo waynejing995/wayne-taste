@@ -6,7 +6,8 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { clean, finishRows, ledgerLockWaitMs, listRows, readTsv, stamp, withLedger, withLock, type Row } from "./ledger.ts";
+import { readLive, withRows } from "./db.ts";
+import { clean, ledgerLockWaitMs, stamp, withLock, type Row } from "./ledger.ts";
 import { InboxError } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 import { guardDone } from "./thens.ts";
@@ -256,14 +257,16 @@ export function refusals(facts: Row[]): { id: string; reason: string }[] {
  * and named in `refused`; the person reading `refused` rewrites or drops it.
  */
 export function migrateFacts(store: InboxStore, rows?: Row[]): Migration {
-	const targetRows = rows ?? listRows(store, { states: ["open", "claimed"] }).split("\n").slice(1).filter(Boolean).map((line) => Object.fromEntries(line.split("\t").map((cell, i) => [["id", "key", "subject", "first_seen", "source", "tag", "action", "state", "owner", "note", "link"][i], cell])) as Row);
-	return withLedger(store, (liveRows, save) => {
-		const plan = planMigration(store, targetRows);
-		saveFacts(store, plan.facts);
-		guardDone(store, plan.closed, false, undefined);
-		finishRows(store, liveRows, plan.closed, "moved to facts.md", save);
-		return { written: plan.written, closed: plan.closed, refused: plan.refused };
-	});
+	return withLock(store.file("ledger.tsv.lock"), ledgerLockWaitMs(), () =>
+		withRows(store, (tx) => {
+			const targetRows = rows ?? tx.live().filter((row) => row.state === "open" || row.state === "claimed");
+			const plan = planMigration(store, targetRows);
+			saveFacts(store, plan.facts);
+			guardDone(store, plan.closed, false, undefined);
+			tx.archive(plan.closed, () => "moved to facts.md");
+			return { written: plan.written, closed: plan.closed, refused: plan.refused };
+		}),
+	);
 }
 
 /** What migrateFacts would do, without writing: the same refusal pass, facts and counts. `--dry-run` prints it. */
@@ -295,6 +298,6 @@ export function planMigration(store: InboxStore, rows: Row[]): Migration & { fac
 }
 /** Read rows directly for the migration script, including a copied inbox directory. */
 export function migrateFile(store: InboxStore): Migration {
-	const rows = readTsv(store.file("ledger.tsv")).filter((row) => row.tag === "teams-fact");
+	const rows = readLive(store).filter((row) => row.tag === "teams-fact");
 	return migrateFacts(store, rows);
 }

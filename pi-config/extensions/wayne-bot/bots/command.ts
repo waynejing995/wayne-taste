@@ -4,7 +4,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { statusCard } from "../inbox/card.ts";
 import { makeDue, readJobs, widgetLines } from "../inbox/cli/jobs.ts";
-import { readTsv, type Row } from "../inbox/cli/ledger.ts";
+import { readLive } from "../inbox/cli/db.ts";
+import type { Row } from "../inbox/cli/ledger.ts";
 import { openStore } from "../inbox/cli/store.ts";
 import { openThenLines } from "../inbox/cli/thens.ts";
 import { bot as botCli } from "./cli.ts";
@@ -63,7 +64,7 @@ function formatBotStatus(heartbeat: Heartbeat, home: HomeCommandSeam | undefined
 			const store = host.store ?? openStore(bot.inbox);
 			const jobs = readJobs(store);
 			const jobLines = widgetLines(store, jobs);
-			const open = readTsv(store.file("ledger.tsv"));
+			const open = readLive(store);
 			const incidents = open.filter((r) => (r.key ?? "").startsWith("incident:"));
 			const waitingTurns = jobs.filter((j) => j.turn_fire);
 			const err = diag.hostErrors.get(bot.slug) ?? host.error?.();
@@ -98,7 +99,7 @@ function formatBotStatus(heartbeat: Heartbeat, home: HomeCommandSeam | undefined
 	let defaultOpen: Row[] = [];
 	try {
 		const target = currentHome ?? findBot(defaultBotSlug());
-		defaultOpen = readTsv(openStore(target.inbox).file("ledger.tsv")).filter((r) => r.state === "open" || r.state === "claimed");
+		defaultOpen = readLive(openStore(target.inbox)).filter((r) => r.state === "open" || r.state === "claimed");
 		if (currentHome) findBot(defaultBotSlug());
 	} catch (e) {
 		lines.push(`Default bot (${defaultBotSlug()}): ${e instanceof Error ? e.message : String(e)}`);

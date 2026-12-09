@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import { BotConfigError, BotNotFound } from "../../bots/registry.ts";
 import { addAgent, closeAgent, listAgents, MUXES, readAgents, recordAgentRow } from "./agents.ts";
 import { actionLine, checkName, dueJobs, execAction, findJob, finishFire, KINDS, makeDue, needsSession, nextFire, parseAction, readJobs, runDue, validateWhen, widgetLines, writeJobs, type Job } from "./jobs.ts";
-import { addEvent, compact, doneRows, guardVerdict, InboxError, listRows, places, recordDirect, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
+import { addEvent, compact, doneRows, exportTsvLine, guardVerdict, InboxError, listRows, places, recordDirect, searchRows, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
 import { dropFact, FACT_KINDS, listFacts, pruneFacts, upsertFact } from "./facts.ts";
 import { probeAgents, resultOf } from "./probe.ts";
 import { migrateRules, migrateRulesText } from "./migrate-rules.ts";
@@ -164,8 +164,23 @@ const COMMANDS: Record<string, Command> = {
 		args: ["key"],
 		run: (p, store) => dropFact(store, p.args[0]),
 	},
+	search: {
+		help: "Search live and archived rows. Every term must occur in a row; --month filters the stamp, --state keeps live, done, or both.",
+		args: ["terms...?"],
+		opts: {
+			month: { help: "YYYY-MM" },
+			state: { choices: ["live", "done", "all"], default: "all" },
+			limit: { default: "50", help: "rows to print; 0 prints every match" },
+		},
+		run: (p, store) => searchRows(store, { terms: p.args, month: p.opts.month, state: p.opts.state as "live" | "done" | "all", limit: Number(p.opts.limit) }),
+	},
+	"export-tsv": {
+		help: "Write the live rows and the archive as the previous build's TSV files.",
+		args: ["dir"],
+		run: (p, store) => exportTsvLine(store, p.args[0]),
+	},
 	done: {
-		help: "Finish rows: move them from the ledger into archive.tsv. A row of a session that stopped without a new RESULT needs --verdict and --note; waiting-user keeps it live as an ask-wayne row.",
+		help: "Finish rows: move them from the live ledger into the archive. A row of a session that stopped without a new RESULT needs --verdict and --note; waiting-user keeps it live as an ask-wayne row.",
 		args: ["ids..."],
 		opts: {
 			note: { help: "how it ended" },

@@ -6,7 +6,8 @@
  *
  * Keys: `sweep:then-overdue:<row>.<n>:<date>` (fired, still open, older than 24 h).
  */
-import { readTsv, recordDirect, stamp } from "./ledger.ts";
+import { keysExist } from "./db.ts";
+import { recordDirect, stamp } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 import { readThens } from "./thens.ts";
 interface Finding { key: string; subject: string; note: string }
@@ -23,9 +24,10 @@ export function sweepFindings(store: InboxStore, now = new Date()): Finding[] {
 }
 
 export function sweep(store: InboxStore, apply: boolean, now = new Date()): string {
-	const seen = new Set([...readTsv(store.file("ledger.tsv")), ...readTsv(store.file("archive.tsv"))].map((r) => r.key));
+	const findings = sweepFindings(store, now);
+	const seen = keysExist(store, findings.map((f) => `sweep:${f.key}`));
 	const lines: string[] = [];
-	for (const f of sweepFindings(store, now)) {
+	for (const f of findings) {
 		const key = `sweep:${f.key}`;
 		if (seen.has(key)) {
 			lines.push(`seen ${key}`);
