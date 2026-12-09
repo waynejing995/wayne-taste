@@ -14,12 +14,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createJiti } from "./host.mjs";
 
 const PKG = dirname(dirname(fileURLToPath(import.meta.url)));
 const BOARD = join(PKG, "bin", "board");
 const BOT = join(PKG, "bin", "bot");
+const HOOK = join(PKG, "bin", "strip-types.mjs");
+const BOARD_URL = pathToFileURL(join(PKG, "state", "board.ts")).href;
+const DB_URL = pathToFileURL(join(PKG, "state", "db.ts")).href;
 
 const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-board-conc-"));
 const env = { ...process.env, HOME: join(tmp, "home"), WAYNE_BOTS_DIR: join(tmp, "bots") };
@@ -66,7 +69,54 @@ function runChild(author, owner, third) {
 	});
 }
 
+/** The board's first open (create, WAL switch, migration) racing a state writer's first open on the same fresh root. */
+const BOARD_RACER = [
+	`const { openBoard, createCard } = await import(${JSON.stringify(BOARD_URL)});`,
+	"const root = process.argv[1];",
+	'process.stdout.write("ready\\n");',
+	'await new Promise((go) => process.stdin.once("data", go));',
+	'const db = openBoard({ root, busyTimeoutMs: 5000, create: true });',
+	'createCard(db, new Set(["a"]), "a", { title: "race" });',
+	"db.close();",
+].join("\n");
+const STATE_RACER = [
+	`const { withWrite } = await import(${JSON.stringify(DB_URL)});`,
+	"const root = process.argv[1];",
+	'process.stdout.write("ready\\n");',
+	'await new Promise((go) => process.stdin.once("data", go));',
+	'withWrite(root, (db) => db.exec("SELECT 1"), { busyTimeoutMs: 5000 });',
+].join("\n");
+
+/** Two children open one fresh root at once; the parent releases both together after each reports ready. */
+function openRace(root, codeA, codeB) {
+	const children = [codeA, codeB].map((code) =>
+		spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", code, root], { stdio: ["pipe", "pipe", "pipe"] }),
+	);
+	const ready = children.map((child) => new Promise((resolve) => child.stdout.once("data", resolve)));
+	const exits = children.map(
+		(child) =>
+			new Promise((resolve, reject) => {
+				let err = "";
+				child.stderr.on("data", (d) => (err += d));
+				child.on("error", reject);
+				child.on("close", (status) => resolve({ status, err }));
+			}),
+	);
+	return Promise.all(ready).then(() => {
+		for (const child of children) child.stdin.end("go\n");
+		return Promise.all(exits);
+	});
+}
+
 try {
+	await check("U19b: a board first-open and a state first-open on one fresh root at once never fail (30 rounds)", async () => {
+		for (let round = 0; round < 30; round++) {
+			const root = join(tmp, `race-${round}`);
+			const results = await openRace(root, BOARD_RACER, STATE_RACER);
+			for (const [i, r] of results.entries()) strictEqual(r.status, 0, `round ${round}, child ${i}: ${r.err.trim()}`);
+		}
+	});
+
 	await check("U19: 3 children x 30 mutations: every command exits 0, no SQLITE_BUSY or lock, exact rows and wakes", async () => {
 		// child X authors as X, creates owned by the next bot, and mentions the third in comments.
 		const trios = [

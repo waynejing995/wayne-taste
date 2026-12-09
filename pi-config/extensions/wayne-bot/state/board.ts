@@ -8,7 +8,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { botsRoot, SLUG } from "../bots/registry.ts";
-import { SCHEMA_V1, SCHEMA_VERSION, stateDbPath } from "./db.ts";
+import { openState, stateDbPath } from "./db.ts";
 import { importLegacyBoard, isSqliteFile } from "./legacy-import.ts";
 
 export type CardStatus = "open" | "working" | "waiting" | "done";
@@ -62,32 +62,14 @@ export interface Change<T> {
 /** A usage or data error: the CLI prints `Error: <message>` and exits 1. */
 export class BoardError extends Error {}
 
-function userVersion(db: DatabaseSync): number {
-	const row = db.prepare("PRAGMA user_version").get() as Row; // node:sqlite returns `{ user_version: n }`
-	return Number(row.user_version);
-}
-
-/** Bring the file to the newest version this build knows. Re-reads inside the write lock: another process may have migrated first. */
-function migrate(db: DatabaseSync): void {
-	if (userVersion(db) >= SCHEMA_VERSION) return;
-	db.exec("BEGIN IMMEDIATE");
-	try {
-		if (userVersion(db) < SCHEMA_VERSION) {
-			db.exec(SCHEMA_V1);
-			db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-		}
-		db.exec("COMMIT");
-	} catch (e) {
-		db.exec("ROLLBACK");
-		throw e;
-	}
-}
-
 /**
  * The board database (`stateDbPath(root)`). A writer (`create: true`) makes the directory and the file
  * and migrates it; a reader gets `undefined` when both `wayne-bot.sqlite` and a legacy `board.sqlite`
  * are absent, so a bot that never uses the board never creates it. If a legacy `board.sqlite` exists,
  * even a read opens with create so the one-time import runs before reading.
+ *
+ * The file's first open (WAL switch and schema migration) goes through `openState`, which takes the shared
+ * init lock, so a board open racing another writer's first open on a fresh root cannot hit the journal-mode lock.
  */
 export function openBoard(opts: { root?: string; busyTimeoutMs: number; create: boolean }): DatabaseSync | undefined {
 	const root = opts.root ?? botsRoot();
@@ -96,12 +78,11 @@ export function openBoard(opts: { root?: string; busyTimeoutMs: number; create: 
 	if (!opts.create && !existsSync(file) && !hasLegacy) return undefined;
 	if (opts.create || hasLegacy) mkdirSync(dirname(file), { recursive: true });
 	if (hasLegacy || existsSync(file)) importLegacyBoard(root, { busyTimeoutMs: opts.busyTimeoutMs });
+	openState(root, { write: true, busyTimeoutMs: opts.busyTimeoutMs })!.close();
 	const db = new DatabaseSync(file);
 	db.exec(`PRAGMA busy_timeout=${opts.busyTimeoutMs}`);
-	if (opts.create || hasLegacy) db.exec("PRAGMA journal_mode=WAL");
 	db.exec("PRAGMA synchronous=NORMAL");
 	db.exec("PRAGMA foreign_keys=ON");
-	migrate(db);
 	return db;
 }
 
