@@ -6,11 +6,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import YAML from "yaml";
-import { StateError } from "../state/db.ts";
+import { StateError, partitionHasData } from "../state/db.ts";
 import { exportBot, importAll, resolveImportTargets, status as dbStatus } from "../state/legacy-import.ts";
 import { readLive } from "../state/rows.ts";
 import { InboxError, parseYaml } from "../inbox/cli/ledger.ts";
-import { storeForBot } from "../inbox/cli/store.ts";
+import { ownerAmong, storeForBot } from "../inbox/cli/store.ts";
 import { syncColleagues } from "./colleagues.ts";
 import { BotConfigError, BotNotFound, botsRoot, createBot, expandHome, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
 
@@ -134,9 +134,41 @@ async function botLs(): Promise<string> {
 	return lines.join("\n");
 }
 
-/** `bot enable|disable <slug>`: rewrite `enabled` only; the registry itself stays read-only. */
+/**
+ * The owner `ownerAmong` gives `dir` over `listed`, or undefined when that rule finds no single owner. The rule
+ * signals that with a BotConfigError; any other error is a bug and propagates.
+ */
+function ownerOrNone(dir: string, listed: Array<BotProfile | BotConfigError>, root: string): string | undefined {
+	try {
+		return ownerAmong(dir, listed, root);
+	} catch (e) {
+		if (e instanceof BotConfigError) return undefined;
+		throw e;
+	}
+}
+
+/**
+ * `bot enable|disable <slug>`: rewrite `enabled` only; the registry itself stays read-only. A shared inbox dir is
+ * keyed by its owner's slug, so a flip that moves the owner (or leaves none) while the owner's partition holds data
+ * would strand that data under the old slug: refused, with the way out. Only `bot migrate-inbox` re-keys a partition.
+ */
 function setEnabled(slug: string, enabled: boolean): string {
 	const bot = findBot(slug);
+	const root = botsRoot();
+	const listed = listBots(root);
+	const planned = listed.map((p) => (!(p instanceof BotConfigError) && p.slug === slug ? { ...p, enabled } : p));
+	const sharing = listed.filter((p): p is BotProfile => !(p instanceof BotConfigError) && path.resolve(p.inbox) === path.resolve(bot.inbox));
+	if (sharing.length > 1) {
+		const was = ownerOrNone(bot.inbox, listed, root);
+		const will = ownerOrNone(bot.inbox, planned, root);
+		if (was !== undefined && was !== will && partitionHasData(root, was)) {
+			const names = sharing.map((p) => p.slug).join(", ");
+			throw new InboxError(
+				`refuses to ${enabled ? "enable" : "disable"} ${slug}: inbox ${bot.inbox} is shared by ${names} and owned by ${was}, whose partition holds data; ` +
+					`${will ? `the owner would move to ${will}` : "no bot would own it"}. Run 'bot migrate-inbox ${was}' to give ${was} its own inbox first.`,
+			);
+		}
+	}
 	const file = path.join(bot.home, "bot.yaml");
 	const data = parseYaml(fs.readFileSync(file, "utf8"));
 	if (typeof data !== "object" || data === null || Array.isArray(data)) throw new BotConfigError(file, "top level must be a mapping");

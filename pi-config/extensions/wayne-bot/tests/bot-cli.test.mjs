@@ -29,7 +29,7 @@ const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-cli-"));
 try {
 	const root = join(tmp, "bots");
 	const env = { ...process.env, WAYNE_BOTS_DIR: root, HOME: join(tmp, "home") };
-	const run = (args) => spawnSync(bin, args, { encoding: "utf8", env });
+	const run = (args, e = env) => spawnSync(bin, args, { encoding: "utf8", env: e });
 	const line = (out, slug) => out.split("\n").find((l) => l.startsWith(slug.padEnd(12))) ?? out;
 
 	await check("U38: bot new creates the profile and prints created files", () => {
@@ -87,6 +87,57 @@ try {
 		ok(line(run(["ls"]).stdout, "two").includes("disabled"), "bot ls must show two as disabled");
 		strictEqual(run(["enable", "two"]).status, 0);
 		ok(line(run(["ls"]).stdout, "two").includes("enabled"), "bot ls must show two as enabled");
+	});
+
+	// Owner flips on a shared inbox dir: the partition is keyed by the enabled sharer's slug, so moving the owner strands its data.
+	const sharedEnv = { ...env, WAYNE_BOTS_DIR: join(tmp, "shared-bots") };
+	const shared = join(tmp, "shared-inbox");
+	const ledger = "id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink\n1\tincident:probe\tprobe failed\t2026-12-07 00:00\ttest\tincident\tlog\topen\t\tboom\t\n";
+	const yamlOf = (slug, e = sharedEnv) => readFileSync(join(e.WAYNE_BOTS_DIR, slug, "bot.yaml"), "utf8");
+
+	await check("U38: shared inbox setup: alfred owns the dir and imports its ledger under alfred", () => {
+		strictEqual(run(["new", "alfred", "--inbox", shared], sharedEnv).status, 0);
+		strictEqual(run(["new", "wayne", "--inbox", shared], sharedEnv).status, 0);
+		strictEqual(run(["disable", "wayne"], sharedEnv).status, 0);
+		writeFileSync(join(shared, "ledger.tsv"), ledger);
+		const r = run(["ls"], sharedEnv);
+		strictEqual(r.status, 0, r.stderr);
+		strictEqual(live(openStore(shared, "alfred", sharedEnv.WAYNE_BOTS_DIR)).length, 1);
+	});
+
+	await check("U38: bot disable refuses the enabled owner of a shared inbox that holds data; bot.yaml unchanged", () => {
+		const before = yamlOf("alfred");
+		const r = run(["disable", "alfred"], sharedEnv);
+		strictEqual(r.status, 1, r.stdout);
+		for (const want of ["alfred", "wayne", shared, "bot migrate-inbox alfred"]) ok(r.stderr.includes(want), `${want} not in\n${r.stderr}`);
+		strictEqual(yamlOf("alfred"), before);
+	});
+
+	await check("U38: bot enable refuses a second sharer while the owner holds data; bot.yaml unchanged", () => {
+		const before = yamlOf("wayne");
+		const r = run(["enable", "wayne"], sharedEnv);
+		strictEqual(r.status, 1, r.stdout);
+		for (const want of ["alfred", "wayne", shared, "bot migrate-inbox alfred"]) ok(r.stderr.includes(want), `${want} not in\n${r.stderr}`);
+		strictEqual(yamlOf("wayne"), before);
+	});
+
+	await check("U38: a bot with its own inbox flips freely while a shared owner holds data", () => {
+		strictEqual(run(["new", "solo"], sharedEnv).status, 0);
+		strictEqual(run(["disable", "solo"], sharedEnv).status, 0);
+		strictEqual(run(["enable", "solo"], sharedEnv).status, 0);
+	});
+
+	await check("U38: a shared inbox with no partition data yet flips freely", () => {
+		const emptyEnv = { ...env, WAYNE_BOTS_DIR: join(tmp, "empty-bots") };
+		const empty = join(tmp, "empty-inbox");
+		strictEqual(run(["new", "carl", "--inbox", empty], emptyEnv).status, 0);
+		strictEqual(run(["new", "dana", "--inbox", empty], emptyEnv).status, 0);
+		strictEqual(run(["disable", "dana"], emptyEnv).status, 0);
+		// First access writes the import records (empty), which hold no rows: they must not block the flip.
+		strictEqual(run(["ls"], emptyEnv).status, 0);
+		strictEqual(run(["disable", "carl"], emptyEnv).status, 0, "carl owns the dir with no data");
+		strictEqual(run(["enable", "dana"], emptyEnv).status, 0, "dana takes the dir with no data");
+		ok(/enabled: true/.test(yamlOf("dana", emptyEnv)), yamlOf("dana", emptyEnv));
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

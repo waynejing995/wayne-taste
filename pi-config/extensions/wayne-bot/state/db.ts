@@ -349,6 +349,16 @@ const BOT_SCOPED_TABLES = [
 	"hints",
 ] as const;
 
+/**
+ * Whether `slug`'s partition holds any row of the bot's own state. `bot_imports` is left out: an import writes its
+ * record for every kind on first access, empty or not, so its rows say nothing about data.
+ */
+export function partitionHasData(root: string, slug: string): boolean {
+	return withRead(root, false, (db) =>
+		BOT_SCOPED_TABLES.some((table) => table !== "bot_imports" && db.prepare(`SELECT 1 FROM ${table} WHERE bot_slug = ? LIMIT 1`).get(slug) !== undefined),
+	);
+}
+
 /** Moves every bot-scoped row from `from` to `to` in one transaction over every bot-scoped table. */
 export function rekeyPartition(root: string, from: string, to: string): void {
 	if (from === to || !existsSync(stateDbPath(root))) return;

@@ -41,8 +41,12 @@ export function openStore(dir: string, slug: string, root = botsRoot(), opts: { 
  * bot, when exactly one is enabled. Otherwise the directory has no single owner and this throws, naming the bots.
  */
 export function inboxOwner(dir: string, root = botsRoot()): string {
+	return ownerAmong(dir, listBots(root), root);
+}
+
+/** `inboxOwner`'s rule over profiles already read from `root`, so a caller can ask about a planned change to them. */
+export function ownerAmong(dir: string, listed: Array<BotProfile | BotConfigError>, root: string): string {
 	const want = path.resolve(dir);
-	const listed = listBots(root);
 	// A profile that does not parse names no inbox, so it can only be the owner when it is the dir's parent folder: that one fails loud.
 	const broken = listed.find((p): p is BotConfigError => p instanceof BotConfigError && path.dirname(p.file) === path.dirname(want));
 	if (broken) throw broken;
