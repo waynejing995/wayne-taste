@@ -88,15 +88,18 @@ export function runGroup({ script, isolated, runtime = process.versions.bun ? "n
 	const [cmd, cmdArgs] = isolated ? ["unshare", ["-rn", runtime, ...argv]] : [runtime, argv];
 	// Tests isolate the bot inbox through WAYNE_INBOX_DIR; an inherited WAYNE_BOT_INBOX (a job child) would win over it.
 	const { WAYNE_BOT_INBOX: _, ...env } = process.env;
-	// Without an explicit bots root a test would open the live ~/.wayne/bots: each group gets a root of its own unless
-	// the test sets one.
+	// Without an explicit bots root a test would open the live ~/.wayne/bots, and without a peers dir a bound home
+	// session would overwrite the live /tmp/wayne-bot-peers/<slug>.json: each group gets its own unless the test sets one.
 	const ownRoot = env.WAYNE_BOTS_DIR ? undefined : mkdtempSync(join(tmpdir(), "wayne-bot-group-"));
 	if (ownRoot) env.WAYNE_BOTS_DIR = ownRoot;
+	const ownPeers = env.WAYNE_BOT_PEERS_DIR ? undefined : mkdtempSync(join(tmpdir(), "wayne-bot-group-peers-"));
+	if (ownPeers) env.WAYNE_BOT_PEERS_DIR = ownPeers;
 	try {
 		const r = spawnSync(cmd, cmdArgs, { encoding: "utf8", cwd: cwd ?? dirname(dirname(script)), env });
 		if (r.error) throw r.error;
 		return r;
 	} finally {
 		if (ownRoot) rmSync(ownRoot, { recursive: true, force: true });
+		if (ownPeers) rmSync(ownPeers, { recursive: true, force: true });
 	}
 }

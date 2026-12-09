@@ -135,6 +135,7 @@ if (process.argv[2] === "--role") {
 const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-turn-"));
 process.env.HOME = join(tmp, "home");
 process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
+process.env.WAYNE_BOT_PEERS_DIR = join(tmp, "peers");
 delete process.env.WAYNE_BOT;
 delete process.env.WAYNE_INBOX_DIR;
 mkdirSync(process.env.HOME, { recursive: true });

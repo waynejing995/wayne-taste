@@ -46,6 +46,8 @@ Object.assign(env, {
 	XDG_CACHE_HOME: join(tmp, "xdg-cache"),
 	PI_CODING_AGENT_DIR: agentDir,
 	WAYNE_BOTS_DIR: bots,
+	// The bound home session publishes its peer record here, not over the live /tmp/wayne-bot-peers/<slug>.json.
+	WAYNE_BOT_PEERS_DIR: join(tmp, "peers"),
 	WAYNE_INBOX_DIR: inbox,
 	// The daemon broker outlives the rpc child by this grace (default 3s) and keeps writing
 	// into the tmp HOME, racing the teardown rmSync; 0 shuts it down as soon as we disconnect.
