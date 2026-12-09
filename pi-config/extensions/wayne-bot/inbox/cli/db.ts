@@ -236,6 +236,22 @@ function importFiles(store: InboxStore, db: SqliteDb): { live: number; archive: 
 	return { live: count(true), archive: count(false) };
 }
 
+/**
+ * Tell the delivery watchers that the inbox changed. Written after a commit, through a temp file and a rename, so a
+ * watcher sees one event per commit. The temp name carries the pid: writers in other processes rename their own.
+ * The row is already committed when this fails, so the error says so.
+ */
+function signalChange(store: InboxStore): void {
+	const file = store.file("inbox.changed");
+	const tmp = `${file}.${process.pid}.tmp`;
+	try {
+		writeFileSync(tmp, `${stamp(new Date(), true)}\n`);
+		renameSync(tmp, file);
+	} catch (e) {
+		throw new InboxError(`${file}: ${e instanceof Error ? e.message : String(e)}; the row is committed, but delivery was not signalled`);
+	}
+}
+
 /** Import the TSV files once. Runs only on the fenced path, under ledger.tsv.lock. */
 function ensureImported(store: InboxStore, db: SqliteDb): void {
 	if (metaValue(db, "imported") !== undefined) return;
@@ -248,8 +264,10 @@ function ensureImported(store: InboxStore, db: SqliteDb): void {
 		db.exec("ROLLBACK");
 		throw e;
 	}
-	if (counts && counts.live + counts.archive > 0)
+	if (!counts) return;
+	if (counts.live + counts.archive > 0)
 		process.stderr.write(`imported ${counts.live} live and ${counts.archive} archived rows from ${store.dir} into inbox.sqlite\n`);
+	signalChange(store);
 }
 
 /** Keep the bytes as `<name>.migrated`; an existing backup must already hold the imported bytes. */
@@ -383,14 +401,16 @@ export function withRows<T>(store: InboxStore, fn: (tx: RowTx) => T): T {
 	const db = connect(store, true) as SqliteDb;
 	try {
 		db.exec("BEGIN IMMEDIATE");
+		let out: T;
 		try {
-			const out = fn(rowTx(db));
+			out = fn(rowTx(db));
 			db.exec("COMMIT");
-			return out;
 		} catch (e) {
 			db.exec("ROLLBACK");
 			throw e;
 		}
+		signalChange(store);
+		return out;
 	} finally {
 		db.close();
 	}

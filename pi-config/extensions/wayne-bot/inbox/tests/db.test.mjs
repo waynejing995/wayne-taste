@@ -435,5 +435,37 @@ await check("U31: a writer that waits past the busy timeout raises the driver's 
 	}
 });
 
+await check("U35: a committed write signals inbox.changed; a read and a rolled-back write signal nothing the watcher accepts", async (dir, store) => {
+	const { isInboxSignal } = await jiti.import("../delivery.ts");
+	db.withRows(store, (tx) => tx.insert(row({ key: "seed" }), false));
+	const names = [];
+	const watcher = fs.watch(dir, (_event, name) => names.push(name));
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+	try {
+		db.withRows(store, (tx) => tx.insert(row({ key: "written" }), false));
+		await settle();
+		ok(names.includes("inbox.changed"), `no inbox.changed event after a commit: ${names}`);
+
+		names.length = 0;
+		db.readLive(store);
+		await settle();
+		deepStrictEqual(names.filter(isInboxSignal), []);
+
+		names.length = 0;
+		try {
+			db.withRows(store, (tx) => {
+				tx.insert(row({ key: "rolled" }), false);
+				throw new Error("rolled back on purpose");
+			});
+		} catch (e) {
+			strictEqual(e.message, "rolled back on purpose");
+		}
+		await settle();
+		deepStrictEqual(names.filter(isInboxSignal), []);
+	} finally {
+		watcher.close();
+	}
+});
+
 console.log(failed === 0 ? "all green" : `${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

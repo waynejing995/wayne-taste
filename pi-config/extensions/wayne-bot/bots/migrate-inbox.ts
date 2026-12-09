@@ -124,6 +124,7 @@ function classifyTop(name: string, teamsInRules: boolean): PlanEntry | undefined
 		return { path: name, cls: "keep", why: "host-wide file" };
 	if (name === ".ledger.lock" || name.endsWith(".lock")) return { path: name, cls: "skip", why: "transient lock" };
 	if (name === "inbox.sqlite-wal" || name === "inbox.sqlite-shm") return { path: name, cls: "skip", why: "transient SQLite sidecar" };
+	if (name === "inbox.changed") return { path: name, cls: "skip", why: "transient change marker" };
 	return undefined;
 }
 
@@ -503,6 +504,7 @@ function runRollback(root: string, manifest: Manifest, backupDir: string): strin
 	const { bots: profiles, errors } = splitListedBots(root);
 	if (errors.length) throw new InboxError(`refuses to roll back ${manifest.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
 	if (fs.existsSync(path.join(target, "inbox.sqlite"))) detachWal(openStore(target));
+	fs.rmSync(path.join(target, "inbox.changed"), { force: true });
 	const back = (rel: string) => {
 		const from = path.join(target, rel);
 		const to = path.join(source, rel);
