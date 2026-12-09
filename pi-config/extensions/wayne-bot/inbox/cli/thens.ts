@@ -84,9 +84,9 @@ type AgentPlan = { baseline?: Then["baseline"]; replace?: boolean };
 /**
  * An `agent-result` then is refused when that name is not watched: nothing would ever fire it.
  *
- * `commit` runs under the thens lock after the plan is decided and before thens.json is written, and returns how to
- * undo itself. `agent add` writes its entry there: if that write fails, thens.json is left untouched; if
- * thens.json then fails to save, the entry is undone. Either both change or neither does.
+ * `commit` runs under the thens lock after the plan is decided and before the thens are saved, and returns how to
+ * undo itself. `agent add` writes its watch there: if that write fails, the thens are left untouched; if
+ * the thens then fail to save, the watch is undone. Either both change or neither does.
  */
 export function addThen(store: InboxStore, row: string, when: string, action: string, agent?: AgentPlan, commit?: () => () => void): string {
 	if (!TRIGGERS.some(([re]) => re.test(when)))

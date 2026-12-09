@@ -244,7 +244,7 @@ function lastOutputOf(note: string): string {
  * A no-result row (`event=idle`) whose last output equals the previous no-result row's for the same name and
  * session is skipped: a session idle on its own subagents ends a turn per subagent message with nothing new to
  * read. That previous row may be live or closed (`--verdict nothing-pending` rewrites its note), so what it said is
- * kept in `cursors/agent-said.json`, not read back from the ledger.
+ * kept in the `agent-said` cursor, not read back from the ledger.
  */
 export function recordAgentRow(store: InboxStore, ev: AddEvent): string {
 	const said = ev.fields?.includes("event=idle") ? lastOutputOf(ev.note ?? "") : "";

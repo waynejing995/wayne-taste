@@ -25,7 +25,7 @@ const READ_ONLY = new Set(["ls", "facts", "search", "agent ls"]);
  * Run `inbox <args>`; a non-zero exit is the tool's error, with the CLI's own message under the full command name
  * ("inbox agent add: …"). Callers put options first and positionals after `--`, so a value like "--help" is data,
  * never a flag. A call cancelled before it spawns writes nothing. Once spawned, a command that writes is never killed,
- * neither by the cancel nor by a timeout: a kill between its writes (rules.yaml, then thens.json) would leave half a
+ * neither by the cancel nor by a timeout: a kill between its writes (the agent watch, then its then) would leave half a
  * commit and a stale lock. Read-only commands keep the cancel and the timeout. Only newlines are trimmed (an
  * `agent ls` row ends in empty tab-separated fields), and stderr from a successful run comes back as `warning:` lines.
  */

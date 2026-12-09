@@ -468,8 +468,8 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 	const eventRepos = Object.entries(ghRules)
 		.filter(([repo, rules]) => REPO_KEY_RE.test(repo) && hasRepoEventRule(rules))
 		.map(([repo]) => repo);
-	// Newest PR position already in github.json, snapshotted before any scope runs: a repo added after the
-	// cutover seeds from here, not from the legacy github-prs.since (which stays frozen at cutover time).
+	// Newest PR position already in the github cursor, snapshotted before any scope runs: a repo added after the
+	// cutover seeds from here, not from the legacy github-prs seed (which stays frozen at cutover time).
 	const prSeed = newestIso(Object.values(committed.prs));
 
 	if (prRepos.length === 0 && !hasNotifications && eventRepos.length === 0) {

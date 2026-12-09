@@ -183,7 +183,7 @@ export function withRulesLock<T>(store: InboxStore, fn: () => T): T {
 
 /**
  * Archive the other live rows of one session. A claimed row and an ask-wayne row stay. `keep` is the new row's id; `skip` are rows of a
- * fired, open then, which stay until that then is closed. A result row past the delivery cursor (`cursors/session-push.id`) stays too:
+ * fired, open then, which stay until that then is closed. A result row past the delivery cursor (`session-push` in wayne-bot.sqlite) stays too:
  * no session has been shown it yet (delivery stopped, or it was made in the same probe pass as the next row), and a later no-result
  * or ended row must not take its card away. With no cursor, nothing delivers, and nothing is kept for it. The archived note keeps
  * what it said plus who replaced it.
