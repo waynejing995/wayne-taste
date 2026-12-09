@@ -1,5 +1,5 @@
 /**
- * wayne-bot as an MCP server (stdio): the 12 inbox_* tools plus inbox_watch for Claude Code's channel.
+ * wayne-bot as an MCP server (stdio): the 13 inbox_* tools plus inbox_watch for Claude Code's channel.
  *
  *   bun mcp/server.ts
  */

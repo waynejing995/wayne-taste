@@ -37,8 +37,9 @@ export interface RowTx {
 	archive(ids: string[], note?: (row: Row) => string | undefined): Row[];
 }
 
-const COLS = COLUMNS.join(", ");
-const PLACEHOLDERS = Array(COLUMNS.length + 2).fill("?").join(", ");
+// Functions, not constants: ledger.ts and this module import each other, so COLUMNS is read at call time.
+const cols = () => COLUMNS.join(", ");
+const placeholders = () => Array(COLUMNS.length + 2).fill("?").join(", ");
 const SEARCH_COLUMNS = ["key", "subject", "note", "link", "owner", "tag", "source"];
 const BUSY = /database is locked|SQLITE_BUSY/;
 /** Imported in this order: the archive first, so its rows keep their archive order ahead of the live rows. */
@@ -219,7 +220,7 @@ function importFiles(store: InboxStore, db: SqliteDb): { live: number; archive: 
 		const bytes = readFileSync(file);
 		return { key, live, sha: sha256(bytes), rows: checkedRows(bytes.toString("utf8"), file, live) };
 	});
-	const insert = db.prepare(`INSERT INTO rows (${COLS}, archived, archive_seq) VALUES (${PLACEHOLDERS})`);
+	const insert = db.prepare(`INSERT INTO rows (${cols()}, archived, archive_seq) VALUES (${placeholders()})`);
 	let archiveSeq = 0;
 	for (const f of files)
 		for (const row of f.rows) {
@@ -347,17 +348,17 @@ const toRow = (r: Record<string, SqlValue>): Row => Object.fromEntries(COLUMNS.m
 
 function selectRows(db: SqliteDb, where: string, order: string): Row[] {
 	return db
-		.prepare(`SELECT ${COLS} FROM rows WHERE ${where} ORDER BY ${order}`)
+		.prepare(`SELECT ${cols()} FROM rows WHERE ${where} ORDER BY ${order}`)
 		.all()
 		.map(toRow);
 }
 
 function rowTx(db: SqliteDb): RowTx {
-	const liveStmt = db.prepare(`SELECT ${COLS} FROM rows WHERE archived = 0 ORDER BY seq`);
-	const byKeyStmt = db.prepare(`SELECT ${COLS} FROM rows WHERE key = ? ORDER BY archived, seq LIMIT 1`);
+	const liveStmt = db.prepare(`SELECT ${cols()} FROM rows WHERE archived = 0 ORDER BY seq`);
+	const byKeyStmt = db.prepare(`SELECT ${cols()} FROM rows WHERE key = ? ORDER BY archived, seq LIMIT 1`);
 	const maxIdStmt = db.prepare("SELECT coalesce(max(id), 0) AS m FROM rows");
 	const nextArchiveStmt = db.prepare("SELECT coalesce(max(archive_seq), 0) + 1 AS n FROM rows WHERE archived = 1");
-	const insertStmt = db.prepare(`INSERT INTO rows (${COLS}, archived, archive_seq) VALUES (${PLACEHOLDERS})`);
+	const insertStmt = db.prepare(`INSERT INTO rows (${cols()}, archived, archive_seq) VALUES (${placeholders()})`);
 	const archiveStmt = db.prepare("UPDATE rows SET archived = 1, state = 'done', note = ?, archive_seq = ? WHERE archived = 0 AND id = ?");
 	const maxId = () => Number(maxIdStmt.get()?.m);
 	const nextArchiveSeq = () => Number(nextArchiveStmt.get()?.n);
@@ -431,7 +432,7 @@ export function rowsWithKeyPrefix(store: InboxStore, prefix: string): Row[] {
 	const n = [...prefix].length;
 	return withReadDb(store, [], (db) =>
 		db
-			.prepare(`SELECT ${COLS} FROM rows WHERE substr(key, 1, ?) = ? ORDER BY archived, coalesce(archive_seq, seq)`)
+			.prepare(`SELECT ${cols()} FROM rows WHERE substr(key, 1, ?) = ? ORDER BY archived, coalesce(archive_seq, seq)`)
 			.all(n, prefix)
 			.map(toRow),
 	);
@@ -477,7 +478,7 @@ export function search(store: InboxStore, q: SearchQuery): SearchResult {
 	return withReadDb(store, { rows: [], more: 0 }, (db) => {
 		const total = Number(db.prepare(`SELECT count(*) AS n FROM rows ${cond}`).get(...bound)?.n);
 		const rows = db
-			.prepare(`SELECT ${COLS}, archived FROM rows ${cond} ORDER BY first_seen DESC, seq DESC LIMIT ?`)
+			.prepare(`SELECT ${cols()}, archived FROM rows ${cond} ORDER BY first_seen DESC, seq DESC LIMIT ?`)
 			.all(...bound, q.limit === 0 ? -1 : q.limit);
 		return { rows: rows.map((r) => ({ ...toRow(r), archived: String(r.archived) as "0" | "1" })), more: total - rows.length };
 	});

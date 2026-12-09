@@ -5,10 +5,10 @@
  * TSV text is written the way Python's csv module wrote it: a cell holding `"` is wrapped in quotes with the
  * quote doubled; cells never hold a tab or a newline (`clean`).
  */
-import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import YAML from "yaml";
+import * as db from "./db.ts";
 import type { SearchState } from "./db.ts";
 import type { InboxStore } from "./store.ts";
 
@@ -125,14 +125,10 @@ export function parseTsv(text: string, where: string): Row[] {
 	});
 }
 
-export function formatTsv(rows: Row[]): string {
+export function formatTsv(rows: Row[], columns: string[] = COLUMNS): string {
 	const cell = (c: string) => (/["\t\r\n]/.test(c) ? `"${c.replaceAll('"', '""')}"` : c);
-	return [COLUMNS.join("\t"), ...rows.map((r) => COLUMNS.map((c) => cell(r[c] ?? "")).join("\t"))].join("\n") + "\n";
+	return [columns.join("\t"), ...rows.map((r) => columns.map((c) => cell(r[c] ?? "")).join("\t"))].join("\n") + "\n";
 }
-
-/** Loaded on first row access: db.ts imports this module, so a top-level import would cycle. */
-let dbMod: typeof import("./db.ts") | undefined;
-const db = (): typeof import("./db.ts") => (dbMod ??= createRequire(import.meta.url)("./db.ts") as typeof import("./db.ts"));
 
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
 /** Lock paths this process holds: a nested `withLock` on one of them runs its callback under the lock already held. */
@@ -189,7 +185,7 @@ export function supersedeSession(store: InboxStore, place: string, keep: string,
 	const prefix = `agents:${place}:`;
 	const cursorFile = store.file("cursors", "session-push.id");
 	const delivered = fs.existsSync(cursorFile) ? Number(fs.readFileSync(cursorFile, "utf8").trim()) : Infinity;
-	return db().withRows(store, (tx) => {
+	return db.withRows(store, (tx) => {
 		// An ask-wayne row is Wayne's question about the session (`done --verdict waiting-user`): it stays until answered.
 		const gone = tx.live().filter((row) => row.source === "agents" && row.tag !== "ask-wayne" && row.key.startsWith(prefix) && row.state === "open" && row.id !== keep && !skip.includes(row.id)
 			&& !(row.key.startsWith(`${prefix}result:`) && Number(row.id) > delivered));
@@ -199,7 +195,7 @@ export function supersedeSession(store: InboxStore, place: string, keep: string,
 }
 /** Adds one row unless its key is already live or archived. Returns `seen <id>` or the new id. */
 function insert(store: InboxStore, row: Omit<Row, "id">): { id: string; seen: boolean; tag: string } {
-	return db().withRows(store, (tx) => {
+	return db.withRows(store, (tx) => {
 		// A finished row stays remembered in the archive, or the next scan would record it again.
 		const old = tx.byKey(row.key);
 		if (old) return { id: old.id, seen: true, tag: old.tag };
@@ -210,7 +206,7 @@ function insert(store: InboxStore, row: Omit<Row, "id">): { id: string; seen: bo
 
 /** Preview or archive legacy live log rows under one write transaction. */
 export function compact(store: InboxStore, apply: boolean): string {
-	return db().withRows(store, (tx) => {
+	return db.withRows(store, (tx) => {
 		const rows = tx.live();
 		const logs = rows.filter((row) => row.action === "log");
 		const counts = new Map<string, number>();
@@ -280,7 +276,7 @@ export function recordDirect(store: InboxStore, tag: string, action: string, key
  */
 export function openIncident(store: InboxStore, job: string, subject: string, note: string, owner = "wayne", firstSeen: string = stamp()): string {
 	const key = `incident:${clean(job)}`;
-	return db().withRows(store, (tx) => {
+	return db.withRows(store, (tx) => {
 		const open = tx.live().find((r) => r.key === key);
 		if (open) return open.id;
 		return tx.insert(
@@ -303,7 +299,7 @@ export function openIncident(store: InboxStore, job: string, subject: string, no
 
 /** Rewrite one live row's note in place. */
 export function setNote(store: InboxStore, id: string, note: string): void {
-	db().withRows(store, (tx) => {
+	db.withRows(store, (tx) => {
 		if (!tx.live().some((r) => r.id === id)) throw new InboxError(`no such live id: ${id}`);
 		tx.update(id, { note: clean(note) });
 	});
@@ -313,7 +309,7 @@ export function setNote(store: InboxStore, id: string, note: string): void {
 export function setRows(store: InboxStore, ids: string[], change: { state?: string; owner?: string; note?: string }): string {
 	if (change.state === undefined && change.owner === undefined && change.note === undefined)
 		throw new InboxError("nothing to set: give --state, --owner or --note");
-	db().withRows(store, (tx) => {
+	db.withRows(store, (tx) => {
 		const live = tx.live();
 		const missing = ids.filter((id) => !live.some((r) => r.id === id));
 		if (missing.length) throw new InboxError(`no such id: ${missing.join(", ")}`);
@@ -356,7 +352,7 @@ function verdictIds(rows: Row[], ids: string[], verdict: string | undefined, not
  * a verdict. Returns the ids `waiting-user` keeps live, which `done` therefore does not finish.
  */
 export function guardVerdict(store: InboxStore, ids: string[], verdict: string | undefined, note: string | undefined): string[] {
-	const need = verdictIds(db().readLive(store), ids, verdict, note);
+	const need = verdictIds(db.readLive(store), ids, verdict, note);
 	return verdict === "waiting-user" ? need : [];
 }
 
@@ -365,7 +361,7 @@ export function guardVerdict(store: InboxStore, ids: string[], verdict: string |
  * in its note, or, for `waiting-user`, stays live as Wayne's question.
  */
 export function doneRows(store: InboxStore, ids: string[], note?: string, verdict?: string): string {
-	return db().withRows(store, (tx) => {
+	return db.withRows(store, (tx) => {
 		const rows = tx.live();
 		const missing = ids.filter((id) => !rows.some((r) => r.id === id));
 		if (missing.length) throw new InboxError(`no such live id: ${missing.join(", ")}`);
@@ -389,7 +385,7 @@ export function doneRows(store: InboxStore, ids: string[], note?: string, verdic
 /** Live rows as TSV with the header. `states` defaults to open and claimed; owner and subject are substrings. */
 export function listRows(store: InboxStore, filter: { states?: string[]; owner?: string; subject?: string } = {}): string {
 	const states = filter.states?.length ? filter.states : STATES;
-	const rows = db().readLive(store).filter(
+	const rows = db.readLive(store).filter(
 		(r) =>
 			states.includes(r.state) &&
 			(filter.owner === undefined || r.owner.includes(filter.owner)) &&
@@ -400,17 +396,14 @@ export function listRows(store: InboxStore, filter: { states?: string[]; owner?:
 
 /** `inbox search` output: COLUMNS + archived as TSV, then `# <n> more` when cut. */
 export function searchRows(store: InboxStore, q: { terms: string[]; month?: string; state?: SearchState; limit?: number }): string {
-	const result = db().search(store, { terms: q.terms, month: q.month, state: q.state ?? "all", limit: q.limit ?? 50 });
-	const cols = [...COLUMNS, "archived"];
-	const cell = (c: string) => (/["\t\r\n]/.test(c) ? `"${c.replaceAll('"', '""')}"` : c);
-	const lines = [cols.join("\t"), ...result.rows.map((r) => cols.map((c) => cell(r[c] ?? "")).join("\t"))];
-	if (result.more > 0) lines.push(`# ${result.more} more`);
-	return lines.join("\n") + "\n";
+	const result = db.search(store, { terms: q.terms, month: q.month, state: q.state ?? "all", limit: q.limit ?? 50 });
+	const table = formatTsv(result.rows, [...COLUMNS, "archived"]);
+	return result.more > 0 ? `${table}# ${result.more} more\n` : table;
 }
 
 /** `inbox export-tsv` output: the counts line naming both files. */
 export function exportTsvLine(store: InboxStore, dir: string): string {
-	const n = db().exportTsv(store, dir);
+	const n = db.exportTsv(store, dir);
 	return `exported ${n.ledger} live rows to ${dir}/ledger.tsv and ${n.archive} archived rows to ${dir}/archive.tsv`;
 }
 
