@@ -139,12 +139,15 @@ function writeTsv(file: string, rows: Row[]): void {
 }
 
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
+/** Lock paths this process holds: a nested `withLock` on one of them runs its callback under the lock already held. */
+const heldLocks = new Set<string>();
 
 /**
  * Hold `lock` (created exclusively) for one read-modify-write. A lock older than 10 s belonged to a process
  * that died. Every section edit is milliseconds of sync file work, so blocking the caller this long is fine.
  */
 export function withLock<T>(lock: string, waitMs: number, fn: () => T): T {
+	if (heldLocks.has(lock)) return fn();
 	fs.mkdirSync(path.dirname(lock), { recursive: true });
 	const deadline = Date.now() + waitMs;
 	for (;;) {
@@ -164,9 +167,11 @@ export function withLock<T>(lock: string, waitMs: number, fn: () => T): T {
 			else Atomics.wait(sleeper, 0, 0, 20);
 		}
 	}
+	heldLocks.add(lock);
 	try {
 		return fn();
 	} finally {
+		heldLocks.delete(lock);
 		fs.rmSync(lock, { force: true, recursive: true });
 	}
 }

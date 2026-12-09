@@ -1,0 +1,395 @@
+/**
+ * U1–U14, U31: the inbox store (inbox/cli/db.ts) on temp inboxes: tombstones and WAL after import, dedup and id
+ * allocation over full history, WAL growth, search, import idempotence and failure modes, concurrent writers, and
+ * the busy-lock error.
+ */
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createJiti } from "../../tests/host.mjs";
+
+const jiti = createJiti(import.meta.url, { interopDefault: true });
+const db = await jiti.import("../cli/db.ts");
+const { formatTsv, parseTsv } = await jiti.import("../cli/ledger.ts");
+const { openStore } = await jiti.import("../cli/store.ts");
+const { openSqlite } = await jiti.import("../cli/sqlite.ts");
+
+const INBOX = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const HOOK = path.resolve(INBOX, "..", "bin", "strip-types.mjs");
+const url = (...parts) => pathToFileURL(path.join(INBOX, ...parts)).href;
+const DB_URL = url("cli", "db.ts");
+const STORE_URL = url("cli", "store.ts");
+const SQLITE_URL = url("cli", "sqlite.ts");
+const LEDGER_URL = url("cli", "ledger.ts");
+
+const TOMB = (name) => `# moved to inbox.sqlite (see ${name}.migrated)\n`;
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+const row = (o) => ({
+	id: "0",
+	key: "k",
+	subject: "subject",
+	first_seen: "2026-12-09 10:00",
+	source: "test",
+	tag: "test",
+	action: "notify",
+	state: "open",
+	owner: "wayne",
+	note: "",
+	link: "",
+	...o,
+});
+
+let failed = 0;
+async function check(label, fn) {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-db-"));
+	try {
+		await fn(dir, openStore(dir));
+		console.log(`PASS ${label}`);
+	} catch (e) {
+		failed++;
+		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+/** One read on a raw connection, closed again. */
+function rawQuery(dir, sql) {
+	const d = openSqlite(path.join(dir, "inbox.sqlite"));
+	try {
+		return d.prepare(sql).all();
+	} finally {
+		d.close();
+	}
+}
+
+const ids = (rows) => rows.map((r) => r.id);
+const keys = (result) => result.rows.map((r) => r.key);
+
+function expectInbox(fn, message) {
+	let err;
+	try {
+		fn();
+	} catch (e) {
+		err = e;
+	}
+	ok(err, `expected an error: ${message}`);
+	strictEqual(err.constructor.name, "InboxError", err.stack);
+	ok(err.message.includes(message), `message '${err.message}' lacks '${message}'`);
+	return err;
+}
+
+/** Insert rows through one write transaction: [row, archived] pairs. */
+function seed(store, rows) {
+	db.withRows(store, (tx) => {
+		for (const [r, archived] of rows) tx.insert(row(r), archived);
+	});
+}
+
+/** Run a child node process that loads the TypeScript modules through the launcher's strip-types hook. */
+function runChild(code, args) {
+	return new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", code, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (d) => (stdout += d));
+		child.stderr.on("data", (d) => (stderr += d));
+		child.on("error", reject);
+		child.on("close", (status) => resolve({ status, stdout, stderr }));
+	});
+}
+
+/** A child that holds BEGIN IMMEDIATE on the database until it is killed. Resolves once it reports ready. */
+function holdWriteLock(file) {
+	const code = `const { openSqlite } = await import(${JSON.stringify(SQLITE_URL)});
+const d = openSqlite(process.argv[1]);
+d.exec("BEGIN IMMEDIATE");
+console.log("ready");
+setInterval(() => {}, 1000);`;
+	return new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", code, file], { stdio: ["ignore", "pipe", "pipe"] });
+		child.stdout.on("data", (d) => {
+			if (String(d).includes("ready")) resolve(child);
+		});
+		child.stderr.on("data", (d) => reject(new Error(String(d))));
+		child.on("error", reject);
+	});
+}
+
+await check("U1: tombstones after every verb, WAL mode, .migrated holds the seed bytes", (dir, store) => {
+	const p = (name) => path.join(dir, name);
+	const seedLedger = formatTsv([row({ id: "1", key: "a" }), row({ id: "2", key: "b", state: "claimed" })]);
+	const seedArchive = formatTsv([row({ id: "3", key: "c", state: "done" })]);
+	fs.writeFileSync(p("ledger.tsv"), seedLedger);
+	fs.writeFileSync(p("archive.tsv"), seedArchive);
+	const tombstones = () => {
+		strictEqual(fs.readFileSync(p("ledger.tsv"), "utf8"), TOMB("ledger.tsv"));
+		strictEqual(fs.readFileSync(p("archive.tsv"), "utf8"), TOMB("archive.tsv"));
+	};
+	db.readLive(store);
+	tombstones();
+	db.withRows(store, (tx) => tx.insert(row({ key: "new" }), false));
+	tombstones();
+	db.withRows(store, (tx) => tx.update("2", { note: "set" }));
+	tombstones();
+	db.withRows(store, (tx) => tx.archive(["2"], () => "closed"));
+	tombstones();
+	db.withRows(store, (tx) => tx.insert(row({ key: "logged" }), true));
+	tombstones();
+	deepStrictEqual(ids(db.readLive(store)), ["1", "4"]);
+	strictEqual(Object.values(rawQuery(dir, "PRAGMA journal_mode")[0])[0], "wal");
+	strictEqual(fs.readFileSync(p("ledger.tsv.migrated"), "utf8"), seedLedger);
+	strictEqual(fs.readFileSync(p("archive.tsv.migrated"), "utf8"), seedArchive);
+});
+
+await check("U2: byKey returns the live row when a key is live and archived under different ids", (dir, store) => {
+	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv([row({ id: "5", key: "incident:x", state: "open" })]));
+	fs.writeFileSync(path.join(dir, "archive.tsv"), formatTsv([row({ id: "9", key: "incident:x", state: "done" })]));
+	const found = db.withRows(store, (tx) => tx.byKey("incident:x"));
+	strictEqual(found.id, "5");
+	strictEqual(found.state, "open");
+});
+
+await check("U3: archiving the max-id row, then inserting, never reuses an id", (dir, store) => {
+	seed(store, [[row({ key: "a" }), false], [row({ key: "b" }), false], [row({ key: "c" }), false]]);
+	db.withRows(store, (tx) => tx.archive(["3"]));
+	strictEqual(db.withRows(store, (tx) => tx.insert(row({ key: "d" }), false)), "4");
+	db.withRows(store, (tx) => tx.archive(["4"]));
+	strictEqual(db.withRows(store, (tx) => tx.insert(row({ key: "e" }), false)), "5");
+});
+
+await check("U4: one archive of one live row grows the WAL by under 100 KiB on a 3 MB archive", (dir, store) => {
+	const wal = path.join(dir, "inbox.sqlite-wal");
+	const size = () => (fs.existsSync(wal) ? fs.statSync(wal).size : 0);
+	const archive = Array.from({ length: 8000 }, (_, i) => row({ id: String(i + 1), key: `arch:${i}`, state: "done", note: `${"x".repeat(300)} ${i}` }));
+	fs.writeFileSync(path.join(dir, "archive.tsv"), formatTsv(archive));
+	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv([row({ id: "8001", key: "live" })]));
+	db.readLive(store);
+	// Coordinator note: a second connection holds a read transaction for the whole measurement, so the WAL cannot be
+	// checkpointed and reset; the last connection to close would otherwise checkpoint and delete the WAL.
+	const holder = openSqlite(path.join(dir, "inbox.sqlite"));
+	holder.exec("BEGIN");
+	try {
+		holder.prepare("SELECT count(*) AS n FROM rows").get();
+		const before = size();
+		db.withRows(store, (tx) => tx.archive(["8001"]));
+		const delta = size() - before;
+		ok(delta > 0 && delta < 100 * 1024, `WAL grew by ${delta} bytes`);
+	} finally {
+		holder.exec("COMMIT");
+		holder.close();
+	}
+});
+
+await check("U5: 2-character terms match via instr, 3+ via FTS, terms AND together", (dir, store) => {
+	seed(store, [
+		[row({ key: "k:alpha", subject: "ROCm 告警 node" }), false],
+		[row({ key: "PR-7", subject: "other" }), false],
+		[row({ key: "c:none", subject: "nothing" }), false],
+	]);
+	const find = (terms) => keys(db.search(store, { terms, state: "all", limit: 50 }));
+	deepStrictEqual(find(["告警"]), ["k:alpha"]);
+	deepStrictEqual(find(["PR"]), ["PR-7"]);
+	deepStrictEqual(find(["pr"]), ["PR-7"]);
+	deepStrictEqual(find(["ROC"]), ["k:alpha"]);
+	deepStrictEqual(find(["告警", "ROCm"]), ["k:alpha"]);
+	deepStrictEqual(find(["xyz"]), []);
+});
+
+await check("U6: month, state, limit and order: first_seen DESC then seq DESC, archived flag per row", (dir, store) => {
+	seed(store, [
+		[row({ key: "a1", first_seen: "2026-12-01 10:00" }), false],
+		[row({ key: "a2", first_seen: "2026-12-05 09:00" }), true],
+		[row({ key: "a3", first_seen: "2026-12-05 09:00" }), false],
+		[row({ key: "a4", first_seen: "2026-11-20 08:00" }), true],
+		[row({ key: "a5", first_seen: "2026-11-21 08:00" }), false],
+	]);
+	const q = (o) => db.search(store, { terms: [], month: "2026-12", state: "all", limit: 50, ...o });
+	const all = q({});
+	deepStrictEqual(keys(all), ["a3", "a2", "a1"]);
+	deepStrictEqual(all.rows.map((r) => r.archived), ["0", "1", "0"]);
+	strictEqual(all.more, 0);
+	deepStrictEqual(keys(q({ state: "done" })), ["a2"]);
+	deepStrictEqual(keys(q({ state: "live" })), ["a3", "a1"]);
+	const cut = q({ limit: 2 });
+	deepStrictEqual(keys(cut), ["a3", "a2"]);
+	strictEqual(cut.more, 1);
+	const unlimited = q({ limit: 0 });
+	deepStrictEqual(keys(unlimited), ["a3", "a2", "a1"]);
+	strictEqual(unlimited.more, 0);
+	deepStrictEqual(keys(db.search(store, { terms: [], month: "2026-11", state: "all", limit: 50 })), ["a5", "a4"]);
+});
+
+await check("U7: search validation errors name the rule broken", (_dir, store) => {
+	expectInbox(() => db.search(store, { terms: [], state: "all", limit: 50 }), "search needs a term or --month");
+	for (const month of ["2026-13", "26-12"])
+		expectInbox(() => db.search(store, { terms: ["x"], month, state: "all", limit: 50 }), "--month must be YYYY-MM");
+	for (const limit of [-1, 1.5, Number.NaN])
+		expectInbox(() => db.search(store, { terms: ["x"], state: "all", limit }), "--limit must be a whole number");
+});
+
+await check("U8: FTS and instr terms with syntax characters match literally, without throwing", (_dir, store) => {
+	seed(store, [
+		[row({ key: "q:1", subject: 'quote a"b here' }), false],
+		[row({ key: "SWDEV-12", subject: "ticket" }), false],
+		[row({ key: "agents:alpha:x", subject: "agent" }), false],
+		[row({ key: "m:1", subject: "x*y" }), false],
+		[row({ key: "h:1", subject: "ticket #12" }), false],
+	]);
+	const find = (term) => keys(db.search(store, { terms: [term], state: "all", limit: 50 }));
+	deepStrictEqual(find('a"b'), ["q:1"]);
+	deepStrictEqual(find("SWDEV-12"), ["SWDEV-12"]);
+	deepStrictEqual(find("agents:alpha:"), ["agents:alpha:x"]);
+	deepStrictEqual(find("x*y"), ["m:1"]);
+	deepStrictEqual(find("#12"), ["h:1"]);
+});
+
+await check("U9: 8 concurrent processes record 205 distinct keys with ids 1..205 and no error", async (dir, store) => {
+	const code = `const { withRows } = await import(${JSON.stringify(DB_URL)});
+const { openStore } = await import(${JSON.stringify(STORE_URL)});
+const store = openStore(process.argv[1]);
+const i = process.argv[2];
+const keys = [...Array.from({ length: 25 }, (_, k) => \`w\${i}-\${k}\`), ...Array.from({ length: 5 }, (_, k) => \`shared-\${k}\`)];
+for (const key of keys)
+	withRows(store, (tx) => {
+		if (!tx.byKey(key)) tx.insert({ key, subject: key, first_seen: "2026-12-09 10:00", source: "test", tag: "test", action: "notify", state: "open", owner: "wayne", note: "", link: "" }, false);
+	});`;
+	const results = await Promise.all(Array.from({ length: 8 }, (_, i) => runChild(code, [dir, String(i)])));
+	for (const r of results) {
+		strictEqual(r.status, 0, r.stderr);
+		ok(!r.stderr.includes("Error"), r.stderr);
+	}
+	deepStrictEqual(
+		rawQuery(dir, "SELECT id FROM rows WHERE archived = 0 ORDER BY id").map((r) => Number(r.id)),
+		Array.from({ length: 205 }, (_, i) => i + 1),
+	);
+});
+
+await check("U10: duplicate archive ids, stale states, out-of-order ids and quoted cells round-trip through export", (dir, store) => {
+	const live = [row({ id: "2", key: "l:2", state: "open", note: 'a "b"' }), row({ id: "4", key: "l:4", state: "claimed" })];
+	const archive = [
+		row({ id: "5", key: "x:5", state: "open", note: "first" }),
+		row({ id: "1", key: "x:1", state: "claimed", note: "n1" }),
+		row({ id: "3", key: "x:3", state: "done", note: "n3" }),
+		row({ id: "1", key: "x:1", state: "done", note: "again" }),
+	];
+	const liveText = formatTsv(live);
+	const archiveText = formatTsv(archive);
+	fs.writeFileSync(path.join(dir, "ledger.tsv"), liveText);
+	fs.writeFileSync(path.join(dir, "archive.tsv"), archiveText);
+	deepStrictEqual(db.readLive(store), parseTsv(liveText, "ledger.tsv"));
+	deepStrictEqual(db.readArchive(store), parseTsv(archiveText, "archive.tsv"));
+	const out = path.join(dir, "export");
+	db.exportTsv(store, out);
+	strictEqual(fs.readFileSync(path.join(out, "ledger.tsv"), "utf8"), formatTsv(parseTsv(liveText, "ledger.tsv")));
+	strictEqual(fs.readFileSync(path.join(out, "archive.tsv"), "utf8"), formatTsv(parseTsv(archiveText, "archive.tsv")));
+});
+
+await check("U11: import happens once across repeated opens; empty inbox reads nothing; empty write creates tombstones only", (dir, store) => {
+	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv([row({ id: "1", key: "a" })]));
+	fs.writeFileSync(path.join(dir, "archive.tsv"), formatTsv([row({ id: "2", key: "b", state: "done" })]));
+	db.readLive(store);
+	const meta = () => rawQuery(dir, "SELECT k, v FROM meta");
+	const count = () => rawQuery(dir, "SELECT count(*) AS n FROM rows")[0].n;
+	const first = { meta: meta(), rows: count() };
+	db.readLive(store);
+	db.readArchive(store);
+	deepStrictEqual({ meta: meta(), rows: count() }, first);
+	strictEqual(first.rows, 2);
+
+	const empty = path.join(dir, "empty");
+	fs.mkdirSync(empty);
+	const emptyStore = openStore(empty);
+	deepStrictEqual(db.readLive(emptyStore), []);
+	deepStrictEqual(db.readArchive(emptyStore), []);
+	deepStrictEqual(fs.readdirSync(empty), []);
+	db.withRows(emptyStore, (tx) => tx.insert(row({ key: "first" }), false));
+	ok(fs.existsSync(path.join(empty, "inbox.sqlite")));
+	strictEqual(fs.readFileSync(path.join(empty, "ledger.tsv"), "utf8"), TOMB("ledger.tsv"));
+	strictEqual(fs.readFileSync(path.join(empty, "archive.tsv"), "utf8"), TOMB("archive.tsv"));
+	deepStrictEqual(fs.readdirSync(empty).filter((n) => n.endsWith(".migrated")), []);
+});
+
+await check("U12: crash after commit is finished by the next open; a changed TSV fails naming both sha256", (dir, store) => {
+	const p = (name) => path.join(dir, name);
+	const seedLedger = formatTsv([row({ id: "1", key: "a" }), row({ id: "2", key: "b" })]);
+	fs.writeFileSync(p("ledger.tsv"), seedLedger);
+	db.readLive(store);
+	fs.writeFileSync(p("ledger.tsv"), seedLedger);
+	fs.rmSync(p("ledger.tsv.migrated"));
+	deepStrictEqual(ids(db.readLive(store)), ["1", "2"]);
+	strictEqual(fs.readFileSync(p("ledger.tsv.migrated"), "utf8"), seedLedger);
+	strictEqual(fs.readFileSync(p("ledger.tsv"), "utf8"), TOMB("ledger.tsv"));
+
+	const changed = formatTsv([row({ id: "1", key: "a", subject: "CHANGED" }), row({ id: "2", key: "b" })]);
+	fs.writeFileSync(p("ledger.tsv"), changed);
+	const err = expectInbox(() => db.readLive(store), "was written after the import");
+	ok(err.message.includes(p("ledger.tsv")), err.message);
+	ok(err.message.includes(sha256(changed)), err.message);
+	ok(err.message.includes(sha256(seedLedger)), err.message);
+});
+
+/** Run an import that must fail, then check the TSV bytes stayed, no backup appeared, and no row was written. */
+function failingImport(dir, store, ledgerText, archiveText, message) {
+	fs.writeFileSync(path.join(dir, "ledger.tsv"), ledgerText);
+	if (archiveText !== undefined) fs.writeFileSync(path.join(dir, "archive.tsv"), archiveText);
+	const before = fs.readFileSync(path.join(dir, "ledger.tsv"), "utf8");
+	expectInbox(() => db.readLive(store), message);
+	strictEqual(fs.readFileSync(path.join(dir, "ledger.tsv"), "utf8"), before);
+	ok(!fs.existsSync(path.join(dir, "ledger.tsv.migrated")));
+	strictEqual(rawQuery(dir, "SELECT count(*) AS n FROM rows")[0].n, 0);
+	strictEqual(rawQuery(dir, "SELECT count(*) AS n FROM meta")[0].n, 0);
+}
+
+await check("U13: a bad header fails naming the file and leaves the bytes untouched", (dir, store) => {
+	failingImport(dir, store, "not\tthe\theader\nx\n", undefined, "ledger.tsv: header is");
+});
+
+await check("U13: a non-integer id or a duplicate live id fails with file and line, untouched", (dir, store) => {
+	failingImport(dir, store, formatTsv([row({ id: "x7", key: "a" })]), undefined, "ledger.tsv:2: id 'x7' is not a whole number");
+});
+
+await check("U13: two live rows with one id fail with the second row's line", (dir, store) => {
+	failingImport(dir, store, formatTsv([row({ id: "3", key: "a" }), row({ id: "3", key: "b" })]), undefined, "ledger.tsv:3: id 3 appears twice among live rows");
+});
+
+await check("U14: two processes opening one unimported 2,000-row inbox at once import it once", async (dir, store) => {
+	const rows = Array.from({ length: 2000 }, (_, i) => row({ id: String(i + 1), key: `r:${i}` }));
+	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv(rows));
+	const code = `const { readLive } = await import(${JSON.stringify(DB_URL)});
+const { openStore } = await import(${JSON.stringify(STORE_URL)});
+console.log(readLive(openStore(process.argv[1])).length);`;
+	const [a, b] = await Promise.all([runChild(code, [dir]), runChild(code, [dir])]);
+	strictEqual(a.status, 0, a.stderr);
+	strictEqual(b.status, 0, b.stderr);
+	strictEqual(a.stdout.trim(), "2000");
+	strictEqual(b.stdout.trim(), "2000");
+	strictEqual(rawQuery(dir, "SELECT count(*) AS n FROM rows")[0].n, 2000);
+	strictEqual(rawQuery(dir, "SELECT count(*) AS n FROM meta WHERE k = 'imported'")[0].n, 1);
+});
+
+await check("U31: a writer that waits past the busy timeout raises the driver's error as InboxError", async (dir, store) => {
+	db.withRows(store, (tx) => tx.insert(row({ key: "seed" }), false));
+	const holder = await holdWriteLock(path.join(dir, "inbox.sqlite"));
+	const saved = process.env.INBOX_LOCK_WAIT_MS;
+	process.env.INBOX_LOCK_WAIT_MS = "200";
+	try {
+		const err = expectInbox(() => db.withRows(store, (tx) => tx.insert(row({ key: "blocked" }), false)), "database is locked");
+		ok(/database is locked/.test(err.message), err.message);
+	} finally {
+		if (saved === undefined) delete process.env.INBOX_LOCK_WAIT_MS;
+		else process.env.INBOX_LOCK_WAIT_MS = saved;
+		await new Promise((resolve) => {
+			holder.once("exit", resolve);
+			holder.kill();
+		});
+	}
+});
+
+console.log(failed === 0 ? "all green" : `${failed} failed`);
+process.exit(failed === 0 ? 0 : 1);
