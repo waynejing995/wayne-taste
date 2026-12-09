@@ -8,6 +8,7 @@ import { fakePanes } from "../inbox/tests/pane.mjs";
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { runStates } = await jiti.import("../state/schedule.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -35,8 +36,11 @@ await check("inbox schedule add keeps the comment and section that follow the sc
 		await inbox(["agent", "add", "w1", "--mux", "tmux", "--pane", "s:1", "--row", row, "--then", "check w1's fix and tell Wayne"], store);
 		const text = readFileSync(join(dir, "rules.yaml"), "utf8");
 		strictEqual(text.startsWith("# my rules\n# Scheduled jobs."), true, text);
-		strictEqual(text.includes("  next_fire: ") && text.includes(tail), true, text);
-		strictEqual(text.indexOf(tail) > text.indexOf("next_fire"), true, "the schedule block stays where it was");
+		strictEqual(text.includes(tail), true, text);
+		strictEqual(text.includes("next_fire"), false, "run state stays out of rules.yaml");
+		strictEqual(text.includes("agent_watch"), false, "agent watches stay out of rules.yaml");
+		strictEqual(text.indexOf("- name: hello") < text.indexOf(tail), true, "the schedule block stays where it was");
+		strictEqual(typeof runStates(store).get("hello")?.next_fire, "string", "next_fire is in the job's run state");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 		rmSync(homeDir, { recursive: true, force: true });
