@@ -14,8 +14,11 @@ import YAML from "yaml";
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
 const jobs = await jiti.import("../inbox/cli/jobs.ts");
-const { readTsv, stamp } = await jiti.import("../inbox/cli/ledger.ts");
+const { stamp } = await jiti.import("../inbox/cli/ledger.ts");
+const { dbPath } = await jiti.import("../inbox/cli/db.ts");
+const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+import { archived } from "../inbox/tests/rows.mjs";
 
 let failed = 0;
 async function check(label, fn) {
@@ -34,7 +37,6 @@ async function check(label, fn) {
 }
 
 const at = (text) => jobs.parseStamp(text);
-const archived = (dir) => readTsv(join(dir, "archive.tsv"));
 
 // U17 example: 3-hour gap on every: 5 fires once and advances strictly after at
 await check("U17: every: 5 across a 3-hour gap fires once and next_fire is 5m after at", async (dir, store) => {
@@ -143,21 +145,30 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 	// 3b. Failure writing the missed log row keeps next_fire unadvanced so a retry records it
 	const prevWait = process.env.INBOX_LOCK_WAIT_MS;
 	process.env.INBOX_LOCK_WAIT_MS = "50";
+	let locker;
 	try {
 		jobs.writeJobs(store, [
 			{ name: "late-retry", enabled: true, cron: "0 10 * * *", next_fire: "2026-11-10 10:00", action: { kind: "shell", argv: ["true"] } },
 		]);
-		writeFileSync(join(dir, "ledger.tsv.lock"), "");
-		throws(() => jobs.prepareFire(store, "late-retry", "2026-11-10 10:00", "missed", at("2026-11-10 14:00")), /held by another writer/);
+		locker = openSqlite(dbPath(store));
+		locker.exec("BEGIN IMMEDIATE");
+		throws(() => jobs.prepareFire(store, "late-retry", "2026-11-10 10:00", "missed", at("2026-11-10 14:00")), /database is locked/);
 		strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-10 10:00");
-		rmSync(join(dir, "ledger.tsv.lock"), { force: true });
+		locker.exec("ROLLBACK");
+		locker.close();
+		locker = undefined;
 		strictEqual(jobs.prepareFire(store, "late-retry", "2026-11-10 10:00", "missed", at("2026-11-10 14:00")), undefined);
 		strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-11 10:00");
 		strictEqual(archived(dir).filter((r) => r.key === "schedule:late-retry:missed:2026-11-10 10:00").length, 1);
 	} finally {
+		if (locker) {
+			try {
+				locker.exec("ROLLBACK");
+			} catch {}
+			locker.close();
+		}
 		if (prevWait === undefined) delete process.env.INBOX_LOCK_WAIT_MS;
 		else process.env.INBOX_LOCK_WAIT_MS = prevWait;
-		rmSync(join(dir, "ledger.tsv.lock"), { force: true });
 	}
 
 	// 4. catch_up: skip -> advance only, no run, no row

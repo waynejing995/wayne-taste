@@ -62,7 +62,8 @@ const { createHost } = await jiti.import("../bots/host.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { writeJobs, readJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { readCursor, LAUNCHER } = await jiti.import("../inbox/delivery.ts");
-const { recordDirect, readTsv } = await jiti.import("../inbox/cli/ledger.ts");
+const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
+import { live } from "../inbox/tests/rows.mjs";
 const { claim, listOwners } = await jiti.import("pi-ext-m365/lease");
 
 // The routing seam: makeInboxTools' botFor is what puts `--bot <slug>` at the head of the child argv, so its
@@ -272,8 +273,8 @@ try {
 		host.tick(new Date());
 		appendFileSync(events, `${JSON.stringify({ v: 1, ts: new Date().toISOString(), name: "r1", pid: 4242, session: "sess-a", seq: 1, type: "idle", text: "wrapped up" })}\n`);
 		host.tick(new Date());
-		await until(() => existsSync(storeA.file("ledger.tsv")) && readTsv(storeA.file("ledger.tsv")).some((r) => r.tag === "agent-no-result"));
-		const row = readTsv(storeA.file("ledger.tsv")).find((r) => r.tag === "agent-no-result");
+		await until(() => live(storeA.dir).some((r) => r.tag === "agent-no-result"));
+		const row = live(storeA.dir).find((r) => r.tag === "agent-no-result");
 		strictEqual(row.action, "do");
 		strictEqual(row.key, "agents:r1:sess-a:idle:1");
 		strictEqual(cards.length, 0, "no home bound: the row became no card");
@@ -311,7 +312,7 @@ try {
 		await ask.execute("t", { text: "Route to the home bot", key: "u40home" }, undefined, undefined, ctx);
 		strictEqual(routes.at(-1), "two", "the child argv gets --bot two");
 		const storeTwo = openStore(two.inbox);
-		ok(readTsv(storeTwo.file("ledger.tsv")).some((r) => r.key === "ask-wayne:u40home"), "the row landed in two's ledger");
+		ok(live(storeTwo.dir).some((r) => r.key === "ask-wayne:u40home"), "the row landed in two's ledger");
 
 		// out of every bot folder: no --bot flag, the default bot
 		ctx.cwd = join(tmp, "plain");
@@ -320,7 +321,7 @@ try {
 		await ask.execute("t", { text: "Route to the default bot", key: "u40default" }, undefined, undefined, ctx);
 		strictEqual(routes.at(-1), undefined, "outside every bot folder the argv has no --bot flag");
 		const storeWayne = openStore(findBot("wayne").inbox);
-		ok(readTsv(storeWayne.file("ledger.tsv")).some((r) => r.key === "ask-wayne:u40default"), "the row landed in the default bot's ledger");
+		ok(live(storeWayne.dir).some((r) => r.key === "ask-wayne:u40default"), "the row landed in the default bot's ledger");
 	});
 
 	await check("U40: the standalone MCP server writes into the default bot ($WAYNE_BOT, else wayne)", async () => {
@@ -329,13 +330,13 @@ try {
 
 		const withTwo = await mcpServerCall({ WAYNE_BOT: "two" }, "inbox_ask", { text: "MCP default bot", key: "u40mcp1" });
 		ok(!withTwo.error, JSON.stringify(withTwo));
-		ok(readTsv(storeTwo.file("ledger.tsv")).some((r) => r.key === "ask-wayne:u40mcp1"), "$WAYNE_BOT=two: the row landed in two's ledger");
+		ok(live(storeTwo.dir).some((r) => r.key === "ask-wayne:u40mcp1"), "$WAYNE_BOT=two: the row landed in two's ledger");
 
 		const noBot = { ...process.env };
 		delete noBot.WAYNE_BOT;
 		const withDefault = await mcpServerCall(noBot, "inbox_ask", { text: "MCP default bot", key: "u40mcp2" });
 		ok(!withDefault.error, JSON.stringify(withDefault));
-		ok(readTsv(storeWayne.file("ledger.tsv")).some((r) => r.key === "ask-wayne:u40mcp2"), "no $WAYNE_BOT: the row landed in wayne's ledger");
+		ok(live(storeWayne.dir).some((r) => r.key === "ask-wayne:u40mcp2"), "no $WAYNE_BOT: the row landed in wayne's ledger");
 	});
 
 	await check("U43: a session that moved A→B before the next tick uses B only — A's watcher, rows and cursor untouched", async () => {
@@ -368,15 +369,15 @@ try {
 		// (3) an inbox tool call goes to B; A's cursor and ledger stay as the test left them
 		await tools.get("inbox_ask").execute("t", { text: "B via tool", key: "u43" }, undefined, undefined, ctx);
 		strictEqual(routes.at(-1), "mb", "the child argv gets --bot mb");
-		ok(readTsv(storeB.file("ledger.tsv")).some((r) => r.key === "ask-wayne:u43"), "the row landed in B's ledger");
-		strictEqual(readTsv(storeA.file("ledger.tsv")).length, 1, "A's ledger holds only the test's own row");
+		ok(live(storeB.dir).some((r) => r.key === "ask-wayne:u43"), "the row landed in B's ledger");
+		strictEqual(live(storeA.dir).length, 1, "A's ledger holds only the test's own row");
 		strictEqual(readCursor(storeA), null, "A's cursor was never touched");
 
 		// (4) direct tool call right after moving back to A with zero ticks or watcher events routes immediately to A
 		ctx.cwd = join(root, "ma");
 		await tools.get("inbox_ask").execute("t", { text: "A direct after move", key: "u43direct" }, undefined, undefined, ctx);
 		strictEqual(routes.at(-1), "ma", "direct tool call after move routes to ma before any tick");
-		ok(readTsv(storeA.file("ledger.tsv")).some((r) => r.key === "ask-wayne:u43direct"), "row landed in ma ledger");
+		ok(live(storeA.dir).some((r) => r.key === "ask-wayne:u43direct"), "row landed in ma ledger");
 
 		ctx.cwd = tmp;
 		await syncHome(ctx);

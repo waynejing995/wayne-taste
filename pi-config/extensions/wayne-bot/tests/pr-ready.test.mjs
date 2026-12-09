@@ -8,7 +8,7 @@ import YAML from "yaml";
 import { createJiti } from "./host.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { readTsv } = await jiti.import("../inbox/cli/ledger.ts");
+import { live } from "../inbox/tests/rows.mjs";
 const { parseAutoReview } = await jiti.import("../inbox/cli/github/auto-review.ts");
 const { runDue, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
@@ -528,12 +528,12 @@ await check("watch-prs records one matching review through the inbox launcher", 
 		writeFileSync(join(inboxDir, "cursors", "github-prs.since"), "2000-01-01T00:00:00Z\n");
 		const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 		equal(result.status, 0, result.stdout + result.stderr);
-		const rows = readFileSync(join(inboxDir, "ledger.tsv"), "utf8").trimEnd().split("\n");
-		equal(rows.length, 2, result.stdout + result.stderr);
-		const row = rows[1].split("\t");
-		equal(row[1], "github:o/r#17:review:456");
-		equal(row[5], "pr-review");
-		equal(row[6], "notify");
+		const rows = live(inboxDir);
+		equal(rows.length, 1, result.stdout + result.stderr);
+		const row = rows[0];
+		equal(row.key, "github:o/r#17:review:456");
+		equal(row.tag, "pr-review");
+		equal(row.action, "notify");
 		ok(existsSync(join(inboxDir, "cursors", "github.json")), "cursors/github.json must be written");
 		const cursor = JSON.parse(readFileSync(join(inboxDir, "cursors", "github.json"), "utf8"));
 		equal(cursor.version, 1);
@@ -591,7 +591,7 @@ await check("watch-prs records a marker-less correction that supersedes an auto-
 		writeFileSync(join(inboxDir, "cursors", "github-prs.since"), "2026-12-01T00:00:30Z\n");
 		const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 		equal(result.status, 0, result.stdout + result.stderr);
-		const recorded = readTsv(join(inboxDir, "ledger.tsv"));
+		const recorded = live(inboxDir);
 		deepStrictEqual(recorded.map((row) => row.key).sort(), [
 			"github:o/r#1614:comment:7483795240",
 			"github:o/r#1614:comment:90",
@@ -630,8 +630,7 @@ await check("watch-prs skips check runs and merges from before the cursor", () =
 		writeFileSync(join(inboxDir, "cursors", "github-prs.since"), `${since}\n`);
 		const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 		equal(result.status, 0, result.stdout + result.stderr);
-		const keys = readFileSync(join(inboxDir, "ledger.tsv"), "utf8").trimEnd().split("\n").slice(1)
-			.map((line) => line.split("\t")[1]).sort();
+		const keys = live(inboxDir).map((row) => row.key).sort();
 		deepStrictEqual(keys, [
 			"github:o/r#18:check:edge-check",
 			"github:o/r#18:check:new-check",
@@ -666,27 +665,23 @@ await check("watch-prs flags a PR that turns CONFLICTING once per head sha", () 
 			const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 			equal(result.status, 0, result.stdout + result.stderr);
 		};
-		const rows = () => {
-			const file = join(inboxDir, "ledger.tsv");
-			return existsSync(file) ? readFileSync(file, "utf8").trimEnd().split("\n").slice(1).map((line) => line.split("\t")) : [];
-		};
-		const conflictRows = () => rows().filter((cells) => cells[1].includes(":conflict:"));
+		const conflictRows = () => live(inboxDir).filter((row) => row.key.includes(":conflict:"));
 
 		tick([open(21, "MERGEABLE")]); // green and mergeable: no conflict row
 		deepStrictEqual(conflictRows(), []);
 
 		tick([open(21, "CONFLICTING")]); // main moved: the same head turns CONFLICTING
 		const [row] = conflictRows();
-		equal(row[1], `github:o/r#21:conflict:${OLD}`);
-		equal(row[5], "pr-conflict");
-		equal(row[6], "do");
-		equal(row[8], "coordinator");
+		equal(row.key, `github:o/r#21:conflict:${OLD}`);
+		equal(row.tag, "pr-conflict");
+		equal(row.action, "do");
+		equal(row.owner, "coordinator");
 
 		tick([open(21, "CONFLICTING")]); // next 5-minute tick, same head: deduped
 		equal(conflictRows().length, 1);
 
 		tick([open(21, "CONFLICTING", NEW)]); // author pushed; still conflicting on a new head: a new row
-		deepStrictEqual(conflictRows().map((cells) => cells[1]), [
+		deepStrictEqual(conflictRows().map((row) => row.key), [
 			`github:o/r#21:conflict:${OLD}`,
 			`github:o/r#21:conflict:${NEW}`,
 		]);
@@ -707,8 +702,7 @@ await check("watch-prs emits no conflict for MERGEABLE or UNKNOWN PRs", () => {
 		writeFileSync(join(inboxDir, "cursors", "github-prs.since"), "2000-01-01T00:00:00Z\n");
 		const result = run(watchScript, [], { env: { ...env, WAYNE_INBOX_DIR: inboxDir } });
 		equal(result.status, 0, result.stdout + result.stderr);
-		const file = join(inboxDir, "ledger.tsv");
-		const keys = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.includes(":conflict:")) : [];
+		const keys = live(inboxDir).map((row) => row.key).filter((key) => key.includes(":conflict:"));
 		deepStrictEqual(keys, [], result.stdout + result.stderr);
 	});
 });
@@ -775,7 +769,7 @@ await check("U22: template github-prs job executes watch-prs.sh with fake gh fir
 			else process.env.GH_GRAPHQL_FIXTURE = savedGhGql;
 		}
 
-		const recorded = readTsv(join(inboxDir, "ledger.tsv"));
+		const recorded = live(inboxDir);
 		equal(recorded.length, 1);
 		equal(recorded[0].key, "github:o/r#42:review:901");
 		equal(recorded[0].tag, "pr-review");

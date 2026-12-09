@@ -37,6 +37,25 @@ for (const fn of ["writeFileSync", "appendFileSync"]) {
 		return origCopy.call(this, src, dest, ...rest);
 	};
 }
+{
+	const cjsSqlite = req("node:sqlite");
+	const OrigDatabaseSync = cjsSqlite.DatabaseSync;
+	const dbFiles = new WeakMap();
+	cjsSqlite.DatabaseSync = class extends OrigDatabaseSync {
+		constructor(file, ...rest) {
+			super(file, ...rest);
+			dbFiles.set(this, String(file));
+		}
+	};
+	const origExec = OrigDatabaseSync.prototype.exec;
+	OrigDatabaseSync.prototype.exec = function (sql, ...rest) {
+		if (activeWriteSpy && /^BEGIN IMMEDIATE\b/i.test(String(sql))) {
+			const file = dbFiles.get(this);
+			if (file) activeWriteSpy("sqliteExec", file);
+		}
+		return origExec.call(this, sql, ...rest);
+	};
+}
 syncBuiltinESMExports();
 
 const WAYNE_BOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -52,7 +71,8 @@ const jiti = createJiti(import.meta.url, {
 
 const { cliStore, openStore } = await jiti.import("../inbox/cli/store.ts");
 const { readJobs, runDue, settle, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
-const { InboxError, readTsv, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
+const { InboxError, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
+import { archived, live } from "../inbox/tests/rows.mjs";
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
 const { checkThens } = await jiti.import("../inbox/cli/thens.ts");
 const { AgentTailer } = await jiti.import("../inbox/agents.ts");
@@ -175,8 +195,8 @@ try {
 		ok(linesB[0]?.startsWith("ok probe "), linesB.join("\n"));
 		const linesA = await pA;
 		ok(linesA[0]?.startsWith("ok probe "), linesA.join("\n"));
-		strictEqual(readTsv(storeA.file("ledger.tsv"))[0]?.note, "slow-a");
-		strictEqual(readTsv(storeB.file("ledger.tsv"))[0]?.note, "fast-b");
+		strictEqual(live(storeA.dir)[0]?.note, "slow-a");
+		strictEqual(live(storeB.dir)[0]?.note, "fast-b");
 	});
 
 	await check("U32: shell and headless prompt jobs for B see WAYNE_BOT_INBOX === B.inbox and bin/ first on PATH", async () => {
@@ -222,7 +242,7 @@ try {
 		const lines = await runDue(storeB, { session: false }, parseStamp(dueAt));
 		strictEqual(lines.length, 2);
 		ok(lines.every((l) => l.startsWith("ok ")), lines.join("\n"));
-		const rows = readTsv(storeB.file("ledger.tsv"));
+		const rows = live(storeB.dir);
 		strictEqual(rows.length, 2);
 		for (const row of rows) {
 			const parsed = JSON.parse(row.note);
@@ -329,8 +349,8 @@ try {
 			const curA2 = JSON.parse(readFileSync(storeA.file("cursors", "agent-events.json"), "utf8"));
 			strictEqual(curA2.hosts.local.offset, Buffer.byteLength(ev1 + ev2));
 
-			const rowsA = readTsv(storeA.file("ledger.tsv"));
-			const rowsB = readTsv(storeB.file("ledger.tsv"));
+			const rowsA = live(storeA.dir);
+			const rowsB = live(storeB.dir);
 			deepStrictEqual(rowsA.map((r) => r.key), ["agents:alpha:ask:q1"]);
 			deepStrictEqual(rowsB.map((r) => r.key), ["agents:beta:ask:q2"]);
 		} finally {
@@ -349,7 +369,7 @@ try {
 
 		// Without a store, inbox() must not read WAYNE_INBOX_DIR: it refuses rather than writing into the env dir.
 		await rejects(() => inbox(["ask", "no store", "--key", "k0"]), (e) => e instanceof TypeError || e instanceof InboxError);
-		ok(!existsSync(join(envDir, "ledger.tsv")), "no row written under WAYNE_INBOX_DIR");
+		ok(!existsSync(join(envDir, "ledger.tsv")) && !existsSync(join(envDir, "inbox.sqlite")), "no row written under WAYNE_INBOX_DIR");
 
 		// --bot is a command-line flag: it cannot pick a store in-process either.
 		await rejects(() => inbox(["--bot", "alpha", "ls"], store), (e) => e instanceof InboxError && /--bot is a command-line flag/.test(e.message));
@@ -358,8 +378,8 @@ try {
 		// With the store passed, the row lands in that store and nowhere else.
 		const out = await inbox(["ask", "store-first", "--key", "k1"], store);
 		ok(out.length > 0, "the ask command answers");
-		ok(readTsv(store.file("ledger.tsv")).some((r) => r.subject === "store-first"), "row in the store's ledger");
-		ok(!existsSync(join(envDir, "ledger.tsv")), "nothing in WAYNE_INBOX_DIR");
+		ok(live(store.dir).some((r) => r.subject === "store-first"), "row in the store's ledger");
+		ok(!existsSync(join(envDir, "ledger.tsv")) && !existsSync(join(envDir, "inbox.sqlite")), "nothing in WAYNE_INBOX_DIR");
 
 		// Only main() may build a store from --bot/env: cliStore's sole call site is main in main.ts.
 		const mainSrc = readFileSync(join(WAYNE_BOT, "inbox", "cli", "main.ts"), "utf8");
@@ -390,8 +410,8 @@ try {
 
 		strictEqual(recordDirect(s1, "ask-wayne", "notify", "same-key", "One", "test"), "notify 1 ask-wayne");
 		strictEqual(recordDirect(s2, "ask-wayne", "notify", "same-key", "Two", "test"), "notify 1 ask-wayne");
-		deepStrictEqual(readTsv(s1.file("ledger.tsv")).map((r) => r.subject), ["One"]);
-		deepStrictEqual(readTsv(s2.file("ledger.tsv")).map((r) => r.subject), ["Two"]);
+		deepStrictEqual(live(s1.dir).map((r) => r.subject), ["One"]);
+		deepStrictEqual(live(s2.dir).map((r) => r.subject), ["Two"]);
 
 		// bin/ scripts resolve from wayne-bot/bin/ in job children, and pr-ready.sh exits 2 on 1 arg
 		const binCheck = join(tmp, "bin-check");
@@ -407,7 +427,7 @@ try {
 		}]);
 		const binOut = await runDue(storeBin, { session: false }, parseStamp(dueAt));
 		ok(binOut[0]?.startsWith("ok which-bins "), binOut.join("\n"));
-		const resolved = readTsv(storeBin.file("ledger.tsv"))[0].note.split(/\s+/);
+		const resolved = live(storeBin.dir)[0].note.split(/\s+/);
 		deepStrictEqual(resolved, [join(BIN_DIR, "watch-prs.sh"), join(BIN_DIR, "pr-ready.sh")]);
 
 		const oneArg = spawnSync(join(BIN_DIR, "pr-ready.sh"), ["o/r"], { encoding: "utf8" });
@@ -494,7 +514,7 @@ try {
 					);
 
 					const observed = { A: new Set(), B: new Set() };
-					const tracked = /(?:^|\/)(ledger\.tsv|archive\.tsv|rules\.yaml|thens\.json|cursors\/[^/]+)(?:\.\d+\.tmp|\.tmp)?$/;
+					const tracked = /(?:^|\/)(inbox\.sqlite|ledger\.tsv|archive\.tsv|rules\.yaml|thens\.json|cursors\/[^/]+)(?:\.\d+\.tmp|\.tmp)?$/;
 					activeWriteSpy = (_op, targetPath) => {
 						if (!targetPath.startsWith(`${botsDir}/`)) return;
 						const m = tracked.exec(targetPath);
@@ -573,12 +593,12 @@ try {
 						await Promise.all([ctxA.idle(), ctxB.idle()]);
 
 						for (const who of ["A", "B"]) {
-							for (const cat of ["ledger.tsv", "archive.tsv", "rules.yaml", "thens.json", "cursors"]) {
+							for (const cat of ["inbox.sqlite", "rules.yaml", "thens.json", "cursors"]) {
 								ok(observed[who].has(cat), `bot ${who} missing fs write spy observation for ${cat}; saw ${[...observed[who]].join(",")}`);
 							}
 						}
-						ok(readTsv(storeA.file("archive.tsv")).some((r) => r.key === "incident:probe"), "bot A closed incident:probe to archive");
-						ok(readTsv(storeB.file("archive.tsv")).some((r) => r.key === "incident:probe"), "bot B closed incident:probe to archive");
+						ok(archived(storeA.dir).some((r) => r.key === "incident:probe"), "bot A closed incident:probe to archive");
+						ok(archived(storeB.dir).some((r) => r.key === "incident:probe"), "bot B closed incident:probe to archive");
 					} finally {
 						ctxA.close();
 						ctxB.close();

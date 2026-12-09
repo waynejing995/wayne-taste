@@ -13,8 +13,9 @@ import { createJiti } from "./host.mjs";
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
 const jobs = await jiti.import("../inbox/cli/jobs.ts");
-const { readTsv, stamp } = await jiti.import("../inbox/cli/ledger.ts");
+const { stamp } = await jiti.import("../inbox/cli/ledger.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+import { archived, live } from "../inbox/tests/rows.mjs";
 
 let failed = 0;
 async function check(label, fn) {
@@ -33,8 +34,6 @@ async function check(label, fn) {
 }
 
 const at = (text) => jobs.parseStamp(text);
-const live = (dir) => readTsv(join(dir, "ledger.tsv"));
-const archived = (dir) => readTsv(join(dir, "archive.tsv"));
 
 // U12: 6 failures -> 1 success -> 2nd failure streak
 await check("U12: 6 failures keep one incident row with backoff 1,1,1,2,4m, then close and recover, and re-open on a 2nd streak", async (dir, store) => {

@@ -140,7 +140,7 @@ delete process.env.WAYNE_INBOX_DIR;
 mkdirSync(process.env.HOME, { recursive: true });
 
 const jobs = await jiti.import("../inbox/cli/jobs.ts");
-const { readTsv } = await jiti.import("../inbox/cli/ledger.ts");
+import { live } from "../inbox/tests/rows.mjs";
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { createBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { listOwners } = await jiti.import("pi-ext-m365/lease");
@@ -179,7 +179,6 @@ const until = async (pred, ms = 2000) => {
 };
 const at = (text) => jobs.parseStamp(text);
 const plus = (text, min) => new Date(at(text).getTime() + min * 60_000);
-const live = (dir) => readTsv(join(dir, "ledger.tsv"));
 const jobOf = (store) => jobs.readJobs(store)[0];
 
 function writeTurn(store, extra = {}) {

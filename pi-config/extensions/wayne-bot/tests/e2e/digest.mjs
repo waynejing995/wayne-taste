@@ -19,7 +19,7 @@
  * ledger and facts.md under --out/<inbox>/<step>/, and --out/summary.json lists every check. Exit 1 if one failed.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +39,8 @@ mkdirSync(OUT, { recursive: true });
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const jobs = await jiti.import("../../inbox/cli/jobs.ts");
-const { readTsv, stamp } = await jiti.import("../../inbox/cli/ledger.ts");
+const { stamp } = await jiti.import("../../inbox/cli/ledger.ts");
+const { exportTsv, readLive } = await jiti.import("../../inbox/cli/db.ts");
 const { openStore } = await jiti.import("../../inbox/cli/store.ts");
 const { checkDigest } = await jiti.import("../../inbox/cli/digest.ts");
 
@@ -94,8 +95,12 @@ function step(box, home, name, act) {
 	const result = act(env);
 	writeFileSync(join(dir, "run.out"), `${result.out}\nexit ${result.code} after ${Math.round((Date.now() - t0) / 1000)}s\n`);
 	copyFileSync(join(home, "rules.yaml"), join(dir, "rules.after.yaml"));
-	for (const f of ["ledger.tsv", "facts.md"]) if (existsSync(join(home, f))) copyFileSync(join(home, f), join(dir, f));
-	return { dir, before, after: digestJob(home), result, rows: existsSync(join(home, "ledger.tsv")) ? readTsv(join(home, "ledger.tsv")) : [] };
+	if (existsSync(join(home, "facts.md"))) copyFileSync(join(home, "facts.md"), join(dir, "facts.md"));
+	const store = openStore(home);
+	if (existsSync(join(home, "inbox.sqlite"))) copyFileSync(join(home, "inbox.sqlite"), join(dir, "inbox.sqlite"));
+	for (const f of ["ledger.tsv", "archive.tsv"]) rmSync(join(dir, f), { force: true });
+	exportTsv(store, dir);
+	return { dir, before, after: digestJob(home), result, rows: readLive(store) };
 }
 
 const run = (home) => (env) => inbox(home, ["schedule", "run", "--job", "teams-digest"], env);
