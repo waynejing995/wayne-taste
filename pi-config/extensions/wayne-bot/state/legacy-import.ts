@@ -385,11 +385,23 @@ function fencedKinds(store: InboxStore): Set<string> {
 	}, { busyTimeoutMs: store.busyTimeoutMs });
 }
 
+function strayPath(file: string): string {
+	const ts = stamp(new Date(), true).replace(/[-:]/g, "").replace(" ", "T");
+	const base = `${file}.stray-${ts}`;
+	if (!existsSync(base)) return base;
+	const withPid = `${base}.${process.pid}`;
+	if (!existsSync(withPid)) return withPid;
+	let n = 1;
+	while (existsSync(`${withPid}.${n}`)) n++;
+	return `${withPid}.${n}`;
+}
+
 /**
  * A fenced source that exists again with other bytes was rebuilt by an older build that had read it before the
- * import and never saw the tombstone: its atomic rename landed over it after the fence. Every bot-scoped access
- * fails naming the file until that build's sessions are stopped and the file deleted; the database keeps the
- * imported value, and events the older build already polled are deduplicated by key when they come around again.
+ * import and never saw the tombstone: its atomic rename landed over it after the fence. For `cursors` sources,
+ * the rewritten file is moved aside to `<file>.stray-<stamp>`, the tombstone is written back, and one stderr
+ * warning is printed while the database keeps the imported cursor. Every other kind still fails the access
+ * naming the file until that build's sessions are stopped and the file deleted.
  */
 export function assertFencedSources(store: InboxStore): void {
 	if (KINDS.length === 0) return;
@@ -400,8 +412,18 @@ export function assertFencedSources(store: InboxStore): void {
 			// rules.yaml is the operator's policy file: rewritten in place, never fenced.
 			if (rulesSource(name)) continue;
 			const file = store.file(name);
-			if (existsSync(file) && !sourceMoved(file))
+			if (existsSync(file) && !sourceMoved(file)) {
+				if (spec.kind === "cursors") {
+					const stray = strayPath(file);
+					renameSync(file, stray);
+					writeTombstone(file, basename(file));
+					process.stderr.write(
+						`warning: ${file} was rewritten by an older wayne-bot build after the import; kept as ${stray}; the database keeps the imported cursor\n`,
+					);
+					continue;
+				}
 				throw new InboxError(`${file} was rewritten by an older wayne-bot build after the import into wayne-bot.sqlite; stop that build's sessions, delete ${file} (the database keeps the imported value; later events are polled again and deduplicated by key), and retry`);
+			}
 		}
 	}
 }
@@ -423,25 +445,49 @@ export function ensureBotImported(store: InboxStore, opts?: ImportOpts): void {
 
 /**
  * Once `agents` or `schedule` is imported, a rules.yaml that again holds that runtime state was written by an
- * older build that missed the fence. The reading verb fails naming the file, the key and the remedy.
+ * older build that missed the fence. Copies the current rules.yaml bytes to `rules.yaml.stray-<stamp>`, strips
+ * those keys through `rewriteRules` (keeping comments, other rules, and any existing `rules.yaml.migrated`), and
+ * prints one stderr warning naming the file, the stripped keys, and the kept copy; the database keeps its state.
  */
 export function assertNoStrayRuntime(store: InboxStore): void {
 	const file = store.file("rules.yaml");
 	if (!existsSync(file)) return;
-	const data = parseYaml(readFileSync(file, "utf8")) ?? {};
-	if (typeof data !== "object" || Array.isArray(data)) return;
-	const doc = data as Record<string, unknown>;
-	const stray: string[] = [];
-	if (isImported(store, "agents") && "agent_watch" in doc) stray.push("agent_watch");
-	if (isImported(store, "schedule") && Array.isArray(doc.schedule)) {
-		for (const job of doc.schedule) {
-			if (typeof job !== "object" || job === null) continue;
-			for (const field of RUN_FIELDS) if (field in job) stray.push(`schedule.${field}`);
+	const strayKinds = (): { agents: boolean; schedule: boolean } | undefined => {
+		const data = parseYaml(readFileSync(file, "utf8")) ?? {};
+		if (typeof data !== "object" || Array.isArray(data)) return undefined;
+		const doc = data as Record<string, unknown>;
+		const agents = isImported(store, "agents") && "agent_watch" in doc;
+		const schedule =
+			isImported(store, "schedule") &&
+			Array.isArray(doc.schedule) &&
+			doc.schedule.some((job) => typeof job === "object" && job !== null && RUN_FIELDS.some((field) => field in job));
+		return agents || schedule ? { agents, schedule } : undefined;
+	};
+	if (!strayKinds()) return;
+	withRulesLock(store, () => {
+		if (!existsSync(file)) return;
+		const found = strayKinds();
+		if (!found) return;
+		const stray = strayPath(file);
+		copyFileSync(file, stray);
+		const edit = rewriteRules(store, (doc) => {
+			const lifted: string[] = [];
+			for (const kind of ["agents", "schedule"] as const) {
+				if (!found[kind]) continue;
+				const res = KINDS.find((k) => k.kind === kind)?.rules?.(doc);
+				if (res) lifted.push(...res.lifted);
+			}
+			return { lifted };
+		});
+		const keys = [...new Set(edit.lifted)];
+		if (keys.length === 0) {
+			rmSync(stray, { force: true });
+			return;
 		}
-	}
-	if (stray.length === 0) return;
-	const key = stray[0];
-	throw new InboxError(`${file}: ${key} holds runtime state written by an older build; re-add each agent watch with \`inbox agent add\` (or drop it) and delete the key; compare with rules.yaml.migrated`);
+		process.stderr.write(
+			`warning: ${file} held runtime state (${keys.join(", ")}) written by an older wayne-bot build; kept as ${stray} and stripped; the database keeps the imported state\n`,
+		);
+	});
 }
 
 export interface BoardImportReport {

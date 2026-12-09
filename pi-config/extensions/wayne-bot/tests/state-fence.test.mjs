@@ -5,8 +5,8 @@
  *
  *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) unshare -rn node tests/state-fence.test.mjs
  */
-import { ok, strictEqual, throws } from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { deepStrictEqual, ok, strictEqual, throws } from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,11 +15,13 @@ import { makeBot } from "./helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const wave1 = await jiti.import("../inbox/tests/fixtures/wave1-db.ts");
-const { formatTsv, ledgerLockWaitMs, withLock } = await jiti.import("../inbox/cli/ledger.ts");
+const { formatTsv, InboxError, ledgerLockWaitMs, withLock } = await jiti.import("../inbox/cli/ledger.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { getCursor } = await jiti.import("../state/cursors.ts");
 const { withRead } = await jiti.import("../state/db.ts");
 const { ensureBotImported, importLegacyBoard, tombstoneLine } = await jiti.import("../state/legacy-import.ts");
+const { readLive } = await jiti.import("../state/rows.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -127,6 +129,7 @@ try {
 	writeFileSync(join(bot.inbox, "thens.json"), `${JSON.stringify([{ row: "1", n: 1, when: "at:2026-12-10 10:00", action: "check" }])}\n`);
 	mkdirSync(join(bot.inbox, "cursors"));
 	writeFileSync(join(bot.inbox, "cursors", "agents.json"), JSON.stringify({ watches: {} }));
+	writeFileSync(join(bot.inbox, "cursors", "agent-events.json"), JSON.stringify({ seq: 5 }));
 	writeFileSync(join(bot.inbox, "cursors", "github.json"), JSON.stringify({ version: 1, prs: {}, events: {} }));
 	writeFileSync(join(bot.inbox, "cursors", "session-push.id"), "42\n");
 	const legacyBoard = seedLegacyBoard(root);
@@ -213,6 +216,58 @@ try {
 		ok(kinds.every((k) => k.fenced_at !== null), "a kind was left unfenced");
 		const board = withRead(root, undefined, (db) => db.prepare("SELECT v FROM meta WHERE k = 'board_import'").get()?.v);
 		ok(board, "the board import was not recorded");
+	});
+
+	await check("D26: base build blind cursor write self-heals to .stray-* with warning and keeps DB cursors; rewritten thens.json still throws", () => {
+		const atomicWrite = (target, content) => {
+			const tmpFile = `${target}.${process.pid}.tmp`;
+			writeFileSync(tmpFile, content);
+			renameSync(tmpFile, target);
+		};
+		const evFile = join(bot.inbox, "cursors", "agent-events.json");
+		const pushFile = join(bot.inbox, "cursors", "session-push.id");
+		const strayEvBytes = `${JSON.stringify({ seq: 99 })}\n`;
+		const strayPushBytes = "100\n";
+		atomicWrite(evFile, strayEvBytes);
+		atomicWrite(pushFile, strayPushBytes);
+
+		const origWrite = process.stderr.write;
+		let stderr = "";
+		process.stderr.write = (chunk, ...rest) => {
+			stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+			return origWrite.call(process.stderr, chunk, ...rest);
+		};
+		let liveRows;
+		try {
+			liveRows = readLive(store);
+		} finally {
+			process.stderr.write = origWrite;
+		}
+		strictEqual(liveRows.length, 1);
+
+		const files = readdirSync(join(bot.inbox, "cursors"));
+		const evStray = files.find((f) => f.startsWith("agent-events.json.stray-"));
+		const pushStray = files.find((f) => f.startsWith("session-push.id.stray-"));
+		ok(evStray, `expected agent-events.json.stray-*, got ${JSON.stringify(files)}`);
+		ok(pushStray, `expected session-push.id.stray-*, got ${JSON.stringify(files)}`);
+		strictEqual(readFileSync(join(bot.inbox, "cursors", evStray), "utf8"), strayEvBytes);
+		strictEqual(readFileSync(join(bot.inbox, "cursors", pushStray), "utf8"), strayPushBytes);
+
+		strictEqual(readFileSync(evFile, "utf8"), `${tombstoneLine("agent-events.json")}\n`);
+		strictEqual(readFileSync(pushFile, "utf8"), `${tombstoneLine("session-push.id")}\n`);
+
+		ok(stderr.includes(`warning: ${evFile} was rewritten by an older wayne-bot build after the import; kept as ${join(bot.inbox, "cursors", evStray)}; the database keeps the imported cursor`), stderr);
+		ok(stderr.includes(`warning: ${pushFile} was rewritten by an older wayne-bot build after the import; kept as ${join(bot.inbox, "cursors", pushStray)}; the database keeps the imported cursor`), stderr);
+
+		deepStrictEqual(getCursor(store, "agent-events"), { seq: 5 });
+		strictEqual(getCursor(store, "session-push"), 42);
+
+		// Non-cursor source (thens.json) rewritten after the fence still throws.
+		atomicWrite(join(bot.inbox, "thens.json"), "[]\n");
+		throws(
+			() => readLive(store),
+			(e) => e instanceof InboxError && e.message.includes("thens.json") && e.message.includes("rewritten by an older wayne-bot build"),
+		);
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

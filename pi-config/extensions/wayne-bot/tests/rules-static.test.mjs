@@ -8,7 +8,7 @@
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti, PI } from "./host.mjs";
@@ -220,6 +220,91 @@ try {
 		ok(defs.length > 0, "readJobs found no jobs");
 		const yamlText = readFileSync(store.file("rules.yaml"), "utf8");
 		ok(!/next_fire|fires:|last_ok|streak|backoff_until/.test(yamlText), "a run field appeared in rules.yaml");
+	});
+
+	await check("D26: stray schedule run fields and agent_watch written back after import self-heal via rewriteRules, keeping .migrated and DB state", () => {
+		const strayRoot = join(tmp, "bots-stray-heal");
+		const prof = makeBot(strayRoot, "healbot");
+		mkdirSync(prof.inbox, { recursive: true });
+		const legacyRules = [
+			"# operator policy: keep this comment",
+			"github:",
+			"  o/r:",
+			"    - when: { event: review, actor: auto-review }",
+			"      action: log",
+			"      tag: rr",
+			"agent_watch:",
+			"  - name: orig",
+			"    mux: tern",
+			"    host: local",
+			"    pane: '1'",
+			"schedule:",
+			"  - name: tick",
+			"    enabled: true",
+			"    every: 5",
+			"    action:",
+			"      kind: shell",
+			"      argv: [true]",
+			"    next_fire: '2026-12-10 08:00'",
+			"    fires: 1",
+			"",
+		].join("\n");
+		const rf = join(prof.inbox, "rules.yaml");
+		writeFileSync(rf, legacyRules);
+		const s = openStore(prof.inbox, "healbot", strayRoot);
+
+		// First access imports and strips runtime keys, creating rules.yaml.migrated.
+		const importedJobs = jobs.readJobs(s);
+		strictEqual(importedJobs.length, 1);
+		strictEqual(importedJobs[0].fires, 1);
+		strictEqual(importedJobs[0].next_fire, "2026-12-10 08:00");
+		const migratedBefore = readFileSync(`${rf}.migrated`, "utf8");
+		strictEqual(migratedBefore, legacyRules);
+		const dbRunBefore = runStates(s);
+		const dbAgentsBefore = listAgentWatches(s);
+
+		// Simulate base scheduler/agent tailer appending run fields + agent_watch back to rules.yaml.
+		const cleaned = readFileSync(rf, "utf8");
+		const planted = `${cleaned.replace("every: 5", "every: 5\n    next_fire: '2026-12-10 10:00'\n    fires: 3")}\nagent_watch:\n  - name: stale\n    mux: tern\n    pane: '9'\n`;
+		writeFileSync(rf, planted);
+
+		const origWrite = process.stderr.write;
+		let stderr = "";
+		process.stderr.write = (chunk, ...rest) => {
+			stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+			return origWrite.call(process.stderr, chunk, ...rest);
+		};
+		let healedJobs;
+		let healedAgents;
+		try {
+			healedJobs = jobs.readJobs(s);
+			healedAgents = readAgents(s);
+		} finally {
+			process.stderr.write = origWrite;
+		}
+
+		strictEqual(healedJobs.length, 1);
+		strictEqual(healedAgents.length, 1);
+		strictEqual(healedAgents[0].name, "orig");
+
+		const afterText = readFileSync(rf, "utf8");
+		ok(afterText.includes("# operator policy: keep this comment"), "comment lost");
+		ok(afterText.includes("auto-review"), "github rule lost");
+		ok(afterText.includes("name: tick"), "schedule job lost");
+		ok(!afterText.includes("next_fire"), "next_fire remained in rules.yaml");
+		ok(!afterText.includes("fires:"), "fires remained in rules.yaml");
+		ok(!afterText.includes("agent_watch"), "agent_watch remained in rules.yaml");
+
+		const strayFile = readdirSync(prof.inbox).find((f) => f.startsWith("rules.yaml.stray-"));
+		ok(strayFile, "rules.yaml.stray-* backup not created");
+		strictEqual(readFileSync(join(prof.inbox, strayFile), "utf8"), planted);
+		strictEqual(readFileSync(`${rf}.migrated`, "utf8"), migratedBefore, "rules.yaml.migrated changed");
+
+		ok(stderr.includes("warning:") && stderr.includes(rf) && stderr.includes(strayFile), stderr);
+		ok(stderr.includes("agent_watch") && stderr.includes("schedule.next_fire") && stderr.includes("schedule.fires"), stderr);
+
+		deepStrictEqual(runStates(s), dbRunBefore);
+		deepStrictEqual(listAgentWatches(s), dbAgentsBefore);
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

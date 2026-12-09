@@ -6,7 +6,7 @@
  */
 import { deepStrictEqual, ok, strictEqual, throws } from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti } from "./host.mjs";
@@ -278,7 +278,7 @@ try {
 		ok(!existsSync(store.file("rules.yaml.migrated")));
 	});
 
-	await check("U45: an older build that read the cursor before the import renames valid JSON over the tombstone; the next access throws naming the path until the file is deleted, and the DB keeps the imported value", () => {
+	await check("U45: an older build that read the cursor before the import renames valid JSON over the tombstone; the next access self-heals to .stray-* with a warning, restores the tombstone, and the DB keeps the imported value", () => {
 		const store = fresh("u45");
 		const cursor = { version: 1, prs: { "o/r": "2026-12-08T12:00:00Z" }, events: {} };
 		writeLegacyCursor(store, cursor);
@@ -291,20 +291,16 @@ try {
 		withBotRead(store, 0, () => 0);
 		strictEqual(stderr.length, quiet, "the second access re-imported");
 		// The older build, unaware of the tombstone, renames fresh valid JSON (the legacy writeCursor shape) over it.
-		writeLegacyCursor(store, { version: 1, prs: { "o/r": "2026-12-09T12:00:00Z" }, events: {} });
-		let thrown;
-		try {
-			withBotRead(store, 0, () => 0);
-		} catch (e) {
-			thrown = e;
-		}
-		ok(thrown instanceof InboxError, `expected InboxError, got ${thrown}`);
-		ok(thrown.message.includes(store.file("cursors", "github.json")), thrown.message);
-		ok(thrown.message.includes("rewritten by an older wayne-bot build"), thrown.message);
-		// With the rebuilt file gone the access succeeds, and the database holds the imported cursor.
-		rmSync(store.file("cursors", "github.json"));
+		const strayCursor = { version: 1, prs: { "o/r": "2026-12-09T12:00:00Z" }, events: {} };
+		writeLegacyCursor(store, strayCursor);
 		const value = withBotRead(store, undefined, (db) => db.prepare("SELECT value FROM cursors WHERE bot_slug = ? AND name = ?").get(store.slug, "github")?.value);
 		deepStrictEqual(JSON.parse(value), cursor);
+		strictEqual(readFileSync(store.file("cursors", "github.json"), "utf8"), `${tombstoneLine("github.json")}\n`);
+		const stray = readdirSync(store.file("cursors")).find((f) => f.startsWith("github.json.stray-"));
+		ok(stray, "expected github.json.stray-*");
+		deepStrictEqual(JSON.parse(readFileSync(store.file("cursors", stray), "utf8")), strayCursor);
+		const warn = stderr.slice(quiet).join("");
+		ok(warn.includes(`warning: ${store.file("cursors", "github.json")} was rewritten by an older wayne-bot build`), warn);
 	});
 
 	await check("U45: an older build that creates a source the import never saw is caught on the next access, without a tombstone having been written", () => {

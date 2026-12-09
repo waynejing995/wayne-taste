@@ -4,7 +4,7 @@
  *   node tests/thens-cursors-import.test.mjs
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti } from "./host.mjs";
@@ -126,17 +126,13 @@ try {
 		putCursor(store, "session-push", 99);
 		strictEqual(getCursor(store, "session-push"), 99);
 
-		// A post-fence overwrite by an older writer fails the next cursor read until removed.
+		// A post-fence overwrite by an older writer self-heals on the next cursor read: kept as .stray-*, re-tombstoned, DB cursor kept.
 		writeFileSync(store.file("cursors", "session-push.id"), "77\n");
-		let thrown;
-		try {
-			getCursor(store, "session-push");
-		} catch (e) {
-			thrown = e;
-		}
-		ok(thrown instanceof InboxError && thrown.message.includes("rewritten by an older wayne-bot build"));
-		rmSync(store.file("cursors", "session-push.id"));
 		strictEqual(getCursor(store, "session-push"), 99);
+		strictEqual(readFileSync(store.file("cursors", "session-push.id"), "utf8"), `${tombstoneLine("session-push.id")}\n`);
+		const strayPush = readdirSync(store.file("cursors")).find((f) => f.startsWith("session-push.id.stray-"));
+		ok(strayPush, "expected session-push.id.stray-*");
+		strictEqual(readFileSync(store.file("cursors", strayPush), "utf8"), "77\n");
 	});
 } finally {
 	if (savedBots === undefined) delete process.env.WAYNE_BOTS_DIR;

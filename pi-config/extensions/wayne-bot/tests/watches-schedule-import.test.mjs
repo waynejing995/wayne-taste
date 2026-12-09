@@ -5,7 +5,7 @@
  */
 import { deepStrictEqual, match, ok, rejects, strictEqual } from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
@@ -213,7 +213,7 @@ try {
 		releaseFire(store, "longjob", "2026-12-10T1200");
 	});
 
-	await check("U17: legacy import lifts agent_watch + run fields; planted runtime state after import fails agent ls and schedule ls", async () => {
+	await check("U17: legacy import lifts agent_watch + run fields; planted runtime state after import self-heals on agent ls and schedule ls", async () => {
 		const legacyRules = [
 			"# operator comment",
 			"github:",
@@ -260,30 +260,30 @@ try {
 		ok(!cleaned.includes("last_ok"), "last_ok lifted from rules.yaml");
 		ok(existsSync(store.file("rules.yaml.migrated")), "rules.yaml.migrated backup created");
 
-		// Plant agent_watch back into rules.yaml -> agent ls fails naming key and remedy.
-		writeFileSync(store.file("rules.yaml"), `${cleaned}\nagent_watch:\n  - name: stray\n    mux: tern\n    pane: '1'\n`);
-		await rejects(
-			() => inbox(["agent", "ls"], store),
-			(e) => {
-				ok(e instanceof InboxError);
-				ok(e.message.includes("agent_watch"), e.message);
-				ok(e.message.includes("inbox agent add"), e.message);
-				ok(e.message.includes("rules.yaml.migrated"), e.message);
-				return true;
-			},
-		);
+		// Plant agent_watch back into rules.yaml -> agent ls self-heals, keeping .stray-* and stripping agent_watch.
+		const migratedOriginal = readFileSync(store.file("rules.yaml.migrated"), "utf8");
+		const plantedAgent = `${cleaned}\nagent_watch:\n  - name: stray\n    mux: tern\n    pane: '1'\n`;
+		writeFileSync(store.file("rules.yaml"), plantedAgent);
+		const agentOut = await inbox(["agent", "ls"], store);
+		ok(agentOut.includes("legacy-a"), agentOut);
+		ok(!agentOut.includes("stray"), agentOut);
+		ok(!readFileSync(store.file("rules.yaml"), "utf8").includes("agent_watch"), "agent_watch must be stripped");
+		const stray1 = readdirSync(store.dir).find((f) => f.startsWith("rules.yaml.stray-"));
+		ok(stray1, "expected rules.yaml.stray-* for planted agent_watch");
+		strictEqual(readFileSync(store.file(stray1), "utf8"), plantedAgent);
+		strictEqual(readFileSync(store.file("rules.yaml.migrated"), "utf8"), migratedOriginal);
 
-		// Restore clean rules.yaml, then plant next_fire into schedule -> schedule ls fails.
-		writeFileSync(store.file("rules.yaml"), cleaned.replace("every: 5", "every: 5\n    next_fire: '2026-12-10 13:00'"));
-		await rejects(
-			() => inbox(["schedule", "ls"], store),
-			(e) => {
-				ok(e instanceof InboxError);
-				ok(e.message.includes("schedule.next_fire"), e.message);
-				ok(e.message.includes("rules.yaml.migrated"), e.message);
-				return true;
-			},
-		);
+		// Plant next_fire into schedule -> schedule ls self-heals, keeping .stray-* and stripping next_fire.
+		const plantedSchedule = readFileSync(store.file("rules.yaml"), "utf8").replace("every: 5", "every: 5\n    next_fire: '2026-12-10 13:00'");
+		writeFileSync(store.file("rules.yaml"), plantedSchedule);
+		const schedOut = await inbox(["schedule", "ls"], store);
+		ok(schedOut.includes("ping") && schedOut.includes("2026-12-10 12:00"), schedOut);
+		ok(!schedOut.includes("2026-12-10 13:00"), schedOut);
+		ok(!readFileSync(store.file("rules.yaml"), "utf8").includes("next_fire"), "next_fire must be stripped");
+		const strayFiles = readdirSync(store.dir).filter((f) => f.startsWith("rules.yaml.stray-"));
+		strictEqual(strayFiles.length, 2, `expected 2 stray backups, got ${JSON.stringify(strayFiles)}`);
+		ok(strayFiles.some((f) => readFileSync(store.file(f), "utf8") === plantedSchedule), "expected second stray backup to hold plantedSchedule");
+		strictEqual(readFileSync(store.file("rules.yaml.migrated"), "utf8"), migratedOriginal);
 	});
 
 	await check("U18: schedule add/rm/set/enable/disable edit definitions; enable puts next_fire in schedule_state, not rules.yaml", async () => {
