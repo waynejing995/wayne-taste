@@ -17,7 +17,7 @@ const STATES = ["open", "claimed"];
  * Commands that only read: a cancel or the timeout may kill them. A kill while `ls` or `facts` holds the ledger lock
  * leaves that lock behind; it clears itself within 10 s (LOCK_STALE_MS), and no data is touched.
  */
-const READ_ONLY = new Set(["ls", "facts", "agent ls"]);
+const READ_ONLY = new Set(["ls", "facts", "search", "agent ls"]);
 
 /**
  * Run `inbox <args>`; a non-zero exit is the tool's error, with the CLI's own message under the full command name
@@ -79,6 +79,26 @@ export function makeInboxTools(botFor: (ctx: ToolContext) => string | undefined 
 			async execute(_id, p, signal, _onUpdate, ctx) {
 				const states = ((p.state ?? []) as string[]).flatMap((s) => ["--state", s]);
 				return text(await run(ctx, ["ls", ...states, ...options({ owner: p.owner, subject: p.subject })], signal));
+			},
+		},
+		{
+			name: "inbox_search",
+			label: "Inbox Search",
+			description: "Search live and archived rows in the inbox store. Every term in `query` must appear in a row; `month` filters first_seen (YYYY-MM), `state` keeps live, done, or all (default), `limit` caps rows (default 50, 0 for all).",
+			parameters: Type.Object({
+				query: Type.Optional(Type.String({ description: "Whitespace-separated search terms" })),
+				month: Type.Optional(Type.String({ description: "Filter by stamp month (YYYY-MM)" })),
+				state: Type.Optional(Type.Union([Type.Literal("live"), Type.Literal("done"), Type.Literal("all")], { description: "Which rows to search (default: all)" })),
+				limit: Type.Optional(Type.Integer({ minimum: 0, description: "Max rows to print (default: 50; 0 prints every match)" })),
+			}),
+			async execute(_id, p, signal, _onUpdate, ctx) {
+				const terms = ((p.query as string | undefined) ?? "").trim().split(/\s+/).filter(Boolean);
+				const opts = options({
+					month: p.month as string | undefined,
+					state: p.state as string | undefined,
+					limit: p.limit === undefined ? undefined : String(p.limit),
+				});
+				return text(await run(ctx, ["search", ...opts, ...(terms.length ? ["--", ...terms] : [])], signal));
 			},
 		},
 		{

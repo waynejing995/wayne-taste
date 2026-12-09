@@ -1,6 +1,6 @@
 /**
  * wayne-bot MCP server over an in-memory transport (bun, isolated via unshare -rn):
- * 12 inbox_* tools plus inbox_watch, argument validation, lease contention, and channel card push.
+ * 13 inbox_* tools plus inbox_watch, argument validation, lease contention, and channel card push.
  */
 import { deepStrictEqual } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -77,10 +77,10 @@ writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "schedule: []\n")
 	const { client, server } = await connect("test");
 	const { tools } = await client.listTools();
 	const names = tools.map((t) => t.name);
-	check("lists all 12 inbox_* tools plus inbox_watch and nothing else", () =>
+	check("lists all 13 inbox_* tools plus inbox_watch and nothing else", () =>
 		deepStrictEqual(names.sort(), [
 			"inbox_agent_add", "inbox_agent_close", "inbox_agent_ls", "inbox_ask", "inbox_done", "inbox_fact", "inbox_fact_drop",
-			"inbox_facts", "inbox_ls", "inbox_set", "inbox_then", "inbox_then_done", "inbox_watch",
+			"inbox_facts", "inbox_ls", "inbox_search", "inbox_set", "inbox_then", "inbox_then_done", "inbox_watch",
 		]),
 	);
 	check("every tool has an object input schema", () => deepStrictEqual(tools.filter((t) => t.inputSchema?.type !== "object").map((t) => t.name), []));
@@ -102,6 +102,10 @@ writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "schedule: []\n")
 	check("inbox_ls lists it", () => deepStrictEqual(text(ls).split("\n")[1].split("\t").slice(0, 3), ["1", "ask-wayne:t1", "Ship it?"]));
 	const done = await client.callTool({ name: "inbox_done", arguments: { ids: ["1"], note: "test" } });
 	check("inbox_done archives it", () => deepStrictEqual(done.isError ?? false, false));
+	const searched = await client.callTool({ name: "inbox_search", arguments: { query: "Ship", state: "done" } });
+	check("inbox_search finds archived rows", () =>
+		deepStrictEqual([searched.isError ?? false, /ask-wayne:t1/.test(text(searched)), /\t1$/m.test(text(searched))], [false, true, true]),
+	);
 
 	const bad = await client.callTool({ name: "inbox_set", arguments: { ids: [] } });
 	check("arguments are validated against the schema", () => deepStrictEqual([bad.isError, /invalid arguments for inbox_set: \/ids/.test(text(bad))], [true, true]));
@@ -150,6 +154,12 @@ writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "schedule: []\n")
 	const inbox = events.find((e) => e.params?.meta?.kind === "inbox");
 	check("a new notify row is pushed as notifications/claude/channel", () =>
 		deepStrictEqual([inbox?.method, /Pushed\?/.test(inbox?.params.content ?? ""), inbox?.params.meta.sender], ["notifications/claude/channel", true, "inbox"]),
+	);
+	ask("CliPushed?", "t2-cli");
+	await until(() => events.some((e) => e.params?.meta?.kind === "inbox" && /CliPushed\?/.test(e.params?.content ?? "")));
+	const cliInbox = events.find((e) => e.params?.meta?.kind === "inbox" && /CliPushed\?/.test(e.params?.content ?? ""));
+	check("U20: a row recorded via bin/inbox into inbox.sqlite is delivered on the channel", () =>
+		deepStrictEqual([cliInbox?.method, /CliPushed\?/.test(cliInbox?.params.content ?? ""), cliInbox?.params.meta.sender], ["notifications/claude/channel", true, "inbox"]),
 	);
 	check("the instructions carry the untrusted rule", () => {
 		const t = client.getInstructions() ?? "";

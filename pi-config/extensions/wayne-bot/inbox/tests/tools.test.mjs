@@ -5,11 +5,13 @@
  *   node inbox/tests/tools.test.mjs
  */
 import { deepStrictEqual, match, ok } from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti, PI } from "../../tests/host.mjs";
 import { fakePanes } from "./pane.mjs";
+import { live } from "./rows.mjs";
 
 const tmp = mkdtempSync(join(tmpdir(), "inbox-tools-"));
 process.env.WAYNE_INBOX_DIR = join(tmp, "inbox");
@@ -50,16 +52,38 @@ async function check(label, fn) {
 const call = async (name, params, signal) => (await tools.get(name).execute("t", params, signal, undefined, {})).content[0].text;
 const fails = (name, params) => call(name, params).then((t) => `succeeded: ${t}`, (e) => e.message);
 const { readAgents } = await jiti.import("../cli/agents.ts");
-const { readTsv } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
+const { LAUNCHER } = await jiti.import("../delivery.ts");
 const store = openStore(process.env.WAYNE_INBOX_DIR);
-const ledger = () => readTsv(store.file("ledger.tsv")).map((r) => [r.id, r.state, r.owner]);
+const ledger = () => live(process.env.WAYNE_INBOX_DIR).map((r) => [r.id, r.state, r.owner]);
 const names = () => readAgents(store).map((a) => a.name).sort();
+
+const HOOK = new URL("../../bin/strip-types.mjs", import.meta.url).href;
+const SQLITE_URL = new URL("../cli/sqlite.ts", import.meta.url).href;
+function holdWriteLock(file) {
+	const code = `const { openSqlite } = await import(${JSON.stringify(SQLITE_URL)});
+const d = openSqlite(process.argv[1]);
+d.exec("BEGIN IMMEDIATE");
+console.log("ready");
+setInterval(() => {}, 1000);`;
+	return new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, ["--no-warnings", "--import", HOOK, "--input-type=module", "-e", code, file], { stdio: ["ignore", "pipe", "pipe"] });
+		child.stdout.on("data", (d) => {
+			if (String(d).includes("ready")) resolve(child);
+		});
+		child.stderr.on("data", (d) => reject(new Error(String(d))));
+		child.on("error", reject);
+	});
+}
+const release = (child) => new Promise((resolve) => {
+	child.once("exit", resolve);
+	child.kill();
+});
 
 await check("omp registers every inbox tool", () =>
 	deepStrictEqual([...tools.keys()].sort(), [
 		"inbox_agent_add", "inbox_agent_close", "inbox_agent_ls", "inbox_ask", "inbox_done", "inbox_fact", "inbox_fact_drop",
-		"inbox_facts", "inbox_ls", "inbox_set", "inbox_then", "inbox_then_done",
+		"inbox_facts", "inbox_ls", "inbox_search", "inbox_set", "inbox_then", "inbox_then_done",
 	]),
 );
 
@@ -105,15 +129,14 @@ await check("agent add carries the reuse rule in its description", () => {
 	for (const re of [/run inbox_agent_ls first/, /register it again under the same name/, /NEW result file \(RESULT-<topic>-rN\.md\)/, /topic is unrelated or the old pane is gone/]) match(d, re);
 });
 
-await check("a call waiting on the ledger lock leaves the event loop free", async () => {
-	const lock = join(process.env.WAYNE_INBOX_DIR, "ledger.tsv.lock");
-	writeFileSync(lock, "");
+await check("a call waiting on the SQLite write lock leaves the event loop free", async () => {
+	const holder = await holdWriteLock(join(process.env.WAYNE_INBOX_DIR, "inbox.sqlite"));
 	let settled = false;
 	const asked = call("inbox_ask", { text: "Locked?", key: "t2" }).finally(() => (settled = true));
 	const ticks = [];
 	const timer = setInterval(() => ticks.push(settled), 50);
 	await new Promise((r) => setTimeout(r, 600));
-	rmSync(lock);
+	await release(holder);
 	deepStrictEqual(await asked, "notify 2 ask-wayne");
 	clearInterval(timer);
 	ok(ticks.length >= 8, `timer fired ${ticks.length} times`);
@@ -152,22 +175,21 @@ await check("set and done with the id --help are errors and change no row", asyn
 
 await check("ask and then take text that looks like a flag as text", async () => {
 	deepStrictEqual(await call("inbox_ask", { text: "--help", key: "t3" }), "notify 3 ask-wayne");
-	deepStrictEqual(readTsv(store.file("ledger.tsv")).find((r) => r.id === "3")?.subject, "--help");
+	deepStrictEqual(live(process.env.WAYNE_INBOX_DIR).find((r) => r.id === "3")?.subject, "--help");
 	match(await call("inbox_then", { row: "3", when: "at:2099-01-01 00:00", action: "--help" }), /^then 3\.1 waits/);
 });
 
 // A spawned writer is never killed: a kill between its writes would leave half a commit (r7c review).
 await check("a writing call cancelled while it waits on the lock still completes, and its row exists", async () => {
-	const lock = join(process.env.WAYNE_INBOX_DIR, "ledger.tsv.lock");
-	writeFileSync(lock, "");
+	const holder = await holdWriteLock(join(process.env.WAYNE_INBOX_DIR, "inbox.sqlite"));
 	const abort = new AbortController();
 	const asked = call("inbox_ask", { text: "Cancelled?", key: "t4" }, abort.signal);
 	await new Promise((r) => setTimeout(r, 300));
 	abort.abort();
 	await new Promise((r) => setTimeout(r, 300));
-	rmSync(lock);
+	await release(holder);
 	deepStrictEqual(await asked, "notify 4 ask-wayne");
-	ok(readTsv(store.file("ledger.tsv")).some((r) => r.key === "ask-wayne:t4"), "the row was recorded");
+	ok(live(process.env.WAYNE_INBOX_DIR).some((r) => r.key === "ask-wayne:t4"), "the row was recorded");
 });
 
 await check("a call cancelled before it spawns writes nothing", async () => {
@@ -199,6 +221,7 @@ await check("each tool with every optional parameter set succeeds against this C
 	const row = (await call("inbox_ask", { text: "All options", key: "t9" })).split(" ")[1];
 	const all = [
 		["inbox_ls", { state: ["open", "claimed"], owner: "me", subject: "All" }],
+		["inbox_search", { query: "All options", month: new Date().toISOString().slice(0, 7), state: "all", limit: 10 }],
 		["inbox_ask", { text: "Ask all", key: "t10", source: "test", note: "n", link: "https://example.com/a" }],
 		["inbox_fact", { text: "Fact all", key: "f11", kind: "info", source: "test", note: "n" }],
 		["inbox_facts", { grep: "Fact all" }],
@@ -219,6 +242,38 @@ await check("each tool with every optional parameter set succeeds against this C
 		await call(name, params).catch((e) => errors.push(`${name}: ${e.message}`));
 	}
 	deepStrictEqual(errors, []);
+});
+
+await check("U19: inbox_search returns CLI stdout for query/month/state/limit and is in READ_ONLY", async () => {
+	const liveId = (await call("inbox_ask", { text: "ROCm alert node7", key: "s-live" })).split(" ")[1];
+	const doneId = (await call("inbox_ask", { text: "ROCm alert node8", key: "s-done" })).split(" ")[1];
+	await call("inbox_done", { ids: [doneId], note: "resolved" });
+	const month = live(process.env.WAYNE_INBOX_DIR).find((r) => r.id === liveId).first_seen.slice(0, 7);
+
+	const cliOut = (args) => execFileSync(LAUNCHER, args, { env: process.env, encoding: "utf8" }).replace(/^\n+|\n+$/g, "");
+	deepStrictEqual(
+		await call("inbox_search", { query: "ROCm alert", month, state: "all", limit: 1 }),
+		cliOut(["search", "--month", month, "--state", "all", "--limit", "1", "--", "ROCm", "alert"]),
+	);
+	match(await call("inbox_search", { query: "ROCm alert", month, state: "all", limit: 1 }), /# 1 more$/);
+	match(await call("inbox_search", { query: "ROCm alert", state: "live" }), new RegExp(`^${liveId}\\t`, "m"));
+	match(await call("inbox_search", { query: "ROCm alert", state: "done" }), new RegExp(`^${doneId}\\t.*\\t1$`, "m"));
+	deepStrictEqual(
+		await call("inbox_search", { query: "--help" }),
+		cliOut(["search", "--", "--help"]),
+	);
+	match(await fails("inbox_search", { month: "bad" }), /^inbox search: Error: --month must be YYYY-MM$/);
+
+	// READ_ONLY: pre-aborted rejects before spawning, and in-flight abort kills the spawned search child.
+	const pre = new AbortController();
+	pre.abort();
+	deepStrictEqual(await call("inbox_search", { query: "ROCm" }, pre.signal).catch((e) => e.message), "inbox search: cancelled, nothing written");
+	const inflight = new AbortController();
+	const pending = call("inbox_search", { query: "ROCm" }, inflight.signal);
+	await Promise.resolve();
+	await Promise.resolve();
+	inflight.abort();
+	match(await pending.then(() => "succeeded", (e) => e.message), /^inbox search: /);
 });
 
 await check("agent add of a pane that is not there is refused under the command's full name, and adds nothing", async () => {
