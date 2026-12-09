@@ -11,12 +11,13 @@ const root = mkdtempSync(join(tmpdir(), "wayne-bot-board-cli-"));
 const inboxRoot = join(root, "inbox");
 mkdirSync(inboxRoot, { recursive: true });
 writeFileSync(join(inboxRoot, "rules.yaml"), "schedule: []\n");
-// The CLI resolves the inbox's owner from the bots root under HOME: one profile names the inbox.
-makeBot(join(root, ".wayne", "bots"), "alfred", { inbox: inboxRoot });
+// The CLI resolves the inbox's owner from the bots root: $WAYNE_BOTS_DIR when the runner set one, else ~/.wayne/bots under HOME.
+const botsRoot = process.env.WAYNE_BOTS_DIR ?? join(root, ".wayne", "bots");
+makeBot(botsRoot, "alfred", { inbox: inboxRoot });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const pkg = resolve(fileURLToPath(import.meta.url), "..", "..");
-const env = { ...process.env, HOME: root, ...openStore(inboxRoot, "alfred", join(root, ".wayne", "bots")).env() };
+const env = { ...process.env, HOME: root, ...openStore(inboxRoot, "alfred", botsRoot).env() };
 
 function inbox(args: string[]) {
 	return spawnSync(join(pkg, "bin", "inbox"), args, { encoding: "utf8", env });
