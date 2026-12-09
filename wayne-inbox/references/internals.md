@@ -9,8 +9,7 @@ The inbox itself (bot profiles, CLI, heartbeat scheduler, PR watch, agent probe,
 | File | Owner | What |
 | --- | --- | --- |
 | `rules.yaml` | Wayne (hand-written; `bot new` / `inbox setup` creates it from the plugin's `inbox/templates/rules.yaml` when missing); `teams_watch` by the m365 extension; `agent_watch` by `inbox agent`; `schedule` by `inbox schedule` and the scheduler (`next_fire`, `last`, `last_ok`) | classification rules per source/place, the Teams watches to resume, the agent sessions to watch, the scheduled jobs |
-| `ledger.tsv` | `inbox` CLI | live rows only: `open` or `claimed` |
-| `archive.tsv` | `inbox done` | finished rows (`state` = `done`); keeps their keys so an event is never recorded twice |
+| `inbox.sqlite` | `inbox` CLI / `inbox done` | WAL SQLite store (live rows: `open` or `claimed`; archive: finished rows with `state` = `done`, preserving keys so an event is never recorded twice; FTS5 search index). First use imports `ledger.tsv`/`archive.tsv`, keeps `*.migrated`, and leaves tombstones |
 | `cursors/github-prs.since` | plugin `bin/watch-prs.sh` (job `github-prs`) | last PR scan time |
 | `cursors/schedule-<job>-<fire>.claim` | scheduler | one fire claimed, so two runners never run it twice; stale after 15 min (or the job's timeout + 1 min) |
 | `thens.json` | `inbox then` / `then-done`; the scheduler marks `fired` / `reminded` | deferred actions: row, trigger, action, when added, which ledger id was newest then (an `agent-result` trigger only counts a later RESULT row) |
@@ -30,7 +29,7 @@ The plugin's `inbox/templates/rules.yaml` is a mock example. Never copy real cha
 ```mermaid
 flowchart LR
   T[wayne-bot heartbeat: every 15 s while a main omp session is open, one host per enabled bot] --> W[job github-prs: bin/watch-prs.sh]
-  W -->|inbox add| L[(ledger.tsv)]
+  W -->|inbox add| L[("inbox.sqlite (live rows)")]
   T --> G[job agent-probe: inbox agent probe, sessions without push]
   G -->|inbox add| L
   R[wayne-agent-report in each pushed omp] -->|append| E[(agent-events.jsonl, per host)]
@@ -41,7 +40,7 @@ flowchart LR
   T --> J[other schedule jobs: shell / prompt / turn, optional judge]
   J -->|schedule row or turn| L
   L -->|new notify / do rows| S[home session in ~/.wayne/bots/<slug>]
-  S -->|inbox done| A[(archive.tsv)]
+  S -->|inbox done| A[("inbox.sqlite (archive)")]
 ```
 
 `wayne-inbox-trace-monitor` (systemd user timer, 30 min) runs `scripts/trace-monitor.py --post` outside the ledger: it reads TRACE prod Postgres read-only through `TRACE_MONITOR_PROD_CMD` (window: the last `--days`, default 2), has a small magpie model (`--model`, `TRACE_MONITOR_MODEL`) judge Captain replies and needs_attention texts, adds TRACE-side failures from `run_reviews` and personal Captain chats silent for 7 days, and posts one digest of findings not posted before (one line per TRACE task) to the TRACE group (`TRACE_MONITOR_GROUP_CHAT`) through headless omp `teams_send`. A run counts as sent only on a `teams_send` receipt in omp's `--mode json` output; only then are the keys added to `trace-monitor.posted.json`. Without `--post` it is a dry run that prints the digest; `--target self` sends to the self-chat; `--calibrate` checks the judge on the three calibration cases. To stop posting, drop `--post` from the unit's ExecStart and `systemctl --user daemon-reload`. Tests: `cd scripts && uv run --with pytest --with click --with loguru --with httpx pytest -q test_trace_monitor.py`.
@@ -58,7 +57,7 @@ Site values are not in the repo; the unit sets them as environment variables (a 
 
 `watch-prs.sh` with no arguments watches the repos listed under `github:` in `rules.yaml` (`inbox places github`); none listed is an error. The `github-prs` job runs it (needs `gh` and `jq`). It records new reviews, completed checks and merges of your PRs. A review or PR comment whose body contains `Multi-source auto-review` (the TRACE auto-review, posted from your own login) is recorded as `event=review actor=auto-review`, keyed `…:review:<id>` or `…:comment:<id>`; other PR comments are not read.
 
-- `rules.yaml`: `source -> place -> [rules]`, first match wins. `when` is exact match (list = any, `"!x"` = not x). `action`: `do` (card starts a turn), `notify` (card shown, waits for Wayne), `log` (recorded as done in archive.tsv, not pushed), `ignore` (not recorded). A place with no rules is not recorded. `inbox compact` previews legacy live log rows by tag; `--apply` archives them.
+- `rules.yaml`: `source -> place -> [rules]`, first match wins. `when` is exact match (list = any, `"!x"` = not x). `action`: `do` (card starts a turn), `notify` (card shown, waits for Wayne), `log` (recorded as done in the archive, not pushed), `ignore` (not recorded). A place with no rules is not recorded. `inbox compact` previews legacy live log rows by tag; `--apply` archives them.
 - GitHub fields: `number`, `event` (`review | check | merged`), `state`, `actor` (reviewer login, or `auto-review`; review only), `verdict` (`clean` when the body says "no critical", up to two words between, e.g. "No new CRITICAL issues", has no CRITICAL heading or item, and no line says findings are still open, present or unresolved; else `critical`; the rule is in the plugin's `bin/auto-review.sh`) and `commit` (the reviewed sha, up to 9 characters, when the body names one) on auto-reviews. Put the `actor: auto-review` rule above an `actor: <your login>` ignore rule. To watch a PR, add its number to the `number` lists of that repo; to stop, remove it.
 - A place may be `"*"`: the source's rules for any place with none of its own (agent sessions are named at run time).
 - One session delivers at a time (abstract-socket lease per inbox directory). It ends with the session.
@@ -72,8 +71,9 @@ $B new <slug> [--name <Name>] [--inbox <abs-dir>]               # seed bot.yaml,
 $B ls | enable <slug> | disable <slug>
 $I setup                                # rules.yaml from the template if missing, cursors, first fires; fails naming a missing tool
 $I ls                                   # live rows (open + claimed)
+$I search [<term>...] [--month YYYY-MM] [--state live|done|all] [--limit N]   # search live and archived rows
 $I set <id> --state claimed --owner <who>
-$I done <id>... --note <outcome>        # finished: out of the ledger, into archive.tsv
+$I done <id>... --note <outcome>        # finished: out of the live ledger, into the archive
 $I add --source github --place <repo> --key <k> --subject <s> --field k=v ...   # what the watchers call
 $I ask "<question>" --key <k> --note <where>   # someone waits for Wayne: ask-wayne notify row
 $I fact --kind endpoint|cred|decision|owed|info "<fact>" --key <k> --note <chat, who, time> [--expires YYYY-MM-DD]   # upsert facts.md; facts [--grep TEXT] reads it; facts prune [--dry-run] [--today YYYY-MM-DD] moves expired entries and superseded lines to facts-archive.md; fact-drop <key> removes it

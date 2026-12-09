@@ -1,6 +1,8 @@
 # pi-ext-wayne-bot — Bot profiles, inbox ledger, scheduler, and agent tools
 
-Bot profiles live under `~/.wayne/bots/<slug>/` (`WAYNE_BOTS_DIR` overrides it; default bot slug `WAYNE_BOT ?? "wayne"`), holding `bot.yaml`, `SOUL.md`, `MEMORY.md`, `AGENTS.md`, and an inbox directory (`<home>/inbox`, or a custom path via `--inbox`). Each inbox holds `rules.yaml`, `ledger.tsv`, `archive.tsv`, `facts.md`, `thens.json`, and `cursors/`.
+Bot profiles live under `~/.wayne/bots/<slug>/` (`WAYNE_BOTS_DIR` overrides it; default bot slug `WAYNE_BOT ?? "wayne"`), holding `bot.yaml`, `SOUL.md`, `MEMORY.md`, `AGENTS.md`, and an inbox directory (`<home>/inbox`, or a custom path via `--inbox`). Each inbox holds `rules.yaml`, `inbox.sqlite` (rows, archive, search index; WAL), `inbox.changed` (a marker the store rewrites after each committed write so delivery wakes on it), `facts.md`, `thens.json`, and `cursors/`.
+
+The first read or write on an inbox imports `ledger.tsv` and `archive.tsv` into `inbox.sqlite` under `ledger.tsv.lock`, keeps `<name>.migrated` hard-link backups, and replaces both TSV files with one-line `# moved to inbox.sqlite` tombstones so older builds fail instead of writing beside it; a new inbox gets the tombstones on first write.
 
 ## Set up (once per machine)
 
@@ -15,12 +17,14 @@ Bot profiles live under `~/.wayne/bots/<slug>/` (`WAYNE_BOTS_DIR` overrides it; 
 
 - `bin/bot` (`new`, `ls`, `enable`, `disable`) manages bot profiles under `~/.wayne/bots/`.
 - `bin/bot migrate-inbox <slug> [--to <abs dir>] [--dry-run]` moves a bot that still shares an inbox (alfred and the default `wayne` profile on `~/.wayne/inbox`) onto `<home>/inbox`: the bot's ledger, archive, then-actions, facts and cursors move; `rules.yaml` is split so the legacy dir keeps only m365's `teams_watch` block; `card-note.md` is copied; m365 and host files (`bin/`, `agent-events.jsonl`, Teams and trace-monitor cursors, retro files) stay. Every profile sharing the old inbox is repointed. It refuses while any session holds that inbox's leases or any bot profile is broken; stop the sessions first. A snapshot and `manifest.json` go to `<home>/migration-backups/<stamp>/`; `bin/bot migrate-inbox <slug> --rollback` moves everything back from the current state, including bot files created after the migration (such as `cursors/github.json`).
-- `bin/inbox` runs `inbox/cli/` on plain node (`bin/strip-types.mjs` strips types at load). Pass `--bot <slug>` before the subcommand to target a specific bot (otherwise `$WAYNE_BOT_INBOX`, then `$WAYNE_INBOX_DIR`, else `$WAYNE_BOT` / `wayne`). Jobs pass `WAYNE_BOT_INBOX` to their children; `WAYNE_INBOX_DIR` stays m365's directory (Teams cursors and `teams_watch`). `bin/inbox --help` lists all verbs: `ls`, `add`, `set`, `done`, `ask`, `fact`, `facts`, `facts prune`, `fact-drop`, `places`, `then`, `then-done`, `agent add|close|ls|probe`, `dispatch`, `board list|upsert|done|setup`, `schedule add|set|ls|rm|enable|disable|run|pending|show|exec|finish|widget`, `github poll|auto-review`, `setup`.
+- `bin/inbox` runs `inbox/cli/` on plain node (`bin/strip-types.mjs` strips types at load). Pass `--bot <slug>` before the subcommand to target a specific bot (otherwise `$WAYNE_BOT_INBOX`, then `$WAYNE_INBOX_DIR`, else `$WAYNE_BOT` / `wayne`). Jobs pass `WAYNE_BOT_INBOX` to their children; `WAYNE_INBOX_DIR` stays m365's directory (Teams cursors and `teams_watch`). `bin/inbox --help` lists all verbs: `ls`, `add`, `set`, `done`, `ask`, `fact`, `facts`, `facts prune`, `fact-drop`, `search`, `export-tsv`, `places`, `then`, `then-done`, `agent add|close|ls|probe`, `dispatch`, `board list|upsert|done|setup`, `schedule add|set|ls|rm|enable|disable|run|pending|show|exec|finish|widget`, `github poll|auto-review`, `setup`.
+  - `bin/inbox search [<term>...] [--month YYYY-MM] [--state live|done|all] [--limit N]` searches live and archived rows (`--state` defaults to `all`, `--limit` to `50`, `0` for all matches).
+  - `bin/inbox export-tsv <dir>` writes the live rows and the archive to `<dir>` as the previous build's TSV files (refuses when either target file already exists).
 - GitHub events: the `github-prs` job runs `bin/watch-prs.sh`, which execs `bin/inbox github poll [repo ...] [--dry-run]`. The bot's `rules.yaml` `github:` section decides what is fetched: every `owner/repo` place polls your PRs (reviews, TRACE auto-reviews with `verdict`/`commit`, failed checks, merges, conflicts); a repo place whose rules name a repository-event kind (`pr_opened`, `pr_merged`, `pr_closed`, `issue_opened`, `issue_closed`, `labeled`, `issue_comment`, `pr_review`, `pr_review_comment`) also polls that repo's events (GitHub's events feed has no ready-for-review or push action); a `notifications` place polls GitHub notifications (`mention`, `review_requested`, `assigned`, `comment`, `ci_activity`, `state_change`, with `repo` as a field). Any other `github:` place is an error. Positions live per scope in `cursors/github.json`; a repo added later starts from the newest PR position there; the events feed re-reads 10 minutes before its position so late events are still caught; a failing scope keeps its position and the job opens an incident. Add a `notifications` place only after every running session has this build: an older `watch-prs.sh` treats it as a repo. `bin/pr-ready.sh` reads TRACE auto-reviews through `bin/inbox github auto-review`.
 - Scheduled jobs (`bin/inbox schedule add`) support kinds `shell`, `prompt`, and `turn` (with `--deliver-within <minutes>`, default 30, delivered into the bot's bound home session when idle).
 - `bin/dispatch` validates task briefs against `_shared/task-prompt.md`, launches delegated sessions, and registers them with `inbox agent add`.
 
-Agents get the ledger as tools: `inbox_ls`, `inbox_ask`, `inbox_fact`, `inbox_facts`,
+Agents get the ledger as tools: `inbox_ls`, `inbox_search`, `inbox_ask`, `inbox_fact`, `inbox_facts`,
 `inbox_fact_drop`, `inbox_set`, `inbox_done`, `inbox_then`, `inbox_then_done`, `inbox_agent_add`, `inbox_agent_close`,
 `inbox_agent_ls`.
 omp and the MCP server (`mcp/server.ts`) register the same definitions (`mcp/inbox.ts`). Each call runs `bin/inbox` as a child process.
@@ -58,7 +62,7 @@ On a shared remote host, any local user can hold the forwarded port and receive 
 
 ## Other harnesses (MCP)
 
-`mcp/server.ts` is a stdio MCP server, run with `bun mcp/server.ts`, serving the 12 `inbox_*` tools plus `inbox_watch` for Claude Code's `claude/channel`.
+`mcp/server.ts` is a stdio MCP server, run with `bun mcp/server.ts`, serving the 13 `inbox_*` tools plus `inbox_watch` for Claude Code's `claude/channel`.
 
 ## Tests
 
