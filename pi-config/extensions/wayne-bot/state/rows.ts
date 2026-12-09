@@ -217,6 +217,7 @@ function signalChange(store: InboxStore): void {
 	const file = store.file("inbox.changed");
 	const tmp = `${file}.${process.pid}.tmp`;
 	try {
+		mkdirSync(store.dir, { recursive: true });
 		writeFileSync(tmp, `${stamp(new Date(), true)}\n`);
 		renameSync(tmp, file);
 	} catch (e) {

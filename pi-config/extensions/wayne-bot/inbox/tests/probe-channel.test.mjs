@@ -340,6 +340,7 @@ try {
 		withFixture(async (f) => {
 			f.watch("sigma", ompLive);
 			putCursor(f.store, "observed", { watches: { gone: { phase: "working", at: 1, by: "probe" }, sigma: { phase: "working", at: 1, by: "probe" } } });
+			fs.mkdirSync(path.dirname(cursorPath(KEY)), { recursive: true });
 			fs.writeFileSync(cursorPath(KEY), "{not json");
 			let err;
 			try {

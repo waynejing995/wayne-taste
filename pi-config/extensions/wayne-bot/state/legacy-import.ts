@@ -8,7 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import YAML, { type Document as YAMLDocument } from "yaml";
 import { botsRoot } from "../bots/registry.ts";
 import { InboxError, ledgerLockWaitMs, parseYaml, stamp, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
@@ -269,6 +269,9 @@ export function importKind(store: InboxStore, spec: KindSpec, opts?: ImportOpts)
 	const locks = spec.locks.map((name) => store.file(name));
 	const take = (i: number): ImportReport => {
 		if (i === locks.length) return importLocked(store, spec, opts);
+		// A lock in a missing subdirectory (e.g. cursors/ on an empty inbox) has no writer holding it; creating the
+		// directory just to create and unlink a lock file would leave an empty legacy directory behind.
+		if (!existsSync(dirname(locks[i]))) return take(i + 1);
 		return withLock(locks[i], ledgerLockWaitMs(), () => take(i + 1));
 	};
 	return take(0);

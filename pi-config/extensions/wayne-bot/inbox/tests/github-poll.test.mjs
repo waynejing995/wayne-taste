@@ -316,8 +316,8 @@ await check("U11: CONFLICTING head aaa -> 1 row; rerun same head -> seen; head b
 	strictEqual(ledgerRows(store).length, 2);
 });
 
-// U12: legacy seed from cursors/github-prs.since, writes github.json, legacy file untouched
-await check("U12: seeds since from cursors/github-prs.since without modifying legacy file; next run uses new date", async (dir, store) => {
+// U12: legacy seed from cursors/github-prs.since, imported into github-prs-seed and fenced; next run uses github.json
+await check("U12: seeds since from cursors/github-prs.since (fenced to tombstone + .migrated); next run uses new date", async (dir, store) => {
 	writeRules(
 		dir,
 		`github:
@@ -354,7 +354,9 @@ await check("U12: seeds since from cursors/github-prs.since without modifying le
 	const secondAll = calls.find((a) => a.includes("all"));
 	ok(secondAll.includes("updated:>=2026-12-08"), `expected updated cursor date in ${JSON.stringify(secondAll)}`);
 	strictEqual(readCursor(store).prs["o/r"], "2026-12-09T01:00:00Z");
-	strictEqual(readFileSync(legacyFile, "utf8"), legacyBytes);
+	strictEqual(getCursor(store, "github-prs-seed"), "2026-12-01T08:30:00Z");
+	strictEqual(readFileSync(legacyFile, "utf8"), `${tombstoneLine("github-prs.since")}\n`);
+	strictEqual(readFileSync(`${legacyFile}.migrated`, "utf8"), legacyBytes);
 });
 
 // U13: partial scope failure keeps failed scope's position while advancing healthy scope

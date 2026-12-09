@@ -23,6 +23,8 @@ const wave1 = await jiti.import("../inbox/tests/fixtures/wave1-db.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 const { InboxError, parseYaml, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
+const { getCursor } = await jiti.import("../state/cursors.ts");
+const { tombstoneLine } = await jiti.import("../state/legacy-import.ts");
 
 const EXT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const HOOK = join(EXT_ROOT, "bin", "strip-types.mjs");
@@ -266,17 +268,31 @@ await check("U32: rollback brings a row written after the cutover back and resto
 	try {
 		const ledgerBefore = sha(join(legacy, "ledger.tsv"));
 		const archiveBefore = sha(join(legacy, "archive.tsv"));
-		const preOther = tree(legacy).filter(([p]) => p !== "ledger.tsv" && p !== "archive.tsv");
+		const cursorBefore = sha(join(legacy, "cursors", "github-prs.since"));
+		const preOther = tree(legacy).filter(([p]) => p !== "ledger.tsv" && p !== "archive.tsv" && p !== "cursors/github-prs.since");
 		await migrateInbox("alfred", { root });
 		recordDirect(openStore(target, "alfred", root), "pr-review", "notify", "k9", "s9", "github", "n9");
 		const out = await rollbackInbox("alfred", { root });
 		ok(out.includes("rolled back"), out);
 		deepStrictEqual(live(openStore(legacy, "alfred", root)).map((r) => r.key), ["k1", "pr-review:k9"]);
 		deepStrictEqual(archived(openStore(legacy, "alfred", root)), []);
+		strictEqual(getCursor(openStore(legacy, "alfred", root), "github-prs-seed"), "2026-12-01T00:00:00Z");
 		strictEqual(sha(join(legacy, "ledger.tsv.migrated")), ledgerBefore);
 		strictEqual(sha(join(legacy, "archive.tsv.migrated")), archiveBefore);
-		const sqlFiles = new Set(["ledger.tsv", "archive.tsv", "ledger.tsv.migrated", "archive.tsv.migrated", "inbox.sqlite", "inbox.sqlite-wal", "inbox.sqlite-shm"]);
-		deepStrictEqual(tree(legacy).filter(([p]) => !sqlFiles.has(p)), preOther);
+		strictEqual(readFileSync(join(legacy, "cursors", "github-prs.since"), "utf8"), `${tombstoneLine("github-prs.since")}\n`);
+		strictEqual(sha(join(legacy, "cursors", "github-prs.since.migrated")), cursorBefore);
+		const importedFiles = new Set([
+			"ledger.tsv",
+			"archive.tsv",
+			"ledger.tsv.migrated",
+			"archive.tsv.migrated",
+			"cursors/github-prs.since",
+			"cursors/github-prs.since.migrated",
+			"inbox.sqlite",
+			"inbox.sqlite-wal",
+			"inbox.sqlite-shm",
+		]);
+		deepStrictEqual(tree(legacy).filter(([p]) => !importedFiles.has(p)), preOther);
 		// profiles point at the legacy dir again
 		for (const slug of ["alfred", "wayne"]) {
 			const text = readFileSync(join(root, slug, "bot.yaml"), "utf8");
