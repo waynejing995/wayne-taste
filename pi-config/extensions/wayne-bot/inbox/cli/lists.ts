@@ -1,5 +1,5 @@
 /**
- * The program-kept lists in rules.yaml (`agent_watch`, `schedule`).
+ * The program-kept `schedule` definition list in rules.yaml.
  *
  * rules.yaml is hand-written, so only one list's block is rewritten in place (core/rules-block.ts): every other
  * byte stays as the user wrote it. Callers hold the rules lock around read + write.
@@ -9,6 +9,7 @@
 import * as fs from "node:fs";
 import YAML from "yaml";
 import { replaceBlock } from "pi-ext-m365/rules-block";
+import { RUN_FIELDS } from "../../state/schedule.ts";
 import { InboxError, readRulesFile } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 
@@ -19,12 +20,6 @@ export interface ListSection {
 	/** The comment line written above the key; its first words find an old header to replace. */
 	header: string;
 }
-
-export const AGENT_LIST: ListSection = {
-	key: "agent_watch",
-	header:
-		"# Agent sessions to watch (tern / herdr / hc / tmux). Written by `inbox agent add|close`; probed by `inbox agent probe`, tailed by the m365 inbox extension.\n",
-};
 
 export const SCHEDULE_LIST: ListSection = {
 	key: "schedule",
@@ -46,8 +41,16 @@ export function listText(text: string, list: ListSection, items: Item[]): string
 	return replaceBlock(text, list.key, lead, list.header + body);
 }
 
-/** Rewrite only this list's block of the store's rules.yaml. */
+/** Rewrite only the `schedule` definitions block of the store's rules.yaml; refuses any run field. */
 export function writeList(store: InboxStore, list: ListSection, items: Item[]): void {
+	if (list.key !== SCHEDULE_LIST.key) throw new InboxError(`writeList handles ${SCHEDULE_LIST.key} only, not ${list.key}`);
+	for (const item of items) {
+		for (const field of RUN_FIELDS) {
+			if (field in item && item[field] !== undefined) {
+				throw new InboxError(`schedule definition for '${String(item.name ?? "")}' must not carry runtime field '${field}'`);
+			}
+		}
+	}
 	const file = store.file("rules.yaml");
 	const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
 	const tmp = `${file}.${process.pid}.tmp`;

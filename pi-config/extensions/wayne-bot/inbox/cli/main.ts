@@ -5,8 +5,9 @@
  */
 import * as fs from "node:fs";
 import { BotConfigError, BotNotFound } from "../../bots/registry.ts";
+import { deleteScheduleState, patchRunState, type RunState } from "../../state/schedule.ts";
 import { addAgent, closeAgent, listAgents, MUXES, readAgents, recordAgentRow } from "./agents.ts";
-import { actionLine, checkName, dueJobs, execAction, findJob, finishFire, KINDS, makeDue, needsSession, nextFire, parseAction, readJobs, runDue, validateWhen, widgetLines, writeJobs, type Job } from "./jobs.ts";
+import { actionLine, checkName, dueJobs, execAction, findJob, finishFire, jobDefinition, KINDS, makeDue, needsSession, nextFire, parseAction, readJobs, runDue, validateWhen, widgetLines, writeJobs, type Job } from "./jobs.ts";
 import { addEvent, compact, doneRows, exportTsvLine, guardVerdict, InboxError, listRows, places, recordDirect, searchRows, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
 import { dropFact, FACT_KINDS, listFacts, pruneFacts, upsertFact } from "./facts.ts";
 import { probeAgents, resultOf } from "./probe.ts";
@@ -67,10 +68,15 @@ const toggle = (enabled: boolean): Command => ({
 			const jobs = readJobs(store);
 			const job = findJob(jobs, p.args[0]);
 			job.enabled = enabled;
-			job.next_fire = enabled ? stamp(nextFire(job, new Date())) : undefined;
-			if (!enabled) delete job.next_fire;
-			writeJobs(store, jobs);
-			return `${enabled ? "enabled" : "disabled"} ${job.name}${enabled ? ` next ${job.next_fire}` : ""}`;
+			writeJobs(store, jobs.map(jobDefinition));
+			const next = enabled ? stamp(nextFire(job, new Date())) : undefined;
+			patchRunState(store, job.name, (s) => {
+				const updated = { ...s };
+				if (next !== undefined) updated.next_fire = next;
+				else delete updated.next_fire;
+				return updated;
+			});
+			return `${enabled ? "enabled" : "disabled"} ${job.name}${enabled ? ` next ${next}` : ""}`;
 		}),
 });
 
@@ -296,7 +302,7 @@ const COMMANDS: Record<string, Command> = {
 			if (p.opts.judge === "on" && !judgePrompt) throw new InboxError("--judge on needs --judge-prompt");
 			const every = p.opts.every === undefined ? undefined : Number(p.opts.every);
 			validateWhen(p.opts.cron, every);
-			const job: Job = { name, action: parseAction(p.opts.kind!, p.opts.action!), enabled: !p.flags.disabled, owner: p.opts.owner, judge: p.opts.judge, fires: 0 };
+			const job: Job = { name, action: parseAction(p.opts.kind!, p.opts.action!), enabled: !p.flags.disabled, owner: p.opts.owner, judge: p.opts.judge };
 			if (p.opts.cron !== undefined) job.cron = p.opts.cron;
 			else job.every = every;
 			if (p.opts["catch-up"] !== undefined) {
@@ -325,13 +331,15 @@ const COMMANDS: Record<string, Command> = {
 				if (!Number.isInteger(d) || d < 1) throw new InboxError("--deliver-within must be a whole number of minutes");
 				job.deliver_within = d;
 			}
-			if (job.enabled) job.next_fire = stamp(nextFire(job, new Date()));
+			const next = job.enabled ? stamp(nextFire(job, new Date())) : undefined;
 			withRulesLock(store, () => {
 				const jobs = readJobs(store);
 				if (jobs.some((j) => j.name === name)) throw new InboxError(`${name} is already registered; remove it first`);
-				writeJobs(store, [...jobs, job]);
+				writeJobs(store, [...jobs.map(jobDefinition), job]);
+				const fresh: RunState = { fires: 0, ...(next !== undefined ? { next_fire: next } : {}) };
+				patchRunState(store, name, () => fresh);
 			});
-			return job.enabled ? `added ${name} next ${job.next_fire}` : `added ${name} (disabled)`;
+			return job.enabled ? `added ${name} next ${next}` : `added ${name} (disabled)`;
 		},
 	},
 	"schedule set": {
@@ -363,7 +371,7 @@ const COMMANDS: Record<string, Command> = {
 					job.catch_up_window = windowMin;
 				}
 				if (deliverMin !== undefined) job.deliver_within = deliverMin;
-				writeJobs(store, jobs);
+				writeJobs(store, jobs.map(jobDefinition));
 				return `updated ${job.name}`;
 			});
 		},
@@ -390,7 +398,8 @@ const COMMANDS: Record<string, Command> = {
 			withRulesLock(store, () => {
 				const jobs = readJobs(store);
 				findJob(jobs, p.args[0]);
-				writeJobs(store, jobs.filter((j) => j.name !== p.args[0]));
+				writeJobs(store, jobs.filter((j) => j.name !== p.args[0]).map(jobDefinition));
+				deleteScheduleState(store, p.args[0]);
 				return `removed ${p.args[0]}`;
 			}),
 	},

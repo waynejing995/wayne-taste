@@ -20,7 +20,7 @@ const SAVED_ENV = { WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR, WAYNE_BOT_INBO
 process.env.WAYNE_INBOX_DIR = BOOT_ROOT;
 process.env.HOME = path.join(BOOT_ROOT, "home");
 
-const { addAgent, readAgents } = await import("../cli/agents.ts");
+const { addAgent, readAgents, writeAgents } = await import("../cli/agents.ts");
 const { InboxError } = await import("../cli/ledger.ts");
 const { readObserved } = await import("../cli/observed.ts");
 const { probeAgents, teamsSender } = await import("../cli/probe.ts");
@@ -99,11 +99,12 @@ function makeFixture(dir) {
 		watch(name, behaviour, fields = {}) {
 			f.agents[name] = { behaviour, fields };
 			const rows = Object.entries(f.agents).map(([n, a]) => ({ name: n, mux: "tern", pane: "1", host: "local", result: "", ...a.fields }));
-			const rules = { agents: { "*": [{ action: "notify", tag: "agent" }] }, agent_watch: rows };
+			const rules = { agents: { "*": [{ action: "notify", tag: "agent" }] } };
 			const channel = { chats: [], channels: [{ channel: "personal-fixture", team_id: TEAM, channel_id: CHANNEL, mode: "personal", policy: "", ...(f.board ? { board: f.board } : {}) }] };
 			// teams_watch is m365's section: personalChannel reads it from the m365 dir (WAYNE_INBOX_DIR), not the bot store.
 			if (f.personal) rules.teams_watch = channel;
 			fs.writeFileSync(path.join(dir, "rules.yaml"), YAML.stringify(rules));
+			writeAgents(store, rows);
 			const m365Rules = path.join(process.env.WAYNE_INBOX_DIR, "rules.yaml");
 			if (m365Rules !== path.join(dir, "rules.yaml"))
 				fs.writeFileSync(m365Rules, YAML.stringify(f.personal ? { teams_watch: channel } : {}));
@@ -241,13 +242,14 @@ try {
 		}),
 	);
 
-	await check("7. inbox agent add --thread persists the thread in rules.yaml", () =>
+	await check("7. inbox agent add --thread persists the thread in agent_watches, not rules.yaml", () =>
 		withFixture(async (f) => {
 			const probe = async () => ({ alive: true, agent: "omp", agent_pid: 1, session: "/s.jsonl", smtime: T0, state: "", waiting: false, text: "", rmtime: 0, rstatus: "", now: T0 });
 			await addAgent(f.store, { name: "iota", mux: "tern", pane: "9", thread: "thread-cli" }, probe);
 			strictEqual(readAgents(f.store).find((a) => a.name === "iota")?.thread, "thread-cli");
-			const raw = YAML.parse(fs.readFileSync(path.join(f.dir, "rules.yaml"), "utf8"));
-			strictEqual(raw.agent_watch.find((a) => a.name === "iota").thread, "thread-cli");
+			const rulesPath = path.join(f.dir, "rules.yaml");
+			const raw = fs.existsSync(rulesPath) ? YAML.parse(fs.readFileSync(rulesPath, "utf8")) ?? {} : {};
+			strictEqual("agent_watch" in raw, false);
 		}),
 	);
 
@@ -371,7 +373,7 @@ try {
 			const bot = makeFixture(botDir);
 			try {
 				bot.watch("upsilon", ompLive, { thread: "thread-m365" });
-				fs.writeFileSync(path.join(botDir, "rules.yaml"), YAML.stringify({ agents: { "*": [{ action: "notify", tag: "agent" }] }, agent_watch: [{ name: "upsilon", mux: "tern", pane: "1", host: "local", result: "", thread: "thread-m365" }] }));
+				fs.writeFileSync(path.join(botDir, "rules.yaml"), YAML.stringify({ agents: { "*": [{ action: "notify", tag: "agent" }] } }));
 				bot.seedCursor({});
 				await bot.run();
 				deepStrictEqual(bot.channelSends().map(threadOf), ["thread-m365"]);

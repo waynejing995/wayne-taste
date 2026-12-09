@@ -398,14 +398,21 @@ await check("a plain agent-result then needs the watch and is closed when a new 
 	deepStrictEqual(open, ["plan two"]);
 });
 
-await check("a failed rules write rolls the plan back: the old watch keeps its plan", async () => {
+await check("a failed watch write rolls the plan back: the old watch keeps its plan", async () => {
 	const id = await row();
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "plan one"], store);
 	const before = readThens(store);
 	const watched = readAgents(store);
-	mkdirSync(join(home, `rules.yaml.${process.pid}.tmp`));
-	await rejects(() => inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:2", "--row", id, "--then", "plan two"], store));
-	rmSync(join(home, `rules.yaml.${process.pid}.tmp`), { recursive: true });
+	const savedWait = process.env.INBOX_LOCK_WAIT_MS;
+	process.env.INBOX_LOCK_WAIT_MS = "50";
+	const holder = await holdWriteLock(join(home, "bots", "wayne-bot.sqlite"));
+	try {
+		await rejects(() => inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:2", "--row", id, "--then", "plan two"], store), /database is locked/);
+	} finally {
+		holder.kill("SIGKILL");
+		if (savedWait === undefined) delete process.env.INBOX_LOCK_WAIT_MS;
+		else process.env.INBOX_LOCK_WAIT_MS = savedWait;
+	}
 	deepStrictEqual(readAgents(store), watched, "the old registration stays");
 	deepStrictEqual(readThens(store), before, "its plan is still armed and no new plan was left behind");
 });

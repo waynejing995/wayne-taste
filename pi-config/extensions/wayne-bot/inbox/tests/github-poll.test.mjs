@@ -921,9 +921,8 @@ await check("U35: scheduled job running inbox github poll with failing gh settle
 `,
 	);
 	await inbox(["schedule", "add", "gh-poll", "--every", "1", "--kind", "shell", "--action", '["inbox","github","poll"]', "--quiet"], store);
-	const all = jobs.readJobs(store);
-	all[0].next_fire = "2026-12-08 12:00";
-	jobs.writeJobs(store, all);
+	const { patchRunState } = await jiti.import("../../state/schedule.ts");
+	patchRunState(store, "gh-poll", (s) => ({ ...s, next_fire: "2026-12-08 12:00" }));
 
 	// Also verify `inbox github poll --help` shows `[repo...]` and no-scope fails cleanly
 	const help = await inbox(["github", "poll", "--help"], store);

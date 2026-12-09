@@ -11,10 +11,11 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BIN_DIR, nextFire, onPath, readJobs, writeJobs, type Job } from "./jobs.ts";
+import { BIN_DIR, nextFire, onPath, readJobs, type Job } from "./jobs.ts";
 import { getCursor, putCursor } from "../../state/cursors.ts";
 import { ensureBotImported } from "../../state/legacy-import.ts";
 import { maxId } from "../../state/rows.ts";
+import { patchRunState } from "../../state/schedule.ts";
 import { InboxError, stamp, withRulesLock } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 
@@ -46,11 +47,12 @@ export function initInbox(store: InboxStore): string[] {
 	withRulesLock(store, () => {
 		const jobs = readJobs(store);
 		const fresh = jobs.filter((j) => j.enabled !== false && !j.next_fire);
-		for (const j of fresh) j.next_fire = stamp(nextFire(j, new Date()));
-		if (fresh.length) {
-			writeJobs(store, jobs);
-			made.push(`scheduled ${fresh.map((j) => `${j.name} (next ${j.next_fire})`).join(", ")}`);
+		for (const j of fresh) {
+			const next = stamp(nextFire(j, new Date()));
+			patchRunState(store, j.name, (s) => (s.next_fire ? undefined : { ...s, next_fire: next }));
+			j.next_fire = next;
 		}
+		if (fresh.length) made.push(`scheduled ${fresh.map((j) => `${j.name} (next ${j.next_fire})`).join(", ")}`);
 	});
 	return made;
 }

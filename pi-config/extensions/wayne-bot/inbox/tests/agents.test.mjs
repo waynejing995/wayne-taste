@@ -5,8 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import YAML from "yaml";
-import { AgentTailer, readEntries } from "../agents.ts";
-import { readAgents } from "../cli/agents.ts";
+import { AgentTailer } from "../agents.ts";
+import { readAgents, writeAgents } from "../cli/agents.ts";
 import { InboxError } from "../cli/ledger.ts";
 import { readObserved, updateObserved } from "../cli/observed.ts";
 import { openStore } from "../cli/store.ts";
@@ -43,9 +43,7 @@ function fixture(home, extra = {}) {
 	let entries = [];
 	const writeRules = (value) => {
 		entries = value;
-		fs.writeFileSync(rules, YAML.stringify({ agent_watch: entries }));
-		stamp += 2;
-		fs.utimesSync(rules, stamp, stamp);
+		writeAgents(store, entries);
 	};
 	const inbox = async (args) => {
 		calls.push([...args]);
@@ -168,12 +166,14 @@ await check("an old entry with generation, stamped, instance and push is read as
 	f.tailer.start();
 	await f.tailer.poke();
 	deepStrictEqual(readAgents(f.store).map((a) => [a.name, a.generation, a.stamped, a.push]), [["one", "launch-0001", true, true], ["bare", undefined, undefined, undefined]]);
+	const importedRules = fs.readFileSync(f.rules, "utf8");
+	ok(!importedRules.includes("agent_watch"), "legacy agent_watch was lifted from rules.yaml");
 	// A reporter of an older clone still stamps a launch id on its events: it is not read.
 	f.append(f.event("result", 1, { generation: "another-launch", text: "finished", result: { status: "done", path: "/answer", version: "0000000000000001", retro: false } }));
 	f.append(f.event("idle", 2, { generation: "another-launch", text: "and again" }));
 	await f.tailer.poke();
 	deepStrictEqual([...f.rows.keys()], ["agents:one:result:0000000000000001", "agents:one:session:idle:2"]);
-	equal(fs.readFileSync(f.rules, "utf8"), text, "the list is as it was written");
+	equal(fs.readFileSync(f.rules, "utf8"), importedRules, "rules.yaml is untouched after import");
 }));
 
 await check("a session resumed into another pane keeps its watch, and the entry follows it", () => withFixture(async (f) => {
@@ -181,12 +181,12 @@ await check("a session resumed into another pane keeps its watch, and the entry 
 	f.append(f.event("started", 1, { mux: "tern", pane: "100" }));
 	f.append(f.event("working", 2, { mux: "tern", pane: "100" }));
 	await f.tailer.poke();
-	equal(YAML.parse(fs.readFileSync(f.rules, "utf8")).agent_watch[0].pane, "100", "the same pane rewrites nothing");
+	equal(readAgents(f.store)[0].pane, "100", "the same pane rewrites nothing");
 	// `omp --resume` in a new tern block: another process, another pane, the same session.
 	f.append(f.event("started", 3, { pid: 99, mux: "tern", pane: "200" }));
 	f.append(f.event("idle", 4, { pid: 99, mux: "tern", pane: "200", text: "resumed and done" }));
 	await f.tailer.poke();
-	const list = YAML.parse(fs.readFileSync(f.rules, "utf8")).agent_watch;
+	const list = readAgents(f.store);
 	deepStrictEqual(list.map((a) => [a.name, a.mux, a.pane]), [["one", "tern", "200"], ["other", "tern", "other"]]);
 	deepStrictEqual([list[0].goal, list[0].generation, list[0].push, list[0].since], ["ship safely", "launch-0001", true, "2026-11-09 00:00"], "every other field of the entry stays");
 	deepStrictEqual([...f.rows.keys()], ["agents:one:session:idle:4"], "the watch went on: its turn end is its row");
@@ -197,20 +197,17 @@ await check("a session resumed into another pane keeps its watch, and the entry 
 }));
 
 await check("an entry written as a tmux target, and an event that names another mux, move nothing", () => withFixture(async (f) => {
-	const text = YAML.stringify({ agent_watch: [{ ...f.watched(), mux: "tmux", pane: "work:1.0" }, { ...f.watched("two"), mux: "tmux", pane: "%4" }] });
-	fs.writeFileSync(f.rules, text);
-	f.tailer.start();
-	await f.tailer.poke();
+	await f.start([{ ...f.watched(), mux: "tmux", pane: "work:1.0" }, { ...f.watched("two"), mux: "tmux", pane: "%4" }]);
 	// The reporter names a tmux pane by its id; the entry was typed as a target, which the probe and the kill guard read.
 	f.append(f.event("working", 1, { mux: "tmux", pane: "%3" }));
 	// A session inside tmux inside a tern block: the reporter names the outer block.
 	f.append(f.event("working", 2, { name: "two", session: "s2", pid: 18, mux: "tern", pane: "3440268804099" }));
 	await f.tailer.poke();
-	equal(fs.readFileSync(f.rules, "utf8"), text);
+	deepStrictEqual(readAgents(f.store).map((a) => a.pane), ["work:1.0", "%4"]);
 	deepStrictEqual([f.observed().one.phase, f.observed().two.phase], ["working", "working"], "both events still reached their watch");
 	f.append(f.event("working", 3, { name: "two", session: "s2", pid: 18, mux: "tmux", pane: "%9" }));
 	await f.tailer.poke();
-	deepStrictEqual(YAML.parse(fs.readFileSync(f.rules, "utf8")).agent_watch.map((a) => a.pane), ["work:1.0", "%9"], "a tmux pane id follows the session");
+	deepStrictEqual(readAgents(f.store).map((a) => a.pane), ["work:1.0", "%9"], "a tmux pane id follows the session");
 }));
 
 await check("an event of another session under the same name does not reach a live watch; a gone watch's name takes it", () => withFixture(async (f) => {
@@ -424,20 +421,17 @@ await check("an event of a name that is not watched is dropped: a later registra
 	deepStrictEqual(f.warnings, []);
 }));
 
-await check("unchanged rules are not reread", () => withFixture(async (f) => {
+await check("unchanged watches do not emit onChange; DB updates are picked up on poke", () => withFixture(async (f) => {
 	await f.start();
-	let reads = 0;
-	const readRules = fs.readFileSync;
-	f.tailer.setRulesReader((...args) => { reads += 1; return readRules(...args); });
+	const before = f.changeCount();
 	await f.tailer.poke();
 	await f.tailer.poke();
-	equal(reads, 0);
+	equal(f.changeCount(), before);
 	f.advance(1_000);
 	f.writeRules([f.watched("one", "local", "2026-11-09 00:01")]);
-	const later = Date.now() / 1000 + 5;
-	fs.utimesSync(path.join(f.dir, "rules.yaml"), later, later);
 	await f.tailer.poke();
-	equal(reads, 1);
+	equal(f.changeCount(), before + 1);
+	equal(f.tailer.entries[0].since, "2026-11-09 00:01");
 }));
 
 await check("the same RESULT version again is a no-result row, not a second result card; an exit makes no row", () => withFixture(async (f) => {
@@ -687,10 +681,10 @@ await check("real ssh child reconnects from the advanced byte offset", () => wit
 	}
 }, { backoffMs: 25 }));
 
-await check("readEntries reads the supplied rules text and no file; an entry with no host is local", () => {
-	const text = YAML.stringify({ agent_watch: [{ name: "one", mux: "tern", pane: "1", host: "", push: true, generation: "one" }] });
-	deepStrictEqual(readEntries(text).map((entry) => [entry.name, entry.host]), [["one", "local"]]);
-	deepStrictEqual(readEntries(""), []);
-});
+await check("AgentTailer.readEntries reads agent_watches and defaults empty host to local", () => withFixture((f) => {
+	deepStrictEqual(f.tailer.readEntries(), []);
+	writeAgents(f.store, [{ name: "one", mux: "tern", pane: "1", host: "", push: true, generation: "one" }]);
+	deepStrictEqual(f.tailer.readEntries().map((entry) => [entry.name, entry.host]), [["one", "local"]]);
+}));
 
 process.exit(failed === 0 ? 0 : 1);

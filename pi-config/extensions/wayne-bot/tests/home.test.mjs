@@ -61,6 +61,7 @@ const { registerBotCommand } = await jiti.import("../bots/command.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
 const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { writeJobs, readJobs } = await jiti.import("../inbox/cli/jobs.ts");
+const { patchRunState } = await jiti.import("../state/schedule.ts");
 const { readCursor, LAUNCHER } = await jiti.import("../inbox/delivery.ts");
 const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 import { live } from "../inbox/tests/rows.mjs";
@@ -630,12 +631,14 @@ try {
 				name: "wake",
 				enabled: true,
 				every: 60,
-				fires: 0,
-				next_fire: "2026-11-10 12:00",
 				action: { kind: "turn", text: "say done" },
-				turn_fire: { fire: "2026-11-10 12:00", state: "waiting", attempts: 0, since: "2026-11-10 12:00" },
 			},
 		]);
+		patchRunState(store, "wake", () => ({
+			fires: 0,
+			next_fire: "2026-11-10 12:00",
+			turn_fire: { fire: "2026-11-10 12:00", state: "waiting", attempts: 0, since: "2026-11-10 12:00" },
+		}));
 		liveDir = tmp;
 		const [waitingJob] = readJobs(store);
 		strictEqual(deliverTurn(bot, waitingJob, "2026-11-10 12:00", cachedCtx), "no-home");

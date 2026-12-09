@@ -1,9 +1,10 @@
 /**
- * Scheduled jobs: the `schedule` list in rules.yaml, and running them.
+ * Scheduled jobs: definitions in `schedule` of rules.yaml, run state in `schedule_state`, fire claims in
+ * `schedule_claims`.
  *
- * A fire claims `cursors/schedule-<name>-<fire>.claim`, so two runners (two sessions, or a session and a
- * `inbox schedule run --due` from cron) never run the same fire twice. The rules lock is held only to read or
- * write the list, never while a job runs: a prompt job can run for minutes, and `agent add` must not wait on it.
+ * A fire claims `(bot_slug, job, fire)` in `schedule_claims`, so two runners (two sessions, or a session and a
+ * `inbox schedule run --due` from cron) never run the same fire twice. The rules lock is held only for short
+ * read-modify-write steps, never while a job runs: a prompt job can run for minutes, and `agent add` must not wait on it.
  *
  * Kinds: `prompt` runs its text through a headless omp or pi; `shell` runs a JSON argv (the plugin's bin directory
  * is on PATH, so `inbox …` works); `turn` is delivered as a turn to the bot's home session (the main session
@@ -15,7 +16,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
+import { assertNoStrayRuntime } from "../../state/legacy-import.ts";
 import { readLive, withRows } from "../../state/rows.ts";
+import { claimFire, patchRunState, releaseFire, RUN_FIELDS, runStates, type RunState } from "../../state/schedule.ts";
 import { clean, InboxError, openIncident, recordDirect, setNote, stamp, withRulesLock } from "./ledger.ts";
 import { readList, SCHEDULE_LIST, writeList } from "./lists.ts";
 import type { InboxStore } from "./store.ts";
@@ -94,8 +97,28 @@ const TRANSIENT = /connection lost|ECONNRESET|ETIMEDOUT|http2|socket hang up|\b5
 /** Where the `inbox` launcher lives; shell jobs get it on PATH. */
 export const BIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "bin");
 
+export function jobDefinition(job: Job): Job {
+	const def = { ...job } as Record<string, unknown>;
+	for (const k of RUN_FIELDS) delete def[k];
+	return def as unknown as Job;
+}
+
+function pickRunState(job: Job): RunState {
+	const state: Record<string, unknown> = {};
+	for (const k of RUN_FIELDS) {
+		if (job[k] !== undefined) state[k] = job[k];
+	}
+	return state as RunState;
+}
+
 export function readJobs(store: InboxStore): Job[] {
-	return readList(store, SCHEDULE_LIST) as unknown as Job[];
+	assertNoStrayRuntime(store);
+	const states = runStates(store);
+	const defs = readList(store, SCHEDULE_LIST) as unknown as Job[];
+	return defs.map((def) => {
+		const st = states.get(def.name);
+		return st ? { ...def, ...st } : def;
+	});
 }
 
 export function writeJobs(store: InboxStore, jobs: Job[]): void {
@@ -294,25 +317,24 @@ export function dueJobs(jobs: Job[], at: Date): DueChoice[] {
 export function prepareFire(store: InboxStore, name: string, expected: string | undefined, choice: "run" | "missed" | "advance", at: Date): string | undefined {
 	const now = minute(at);
 	return withRulesLock(store, () => {
-		const jobs = readJobs(store);
-		const job = jobs.find((j) => j.name === name);
+		const job = readJobs(store).find((j) => j.name === name);
 		if (!job || job.enabled === false || job.next_fire !== expected) return undefined;
 		const nextMs = job.next_fire ? parseStamp(String(job.next_fire)).getTime() : NaN;
 		if (choice === "run") {
 			if (nextMs >= now.getTime() - 60_000) return fireId(job);
-			job.next_fire = stamp(job.every !== undefined ? now : latestCronMatch(String(job.cron ?? ""), now));
-			writeJobs(store, jobs);
-			return fireId(job);
+			const next = stamp(job.every !== undefined ? now : latestCronMatch(String(job.cron ?? ""), now));
+			const updated = patchRunState(store, name, (s) => (s.next_fire === expected ? { ...s, next_fire: next } : undefined));
+			return updated ? fireId({ ...job, ...updated }) : undefined;
 		}
 		if (choice === "missed") {
 			const slot = stamp(job.cron ? latestCronMatch(String(job.cron), now) : parseStamp(String(job.next_fire)));
 			recordDirect(store, "schedule", "log", `${name}:missed:${slot}`, `missed ${slot}`, "schedule", "", "", job.owner || "wayne");
-			job.next_fire = stamp(nextFire(job, now));
-			writeJobs(store, jobs);
+			const next = stamp(nextFire(job, now));
+			patchRunState(store, name, (s) => (s.next_fire === expected ? { ...s, next_fire: next } : undefined));
 			return undefined;
 		}
-		job.next_fire = stamp(nextFire(job, now));
-		writeJobs(store, jobs);
+		const next = stamp(nextFire(job, now));
+		patchRunState(store, name, (s) => (s.next_fire === expected ? { ...s, next_fire: next } : undefined));
 		return undefined;
 	});
 }
@@ -345,35 +367,14 @@ function timeoutSec(job: Job): number {
 	return Number(job.timeout) || (job.action?.kind === "prompt" || job.action?.kind === "digest" ? 600 : 60);
 }
 
-function claimPath(store: InboxStore, name: string, fire: string): string {
-	return store.file("cursors", `schedule-${name}-${fire}.claim`);
-}
-
 /** True when this process owns the fire. A claim older than its job could run belonged to a runner that died. */
 function claim(store: InboxStore, job: Job, fire: string): boolean {
-	const file = claimPath(store, job.name, fire);
-	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const staleMs = Math.max(CLAIM_STALE_MS, (timeoutSec(job) + 60) * 1000);
-	for (;;) {
-		try {
-			fs.writeFileSync(file, `${process.pid}\n`, { flag: "wx" });
-			return true;
-		} catch (e) {
-			if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-			let age: number;
-			try {
-				age = Date.now() - fs.statSync(file).mtimeMs;
-			} catch {
-				continue;
-			}
-			if (age <= staleMs) return false;
-			fs.rmSync(file, { force: true });
-		}
-	}
+	return claimFire(store, job.name, fire, staleMs);
 }
 
 function release(store: InboxStore, name: string, fire: string): void {
-	fs.rmSync(claimPath(store, name, fire), { force: true });
+	releaseFire(store, name, fire);
 }
 
 /** Run argv with the launcher on PATH; the trimmed stdout, or an error naming the exit and stderr. */
@@ -476,14 +477,11 @@ function firstBoundary(job: Job, at: Date): Job {
  */
 function pinBoundary(store: InboxStore, name: string, at: Date): Job {
 	return withRulesLock(store, () => {
-		const jobs = readJobs(store);
-		const i = jobs.findIndex((j) => j.name === name);
-		const job = firstBoundary(findJob(jobs, name), at);
-		if (job !== jobs[i]) {
-			jobs[i] = job;
-			writeJobs(store, jobs);
-		}
-		return job;
+		const def = findJob(readJobs(store), name);
+		const pinned = firstBoundary(def, at);
+		if (pinned === def) return def;
+		const next = patchRunState(store, name, (s) => (s.backfill_since || s.last_ok ? undefined : { ...s, backfill_since: pinned.backfill_since }));
+		return next ? { ...def, ...next } : findJob(readJobs(store), name);
 	});
 }
 
@@ -583,53 +581,55 @@ function advance(job: Job, at: Date, out: Outcome, base: Date = at): void {
 	job.fires = Number(job.fires ?? 0) + 1;
 }
 
-/** Record the outcome and advance `job`, one entry of `jobs`. The caller holds the rules lock and has checked the fire. */
-function settleLocked(store: InboxStore, jobs: Job[], job: Job, fire: string, at: Date, out: Outcome, base: Date = at): string {
+/** Record the outcome and advance `job`. The caller holds the rules lock and has checked the fire. */
+function settleLocked(store: InboxStore, job: Job, fire: string, at: Date, out: Outcome, base: Date = at): string {
+	const expectedNext = job.next_fire;
+	const next: Job = structuredClone(job);
 	let line: string;
 	if (out.status === "fail") {
 		recordGaps(store, out);
-		const streak = Number(job.streak ?? 0) + 1;
-		job.streak = streak;
+		const streak = Number(next.streak ?? 0) + 1;
+		next.streak = streak;
 		const tail = clean(out.error ?? out.detail ?? out.text).slice(-ERROR_TAIL) || "failed";
-		if (streak === 1 || !job.incident_row) {
-			job.incident_row = openIncident(store, job.name, `${job.name} failing`, tail, job.owner || "wayne", stamp(at));
+		if (streak === 1 || !next.incident_row) {
+			next.incident_row = openIncident(store, next.name, `${next.name} failing`, tail, next.owner || "wayne", stamp(at));
 		} else {
-			const open = readLive(store).find((r) => r.id === job.incident_row);
+			const open = readLive(store).find((r) => r.id === next.incident_row);
 			if (open) setNote(store, open.id, `failing ×${streak} since ${open.first_seen}: ${tail}`);
-			else job.incident_row = openIncident(store, job.name, `${job.name} failing`, `failing ×${streak} since ${stamp(at)}: ${tail}`, job.owner || "wayne", stamp(at));
+			else next.incident_row = openIncident(store, next.name, `${next.name} failing`, `failing ×${streak} since ${stamp(at)}: ${tail}`, next.owner || "wayne", stamp(at));
 		}
-		const until = backoffUntil(job, minute(at));
-		if (until) job.backoff_until = stamp(until);
-		else delete job.backoff_until;
-		line = `incident ${job.name} (×${streak})`;
-	} else if ((out.status === "ok" || out.status === "skip") && (job.incident_row || Number(job.streak ?? 0) > 0)) {
+		const until = backoffUntil(next, minute(at));
+		if (until) next.backoff_until = stamp(until);
+		else delete next.backoff_until;
+		line = `incident ${next.name} (×${streak})`;
+	} else if ((out.status === "ok" || out.status === "skip") && (next.incident_row || Number(next.streak ?? 0) > 0)) {
 		// Only a confirmed completed run recovers: `ok`, or `skip` from the judge after the job ran. `dispatched` (a
 		// prompt card was sent, nothing ran yet) and every other non-fail outcome record below and leave streak,
 		// backoff_until and incident_row as they are.
-		const prevStreak = Number(job.streak ?? 0);
-		if (job.incident_row) {
-			const rowId = job.incident_row;
+		const prevStreak = Number(next.streak ?? 0);
+		if (next.incident_row) {
+			const rowId = next.incident_row;
 			withRows(store, (tx) => tx.archive([rowId], () => `recovered after ${prevStreak} failures`));
 		}
-		delete job.streak;
-		delete job.backoff_until;
-		delete job.incident_row;
-		line = recordDirect(store, "recovered", "notify", `${job.name}:${fire}`, `${job.name} recovered`, "schedule", "", "", job.owner || "wayne");
+		delete next.streak;
+		delete next.backoff_until;
+		delete next.incident_row;
+		line = recordDirect(store, "recovered", "notify", `${next.name}:${fire}`, `${next.name} recovered`, "schedule", "", "", next.owner || "wayne");
 	} else {
-		line = record(store, job, fire, out);
+		line = record(store, next, fire, out);
 	}
-	advance(job, at, out, base);
-	writeJobs(store, jobs);
+	advance(next, at, out, base);
+	const state = pickRunState(next);
+	patchRunState(store, next.name, (s) => (s.next_fire === expectedNext ? state : undefined));
 	return line;
 }
 
 /** Record the outcome and advance the job, if it is still at this fire. */
 export function settle(store: InboxStore, name: string, fire: string, at: Date, out: Outcome): string {
 	return withRulesLock(store, () => {
-		const jobs = readJobs(store);
-		const job = jobs.find((j) => j.name === name);
+		const job = readJobs(store).find((j) => j.name === name);
 		if (!job || fireId(job) !== fire) return "skipped: fire moved";
-		return settleLocked(store, jobs, job, fire, at, out);
+		return settleLocked(store, job, fire, at, out);
 	});
 }
 
@@ -641,13 +641,11 @@ function sameFire(job: Job | undefined, fire: string, state: TurnFire["state"], 
 /** Replace `turn_fire` with `update(job)` under the rules lock; `undefined` leaves the job alone. Returns whether it applied. */
 function updateTurnFire(store: InboxStore, name: string, update: (job: Job) => TurnFire | undefined): boolean {
 	return withRulesLock(store, () => {
-		const jobs = readJobs(store);
-		const job = jobs.find((j) => j.name === name);
+		const job = readJobs(store).find((j) => j.name === name);
 		const next = job && update(job);
 		if (!next) return false;
-		job.turn_fire = next;
-		writeJobs(store, jobs);
-		return true;
+		const applied = patchRunState(store, name, (s) => (update({ ...job, ...s }) ? { ...s, turn_fire: next } : undefined));
+		return applied !== undefined;
 	});
 }
 
@@ -679,8 +677,7 @@ export type TurnOutcome = { status: "ok" } | { status: "fail"; detail: string } 
  */
 export function settleTurnFire(store: InboxStore, name: string, fire: string, state: TurnFire["state"], attempts: number, outcome: TurnOutcome, at: Date = new Date()): boolean {
 	return withRulesLock(store, () => {
-		const jobs = readJobs(store);
-		const job = jobs.find((j) => j.name === name);
+		const job = readJobs(store).find((j) => j.name === name);
 		if (!sameFire(job, fire, state, attempts)) return false;
 		const out: Outcome =
 			outcome.status === "fail"
@@ -692,14 +689,19 @@ export function settleTurnFire(store: InboxStore, name: string, fire: string, st
 		// The slot grid is anchored on the fire time (I8). A slot already past at `at` stays due: dueJobs applies D11 on the next tick.
 		const base = fireTime(fire);
 		if (out.status === "fail" || out.status === "ok") {
-			settleLocked(store, jobs, job, fire, at, out, base);
-		} else {
-			job.next_fire = stamp(nextFire(job, base));
-			job.last = { status: "skipped", at: stamp(at), detail: outcome.detail.slice(0, 200) };
-			job.fires = Number(job.fires ?? 0) + 1;
-			writeJobs(store, jobs);
+			settleLocked(store, job, fire, at, out, base);
+			return true;
 		}
-		return true;
+		const next = stamp(nextFire(job, base));
+		const last = { status: "skipped", at: stamp(at), detail: outcome.detail.slice(0, 200) };
+		const fires = Number(job.fires ?? 0) + 1;
+		const applied = patchRunState(store, name, (s) => {
+			if (!sameFire({ ...job, ...s }, fire, state, attempts)) return undefined;
+			const updated: RunState = { ...s, next_fire: next, last, fires };
+			delete updated.turn_fire;
+			return updated;
+		});
+		return applied !== undefined;
 	});
 }
 
@@ -773,11 +775,13 @@ export async function runDue(store: InboxStore, o: RunOptions, at: Date = new Da
 /** `inbox schedule run --job NAME`: make it due now, then run what is due. */
 export function makeDue(store: InboxStore, name: string): void {
 	withRulesLock(store, () => {
-		const jobs = readJobs(store);
-		const job = findJob(jobs, name);
-		job.next_fire = stamp(minute(new Date()));
-		delete job.backoff_until;
-		writeJobs(store, jobs);
+		findJob(readJobs(store), name);
+		const next = stamp(minute(new Date()));
+		patchRunState(store, name, (s) => {
+			const updated = { ...s, next_fire: next };
+			delete updated.backoff_until;
+			return updated;
+		});
 	});
 }
 

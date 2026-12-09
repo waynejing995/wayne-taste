@@ -1,17 +1,17 @@
 /**
- * The watched agent sessions: the `agent_watch` list in rules.yaml. A watch is one omp session (host + session id,
+ * The watched agent sessions, stored in `agent_watches`. A watch is one omp session (host + session id,
  * bound in the watch's record, cli/observed.ts); the entry's pane is where that session is now.
  */
 import { createHash } from "node:crypto";
 import { getCursor, putCursor } from "../../state/cursors.ts";
-import { ensureBotImported } from "../../state/legacy-import.ts";
+import { assertNoStrayRuntime, ensureBotImported } from "../../state/legacy-import.ts";
 import { rowsWithKeyPrefix, readLive, withRows } from "../../state/rows.ts";
+import { listAgentWatches, putAgentWatch, removeAgentWatch, replaceAgentWatches } from "../../state/watches.ts";
 import { addEvent, clean, InboxError, stamp, supersedeSession, withLock, withRulesLock, type AddEvent, type Row } from "./ledger.ts";
 import { agentOf, phaseOf, runProbe, type Probe } from "./probe.ts";
 import { readObserved, updateObserved, type Observed } from "./observed.ts";
 import type { InboxStore } from "./store.ts";
 import { addThen, readThens, thenDone } from "./thens.ts";
-import { AGENT_LIST, readList, writeList } from "./lists.ts";
 
 export const MUXES = ["hc", "herdr", "tern", "tmux"];
 
@@ -30,13 +30,14 @@ export interface AgentEntry {
 	closing?: { at: string; ack: string; note: string };
 }
 
-/** The list as it is in rules.yaml. Never rewrites it. */
+/** The watched sessions in `agent_watches`; fails if an older build planted `agent_watch` in rules.yaml after import. */
 export function readAgents(store: InboxStore): AgentEntry[] {
-	return readList(store, AGENT_LIST) as unknown as AgentEntry[];
+	assertNoStrayRuntime(store);
+	return listAgentWatches(store);
 }
 
 export function writeAgents(store: InboxStore, agents: AgentEntry[]): void {
-	writeList(store, AGENT_LIST, agents as unknown as Record<string, unknown>[]);
+	replaceAgentWatches(store, agents);
 }
 
 /**
@@ -72,7 +73,7 @@ export async function addAgent(
 	const { plan, old } = withRulesLock(store, () => {
 		const agents = readAgents(store);
 		const old = agents.find((e) => e.name === a.name);
-		const write = () => writeAgents(store, [...agents.filter((e) => e.name !== a.name), entry]);
+		const write = () => putAgentWatch(store, entry, { append: true });
 		if (a.row === undefined) {
 			write();
 			return { plan: "no plan armed", old };
@@ -80,7 +81,10 @@ export async function addAgent(
 		// The entry and its plan change together: see addThen's `commit`.
 		const plan = addThen(store, a.row, `agent-result:${a.name}`, a.then!, { baseline: p.rhash ? { version: p.rhash } : undefined, replace: true }, () => {
 			write();
-			return () => writeAgents(store, agents);
+			return () => {
+				if (old) putAgentWatch(store, old);
+				else removeAgentWatch(store, a.name);
+			};
 		});
 		return { plan, old };
 	});
@@ -109,12 +113,11 @@ export async function addAgent(
 /** The session of watch `name` runs in another pane of its mux now: its entry follows it. Every other field stays, also ones this build does not know. */
 export function followPane(store: InboxStore, name: string, pane: string): void {
 	withRulesLock(store, () => {
-		const agents = readAgents(store);
-		const entry = agents.find((a) => a.name === name);
+		const entry = readAgents(store).find((a) => a.name === name);
 		// Closed while the event was read: there is no entry to move.
 		if (!entry) return;
 		entry.pane = pane;
-		writeAgents(store, agents);
+		putAgentWatch(store, entry);
 	});
 }
 
@@ -156,16 +159,17 @@ export async function closeAgent(
 	if (fired) throw refuse(`then ${fired.row}.${fired.n} fired and is open: do it and run \`inbox then-done ${fired.row} ${fired.n}\` first. Not closed.`);
 	for (const t of thens) thenDone(store, t.row, String(t.n), `watch closed: ${note}`);
 	return withRulesLock(store, () => {
-		const agents = readList(store, AGENT_LIST) as unknown as AgentEntry[];
+		const agents = readAgents(store);
 		// Same name and `since`: a re-add while the pane was probed is a new registration, which this close never saw.
 		const current = agents.find((a) => a.name === name && a.since === entry.since);
 		if (!current) throw new InboxError(`${name} was registered again while it was probed: run \`inbox agent close ${name}\` again`);
 		if (phase === "gone") {
-			writeAgents(store, agents.filter((a) => a !== current));
+			if (!removeAgentWatch(store, name, current.since))
+				throw new InboxError(`${name} was registered again while it was probed: run \`inbox agent close ${name}\` again`);
 			return `closed ${name}`;
 		}
 		current.closing = { at: stamp(), ack: version, note };
-		writeAgents(store, agents);
+		putAgentWatch(store, current);
 		return `closing ${name}: acknowledged; kill the pane now, the probe removes the watch when it is gone`;
 	});
 }
@@ -173,11 +177,9 @@ export async function closeAgent(
 /** The probe saw an acknowledged session's pane gone: drop that registration (same name and `since`). False when it was replaced meanwhile. */
 export function removeClosed(store: InboxStore, entry: AgentEntry): boolean {
 	return withRulesLock(store, () => {
-		const agents = readList(store, AGENT_LIST) as unknown as AgentEntry[];
-		const kept = agents.filter((a) => !(a.name === entry.name && a.since === entry.since && a.closing));
-		if (kept.length === agents.length) return false;
-		writeAgents(store, kept);
-		return true;
+		const current = readAgents(store).find((a) => a.name === entry.name && a.since === entry.since && a.closing);
+		if (!current) return false;
+		return removeAgentWatch(store, entry.name, current.since);
 	});
 }
 

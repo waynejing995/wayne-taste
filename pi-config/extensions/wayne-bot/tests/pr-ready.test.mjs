@@ -11,7 +11,8 @@ import { makeBot } from "./helpers/bot-fixture.mjs";
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 import { live } from "../inbox/tests/rows.mjs";
 const { parseAutoReview } = await jiti.import("../inbox/cli/github/auto-review.ts");
-const { runDue, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
+const { jobDefinition, runDue, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
+const { patchRunState, RUN_FIELDS } = await jiti.import("../state/schedule.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { readCursor } = await jiti.import("../inbox/cli/github/cursor.ts");
 const { getCursor } = await jiti.import("../state/cursors.ts");
@@ -745,8 +746,9 @@ await check("U22: template github-prs job executes watch-prs.sh with fake gh fir
 
 		const dueAt = "2026-11-10 12:00";
 		const store = openStore(inboxDir, "alfred", join(dir, "bots"));
-		const enabledJob = { ...ghJob, enabled: true, next_fire: dueAt };
-		writeJobs(store, [enabledJob]);
+		const enabledJob = { ...ghJob, enabled: true };
+		writeJobs(store, [jobDefinition(enabledJob)]);
+		patchRunState(store, enabledJob.name, () => ({ fires: 0, next_fire: dueAt }));
 
 		const onlyNodeDir = join(dir, "only-node");
 		const ghOnlyDir = join(dir, "gh-only");

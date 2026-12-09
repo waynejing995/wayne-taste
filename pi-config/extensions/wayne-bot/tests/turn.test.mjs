@@ -140,6 +140,8 @@ delete process.env.WAYNE_INBOX_DIR;
 mkdirSync(process.env.HOME, { recursive: true });
 
 const jobs = await jiti.import("../inbox/cli/jobs.ts");
+const { withRead } = await jiti.import("../state/db.ts");
+const { patchRunState, RUN_FIELDS } = await jiti.import("../state/schedule.ts");
 import { live } from "../inbox/tests/rows.mjs";
 const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { createBot, leaseIds } = await jiti.import("../bots/registry.ts");
@@ -181,8 +183,19 @@ const at = (text) => jobs.parseStamp(text);
 const plus = (text, min) => new Date(at(text).getTime() + min * 60_000);
 const jobOf = (store) => jobs.readJobs(store)[0];
 
+function seedJobs(store, list) {
+	jobs.writeJobs(store, list.map(jobs.jobDefinition));
+	for (const j of list) {
+		const state = {};
+		for (const k of RUN_FIELDS) {
+			if (j[k] !== undefined) state[k] = j[k];
+		}
+		patchRunState(store, j.name, () => state);
+	}
+}
+
 function writeTurn(store, extra = {}) {
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{
 			name: "wake",
 			enabled: true,
@@ -359,12 +372,12 @@ try {
 			{ fire: job.turn_fire.fire, state: job.turn_fire.state, attempts: job.turn_fire.attempts },
 			{ fire: "2026-11-10T1200", state: "waiting", attempts: 0 },
 		);
-		strictEqual(readFileSync(join(bot.inbox, "rules.yaml"), "utf8").split("turn_fire:").length - 1, 1);
+		strictEqual(readFileSync(join(bot.inbox, "rules.yaml"), "utf8").includes("turn_fire:"), false);
 
 		const host2 = createHost(bot, { getCtx: () => ctx });
 		await offer(host2, store, at("2026-11-10 12:01"));
 		strictEqual(jobOf(store).turn_fire.fire, "2026-11-10T1200");
-		strictEqual(readFileSync(join(bot.inbox, "rules.yaml"), "utf8").split("turn_fire:").length - 1, 1);
+		strictEqual(readFileSync(join(bot.inbox, "rules.yaml"), "utf8").includes("turn_fire:"), false);
 
 		ctx.isIdle = () => true;
 		homeTick(at("2026-11-10 12:01"), ctx);
@@ -433,7 +446,7 @@ try {
 		homeTick(at("2026-11-10 12:00"), ctx);
 		await sleep(40);
 		// Attempt 1 ends in a crash-free requeue path: the fire goes back to waiting and is delivered again as attempt 2.
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 2, pid: process.pid, session: "sess-35c", since: "2026-11-10 12:05:00" } }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 2, pid: process.pid, session: "sess-35c", since: "2026-11-10 12:05:00" } }]);
 		const both = {
 			messages: [
 				{ customType: "wayne-bot-turn", details: { marker: "wake:2026-11-10T1200:1" } },
@@ -448,7 +461,7 @@ try {
 		strictEqual(settled.turn_fire, undefined, "the attempt-2 marker settles the running fire");
 		strictEqual(settled.last.status, "ok");
 
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 2, pid: process.pid, session: "sess-35c", since: "2026-11-10 12:06:00" }, last: undefined }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 2, pid: process.pid, session: "sess-35c", since: "2026-11-10 12:06:00" }, last: undefined }]);
 		onAgentEnd({ ...both, willContinue: true }, ctx);
 		await sleep(30);
 		strictEqual(jobOf(store).turn_fire?.state, "running", "a continuing loop is not the turn's end");
@@ -502,7 +515,7 @@ try {
 		const bot = createBot("u-long");
 		const store = storeForBot(bot);
 		const shortMark = join(bot.inbox, "short-ran");
-		jobs.writeJobs(store, [
+		seedJobs(store, [
 			{ name: "long", enabled: true, every: 60, fires: 0, next_fire: "2026-11-10 12:00", action: { kind: "shell", argv: ["sleep", "5"] } },
 			{ name: "short", enabled: true, every: 1, fires: 0, next_fire: "2026-11-10 12:30", action: { kind: "shell", argv: ["touch", shortMark] } },
 			{ name: "wake", enabled: true, every: 60, fires: 0, next_fire: "2026-11-10 12:00", deliver_within: 30, action: { kind: "turn", text: "say done" } },
@@ -511,10 +524,13 @@ try {
 		const ctx = ctxFor(bot, { idle: false }); // a home exists but stays busy, so the fires keep waiting
 		await syncHome(ctx);
 		const host = createHost(bot, { getCtx: () => ctx });
-		const claimFile = join(bot.inbox, "cursors", "schedule-long-2026-11-10T1200.claim");
+		const hasClaim = () =>
+			withRead(store.root, false, (db) =>
+				Boolean(db.prepare("SELECT 1 FROM schedule_claims WHERE bot_slug = ? AND job = 'long' AND fire = '2026-11-10T1200'").get(store.slug)),
+			);
 		host.tick(at("2026-11-10 12:00"), undefined);
-		await until(() => jobs.readJobs(store).find((j) => j.name === "wake")?.turn_fire?.state === "waiting" && existsSync(claimFile));
-		ok(existsSync(claimFile), "the long job is still running");
+		await until(() => jobs.readJobs(store).find((j) => j.name === "wake")?.turn_fire?.state === "waiting" && hasClaim());
+		ok(hasClaim(), "the long job is still running");
 
 		host.tick(plus("2026-11-10 12:00", 30), undefined);
 		await until(() => {
@@ -525,7 +541,7 @@ try {
 		ok(String(all.find((j) => j.name === "wake").last.detail).includes("not delivered within 30 min"), all.find((j) => j.name === "wake").last.detail);
 		strictEqual(all.find((j) => j.name === "wake2").turn_fire.state, "waiting", "a new turn fire is created while the long job runs");
 		ok(existsSync(shortMark), "the short job started before the long job ended");
-		ok(existsSync(claimFile), "the long job is still running when the short one has started");
+		ok(hasClaim(), "the long job is still running when the short one has started");
 		await host.idle();
 		host.close();
 	});
@@ -540,7 +556,7 @@ try {
 		const dead = hold(home, "dead-sess");
 		await dead.ready();
 		const deadPid = dead.pid;
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: deadPid, session: "dead-sess", since: "2026-11-10 12:00:01" } }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: deadPid, session: "dead-sess", since: "2026-11-10 12:00:01" } }]);
 		await dead.kill();
 		await offer(host, store, at("2026-11-10 12:01"));
 		strictEqual(jobOf(store).turn_fire.state, "waiting");
@@ -548,27 +564,27 @@ try {
 
 		const other = hold(home, "other-sess", "other home");
 		await other.ready();
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: other.pid, session: "recorded-sess", since: "2026-11-10 12:01:00" } }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: other.pid, session: "recorded-sess", since: "2026-11-10 12:01:00" } }]);
 		await offer(host, store, at("2026-11-10 12:02"));
 		strictEqual(jobOf(store).turn_fire.state, "waiting", "home switched away");
 		await other.kill();
 
 		const alive = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
 		await sleep(50);
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: alive.pid, session: "gone", since: "2026-11-10 12:02:00" } }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: alive.pid, session: "gone", since: "2026-11-10 12:02:00" } }]);
 		await offer(host, store, at("2026-11-10 12:03"));
 		strictEqual(jobOf(store).turn_fire.state, "waiting", "alive pid with no home lease");
 		alive.kill("SIGKILL");
 
 		const kept = hold(home, "kept-sess");
 		await kept.ready();
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: kept.pid, session: "kept-sess", since: "2026-11-10 12:00:00" } }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: kept.pid, session: "kept-sess", since: "2026-11-10 12:00:00" } }]);
 		await offer(host, store, at("2026-11-10 12:04"));
 		strictEqual(jobOf(store).turn_fire.state, "running");
 		strictEqual(jobOf(store).turn_fire.session, "kept-sess");
 		await kept.kill();
 
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 2, pid: deadPid, session: "dead-sess", since: "2026-11-10 12:04:00" } }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 2, pid: deadPid, session: "dead-sess", since: "2026-11-10 12:04:00" } }]);
 		await offer(host, store, at("2026-11-10 12:05"));
 		strictEqual(jobOf(store).turn_fire, undefined);
 		strictEqual(jobOf(store).last.status, "fail");
@@ -576,7 +592,7 @@ try {
 
 		const ctx = ctxFor(bot, { id: "again" });
 		await syncHome(ctx);
-		jobs.writeJobs(store, [{ ...jobOf(store), next_fire: "2026-11-10 12:06", last: undefined, turn_fire: { fire: "2026-11-10T1206", state: "waiting", attempts: 1, since: "2026-11-10 12:06:00" } }]);
+		seedJobs(store, [{ ...jobOf(store), next_fire: "2026-11-10 12:06", last: undefined, turn_fire: { fire: "2026-11-10T1206", state: "waiting", attempts: 1, since: "2026-11-10 12:06:00" } }]);
 		homeTick(at("2026-11-10 12:06"), ctx);
 		await sleep(40);
 		strictEqual(sent.at(-1).message.details.marker, "wake:2026-11-10T1206:2");
@@ -588,7 +604,7 @@ try {
 		const store = storeForBot(bot);
 		writeTurn(store);
 		const fire = { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: process.pid, session: "x", since: "2026-11-10 12:00:00" };
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: fire }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: fire }]);
 		const host = createHost(bot, { getCtx: () => undefined, listOwners: async () => { throw new Error("proc unreadable"); } });
 		await offer(host, store, at("2026-11-10 12:01"));
 		deepStrictEqual(jobOf(store).turn_fire, fire);
@@ -735,7 +751,7 @@ try {
 		const store = storeForBot(bot);
 		const host = createHost(bot, { getCtx: () => undefined });
 		writeTurn(store, { deliver_within: 30 });
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: 1 << 22, session: "dead", since: "2026-11-10 12:00:00" } }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: 1 << 22, session: "dead", since: "2026-11-10 12:00:00" } }]);
 		for (let m = 0; m <= 10; m++) {
 			await offer(host, store, plus("2026-11-10 12:00", m));
 			strictEqual(jobOf(store).turn_fire?.state, "waiting", `minute ${m}`);
@@ -749,7 +765,7 @@ try {
 		releaseHome();
 
 		writeTurn(store, { next_fire: "2026-11-10 15:00", deliver_within: 30 });
-		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1500", state: "waiting", attempts: 1, since: "2026-11-10 15:00:00" } }]);
+		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1500", state: "waiting", attempts: 1, since: "2026-11-10 15:00:00" } }]);
 		await offer(host, store, plus("2026-11-10 15:00", 29));
 		strictEqual(jobOf(store).turn_fire?.state, "waiting");
 		await offer(host, store, plus("2026-11-10 15:00", 30));
@@ -785,7 +801,7 @@ try {
 		const bot = createBot("i8-cron");
 		const store = storeForBot(bot);
 		const cronJob = { name: "wake", enabled: true, cron: "*/15 * * * *", fires: 0, next_fire: "2026-11-10 12:00", action: { kind: "turn", text: "say done" }, turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, since: "2026-11-10 12:00:00" } };
-		jobs.writeJobs(store, [cronJob]);
+		seedJobs(store, [cronJob]);
 		jobs.settleTurnFire(store, "wake", "2026-11-10T1200", "running", 1, { status: "ok" }, at("2026-11-10 12:40"));
 		const settled = jobOf(store);
 		strictEqual(settled.next_fire, "2026-11-10 12:15", "the slot after the fire is still due, not 12:45 from the settle time");

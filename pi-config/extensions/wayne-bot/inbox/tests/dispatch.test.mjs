@@ -603,8 +603,8 @@ await checkAsync("row auto dry-run creates nothing and prints its intention", as
 	strictEqual(deps.calls.register.length, 0);
 });
 await checkAsync("row auto does not create a row for an already-watched name", async () => {
-	const { writeList, AGENT_LIST } = await import("../cli/lists.ts");
-	writeList(store, AGENT_LIST, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
+	const { writeAgents } = await import("../cli/agents.ts");
+	writeAgents(store, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
 	const before = live(store);
 	try {
 		const deps = fakeDeps();
@@ -613,7 +613,7 @@ await checkAsync("row auto does not create a row for an already-watched name", a
 		deepStrictEqual(live(store), before);
 		strictEqual(deps.calls.exec.length, 0);
 	} finally {
-		writeList(store, AGENT_LIST, []);
+		writeAgents(store, []);
 	}
 });
 
@@ -640,9 +640,8 @@ await checkAsync("preflight refuses a row that is not live, before any exec", as
 });
 
 await checkAsync("preflight refuses a watched name, before any exec", async () => {
-	const { writeList } = await import("../cli/lists.ts");
-	const { AGENT_LIST } = await import("../cli/lists.ts");
-	writeList(store, AGENT_LIST, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
+	const { writeAgents } = await import("../cli/agents.ts");
+	writeAgents(store, [{ name: "w-1", mux: "tern", host: "local", pane: "1" }]);
 	const deps = fakeDeps();
 	await dispatch(store, baseOpts, deps).then(
 		() => {
@@ -651,7 +650,7 @@ await checkAsync("preflight refuses a watched name, before any exec", async () =
 		(e) => ok(e.message.includes("already watched"), e.message),
 	);
 	strictEqual(deps.calls.exec.length, 0);
-	writeList(store, AGENT_LIST, []);
+	writeAgents(store, []);
 });
 
 await checkAsync("tern live path: startup polls agent_pid 0 then >0, then registers with the retro round armed", async () => {

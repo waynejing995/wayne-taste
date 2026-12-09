@@ -70,7 +70,19 @@ const jiti = createJiti(import.meta.url, {
 });
 
 const { cliStore, openStore, storeForBot } = await jiti.import("../inbox/cli/store.ts");
-const { readJobs, runDue, settle, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
+const { jobDefinition, readJobs, runDue, settle, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
+const { patchRunState, RUN_FIELDS } = await jiti.import("../state/schedule.ts");
+
+function seedJobs(store, list) {
+	writeJobs(store, list.map(jobDefinition));
+	for (const j of list) {
+		const state = {};
+		for (const k of RUN_FIELDS) {
+			if (j[k] !== undefined) state[k] = j[k];
+		}
+		patchRunState(store, j.name, () => state);
+	}
+}
 const { InboxError, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 import { archived, live } from "../inbox/tests/rows.mjs";
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
@@ -178,14 +190,14 @@ try {
 		const dueAt = "2026-11-10 12:00";
 		const at = parseStamp(dueAt);
 
-		writeJobs(storeA, [{
+		seedJobs(storeA, [{
 			name: "probe",
 			enabled: true,
 			every: 1,
 			next_fire: dueAt,
 			action: { kind: "shell", argv: ["node", "-e", "setTimeout(() => console.log('slow-a'), 1200)"] },
 		}]);
-		writeJobs(storeB, [{
+		seedJobs(storeB, [{
 			name: "probe",
 			enabled: true,
 			every: 1,
@@ -232,7 +244,7 @@ try {
 		process.env.WAYNE_INBOX_DIR = join(tmp, "unrelated-parent-env");
 
 		const dueAt = "2026-11-10 12:00";
-		writeJobs(storeB, [
+		seedJobs(storeB, [
 			{
 				name: "shell-env",
 				enabled: true,
@@ -428,7 +440,7 @@ try {
 		mkdirSync(binCheck, { recursive: true });
 		const storeBin = openStore(binCheck, "bin-check", process.env.WAYNE_BOTS_DIR);
 		const dueAt = "2026-11-10 12:00";
-		writeJobs(storeBin, [{
+		seedJobs(storeBin, [{
 			name: "which-bins",
 			enabled: true,
 			every: 1,
@@ -508,8 +520,8 @@ try {
 							],
 						},
 					});
-					writeJobs(storeA, [makeProbe(`A-${seq}`, failFlagA, startLogA)]);
-					writeJobs(storeB, [makeProbe(`B-${seq}`, failFlagB, startLogB)]);
+					seedJobs(storeA, [makeProbe(`A-${seq}`, failFlagA, startLogA)]);
+					seedJobs(storeB, [makeProbe(`B-${seq}`, failFlagB, startLogB)]);
 
 					// Arm one at: then per bot firing in the same minute
 					recordDirect(storeA, "ask-wayne", "notify", `seed-a-${seq}`, `SEED-A-${seq}`, "test");
@@ -601,9 +613,8 @@ try {
 						await Promise.all([ctxA.idle(), ctxB.idle()]);
 
 						for (const who of ["A", "B"]) {
-							for (const cat of ["wayne-bot.sqlite", "rules.yaml", "cursors"]) {
-								ok(observed[who].has(cat), `bot ${who} missing fs write spy observation for ${cat}; saw ${[...observed[who]].join(",")}`);
-							}
+							ok(observed[who].has("wayne-bot.sqlite"), `bot ${who} missing fs write spy observation for wayne-bot.sqlite; saw ${[...observed[who]].join(",")}`);
+							ok(!observed[who].has("rules.yaml"), `bot ${who} must not write rules.yaml at runtime`);
 						}
 						ok(archived(storeA).some((r) => r.key === "incident:probe"), "bot A closed incident:probe to archive");
 						ok(archived(storeB).some((r) => r.key === "incident:probe"), "bot B closed incident:probe to archive");

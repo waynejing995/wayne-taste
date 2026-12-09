@@ -22,8 +22,7 @@ import { createHost } from "./bots/host.ts";
 import { BotConfigError, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./bots/registry.ts";
 import { setStatusPart } from "./core/status-row.ts";
 import type { ToolContext } from "./core/tool.ts";
-import { KILL_VERB, killGuard, type AgentEntry } from "./inbox/cli/agents.ts";
-import { AGENT_LIST, readList } from "./inbox/cli/lists.ts";
+import { KILL_VERB, killGuard, readAgents } from "./inbox/cli/agents.ts";
 import { isSetUp } from "./inbox/cli/setup.ts";
 import { storeForBot, type InboxStore } from "./inbox/cli/store.ts";
 import { dispatchPrompt } from "./inbox/dispatch-prompt.ts";
@@ -136,7 +135,7 @@ export default function (pi: ExtensionAPI) {
 		if (event.toolName !== "bash" || typeof command !== "string" || !KILL_VERB.test(command)) return undefined;
 		const store = tryDefaultStore();
 		if (!store || !isSetUp(store)) return undefined;
-		const reason = killGuard(command, readList(store, AGENT_LIST) as unknown as AgentEntry[]);
+		const reason = killGuard(command, readAgents(store));
 		return reason ? { block: true, reason } : undefined;
 	});
 

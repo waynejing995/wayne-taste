@@ -27,6 +27,7 @@ const jobs = await jiti.import("../cli/jobs.ts");
 const { stamp } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { getCursor } = await jiti.import("../../state/cursors.ts");
+const { patchRunState, RUN_FIELDS } = await jiti.import("../../state/schedule.ts");
 const { receiptInstructions } = await jiti.import("../cli/digest.ts");
 const { createHost } = await jiti.import("../../bots/host.ts");
 const { findBot } = await jiti.import("../../bots/registry.ts");
@@ -64,10 +65,19 @@ async function check(label, fn) {
 const at = (text) => jobs.parseStamp(text);
 const rows = () => live(store);
 const run = (...args) => inbox(args, store);
+function seedJobs(target, list) {
+	jobs.writeJobs(target, list.map(jobs.jobDefinition));
+	for (const j of list) {
+		const state = {};
+		for (const k of RUN_FIELDS) {
+			if (j[k] !== undefined) state[k] = j[k];
+		}
+		patchRunState(target, j.name, () => state);
+	}
+}
 function dueAt(next) {
-	const all = jobs.readJobs(store);
-	all[0].next_fire = next;
-	jobs.writeJobs(store, all);
+	const first = jobs.readJobs(store)[0];
+	patchRunState(store, first.name, (s) => ({ ...s, next_fire: next }));
 }
 
 await check("register, list, remove", async () => {
@@ -102,8 +112,8 @@ await check("a quiet job writes no row on success and one on failure", async () 
 	strictEqual(jobs.readJobs(store)[0].last_ok, "2026-11-10 12:00");
 	const all = jobs.readJobs(store);
 	all[0].action = { kind: "shell", argv: ["false"] };
-	all[0].next_fire = "2026-11-10 12:05";
-	jobs.writeJobs(store, all);
+	jobs.writeJobs(store, all.map(jobs.jobDefinition));
+	dueAt("2026-11-10 12:05");
 	ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:05")))[0].startsWith("fail hush"));
 	strictEqual(rows().length, 1);
 	strictEqual(rows()[0].key, "incident:hush");
@@ -124,7 +134,7 @@ await check("schedule add rejects --kind tool naming shell, prompt and turn", as
 
 await check("a stored tool job fails loud with unknown action and calls no tool", async () => {
 	let tools = 0;
-	jobs.writeJobs(store, [{ name: "peek", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "tool", name: "teams_read", args: {} } }]);
+	seedJobs(store, [{ name: "peek", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "tool", name: "teams_read", args: {} } }]);
 	const lines = await jobs.runDue(store, { session: true, tool: () => { tools++; return "called"; } }, at("2026-11-10 12:00"));
 	ok(lines[0].startsWith("fail peek ") && lines[0].includes("unknown action"), lines[0]);
 	strictEqual(tools, 0, "no teams_read call");
@@ -177,10 +187,7 @@ await check("a failed shell records an incident row", async () => {
 
 await check("a prompt job runs the agent with {{since}} filled and keeps the owner", async () => {
 	await run("schedule", "add", "ping", "--every", "1", "--kind", "prompt", "--action", "since {{since}}", "--owner", "lin");
-	const all = jobs.readJobs(store);
-	all[0].next_fire = "2026-11-10 12:00";
-	all[0].last_ok = "2026-11-10 11:00";
-	jobs.writeJobs(store, all);
+	patchRunState(store, "ping", (s) => ({ ...s, next_fire: "2026-11-10 12:00", last_ok: "2026-11-10 11:00" }));
 	await jobs.runDue(store, { session: false }, at("2026-11-10 12:00"));
 	strictEqual(rows()[0].owner, "lin");
 	strictEqual(rows()[0].action, "notify");
@@ -196,7 +203,7 @@ const TEMPLATE_DIGEST = YAML.parse(readFileSync(join(dirname(fileURLToPath(impor
 function digestJob(next, extra = {}, mode = "ok") {
 	process.env.INBOX_AGENT = FAKE_DIGEST;
 	process.env.FAKE_DIGEST_MODE = mode;
-	jobs.writeJobs(store, [{ ...structuredClone(TEMPLATE_DIGEST), enabled: true, next_fire: next, last_ok: "2026-11-10 10:00", ...extra }]);
+	seedJobs(store, [{ ...structuredClone(TEMPLATE_DIGEST), enabled: true, next_fire: next, last_ok: "2026-11-10 10:00", ...extra }]);
 }
 const digest = () => jobs.readJobs(store)[0];
 const gapRows = () => rows().filter((r) => r.action === "do" && r.tag === "ask-wayne");
@@ -403,9 +410,7 @@ await check("a verified digest clears backfill_since in rules.yaml; a failed one
 		await jobs.runDue(store, { session: false }, at("2026-11-10 12:00"));
 		strictEqual(digest().backfill_since, "2026-11-10 08:00");
 		ok(gapRows().some((r) => r.subject.endsWith("since 2026-11-10 08:00")), "the failed run read from the backfill boundary");
-		const again = jobs.readJobs(store);
-		again[0].next_fire = "2026-11-10 14:00";
-		jobs.writeJobs(store, again);
+		dueAt("2026-11-10 14:00");
 		process.env.FAKE_DIGEST_MODE = "ok";
 		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 14:00")))[0].startsWith("ok teams-digest"));
 		strictEqual(digest().backfill_since, undefined);
@@ -421,9 +426,7 @@ await check("a first digest run that fails retries from the same start, not a da
 		digestJob("2026-11-10 12:00", { last_ok: undefined }, "readfail");
 		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 12:00")))[0].startsWith("fail teams-digest"));
 		strictEqual(digest().backfill_since, "2026-11-09 12:00", "the first run's start is written before it runs");
-		const again = jobs.readJobs(store);
-		again[0].next_fire = "2026-11-10 14:00";
-		jobs.writeJobs(store, again);
+		dueAt("2026-11-10 14:00");
 		process.env.FAKE_DIGEST_MODE = "ok";
 		ok((await jobs.runDue(store, { session: false }, at("2026-11-10 14:00")))[0].startsWith("ok teams-digest"));
 		strictEqual(digest().backfill_since, "2026-11-10 12:00", "the retry read the original first day, from 2026-11-09 12:00");
@@ -476,9 +479,7 @@ await check("a digest read that stops before the window's end is a gap", async (
 await check("a job still running is left out of the next call, which runs the other due jobs", async () => {
 	await run("schedule", "add", "slow", "--every", "1", "--kind", "shell", "--timeout", "30", "--action", '["sleep", "3"]', "--quiet");
 	await run("schedule", "add", "fast", "--every", "1", "--kind", "shell", "--action", '["echo", "fast"]');
-	const all = jobs.readJobs(store);
-	for (const j of all) j.next_fire = "2026-11-10 12:00";
-	jobs.writeJobs(store, all);
+	for (const j of jobs.readJobs(store)) patchRunState(store, j.name, (s) => ({ ...s, next_fire: "2026-11-10 12:00" }));
 	let slowDone = false;
 	const first = jobs.runDue(store, { session: false }, at("2026-11-10 12:00")).then((lines) => ((slowDone = true), lines));
 	await new Promise((r) => setTimeout(r, 300));
@@ -504,9 +505,7 @@ await check("verdict FAIL records a row and advances", async () => {
 
 await check("a quiet job's FAIL verdict writes a notify row and keeps last_ok", async () => {
 	await run("schedule", "add", "hushfail", "--every", "1", "--kind", "prompt", "--action", "check teams", "--quiet");
-	const all = jobs.readJobs(store);
-	all[0].last_ok = "2026-11-10 08:00";
-	jobs.writeJobs(store, all);
+	patchRunState(store, "hushfail", (s) => ({ ...s, last_ok: "2026-11-10 08:00" }));
 	dueAt(stamp(new Date(Date.now() - 60_000)));
 	ok((await run("schedule", "finish", "hushfail", "--output", "teams down", "--verdict", "FAIL")).startsWith("fail hushfail"));
 	strictEqual(jobs.readJobs(store)[0].last_ok, "2026-11-10 08:00", "a failed fire must not move {{since}} past its window");
@@ -581,7 +580,7 @@ function retryJob(name, mode) {
 	process.env.RETRY_MODE = mode;
 	process.env.RETRY_CALLS = join(home, "calls.txt");
 	writeFileSync(process.env.RETRY_CALLS, "");
-	jobs.writeJobs(store, [{ name, enabled: true, every: "1m", next_fire: "2026-11-10 12:00", action: { kind: "prompt", text: "hello" }, quiet: false }]);
+	seedJobs(store, [{ name, enabled: true, every: "1m", next_fire: "2026-11-10 12:00", action: { kind: "prompt", text: "hello" }, quiet: false }]);
 }
 
 await check("a prompt error keeps the tail after dropping MCP warnings", async () => {
@@ -626,7 +625,7 @@ await check("a stdout connection loss retries when stderr has only MCP warnings"
 
 await check("a transient judge failure does not rerun a successful prompt", async () => {
 	retryJob("judged", "success");
-	jobs.writeJobs(store, [{ name: "judged", enabled: true, every: "1m", next_fire: "2026-11-10 12:00", action: { kind: "prompt", text: "hello" }, judge: "on", judge_prompt: "judge it", quiet: false }]);
+	seedJobs(store, [{ name: "judged", enabled: true, every: "1m", next_fire: "2026-11-10 12:00", action: { kind: "prompt", text: "hello" }, judge: "on", judge_prompt: "judge it", quiet: false }]);
 	const line = (await jobs.runDue(store, { session: true, judge: async () => { throw new Error("judge ECONNRESET"); } }, at("2026-11-10 12:00")))[0];
 	ok(line.startsWith("fail judged"), line);
 	ok(line.includes("judge ECONNRESET"), line);
@@ -676,7 +675,7 @@ await check("U30: BotHost.tick and concurrent bin/inbox schedule run --due claim
 	if (new Date().getSeconds() >= 57) await new Promise((r) => setTimeout(r, 4000));
 	const runsLog = join(home, "race-runs.log");
 	const dueAt = stamp(new Date());
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{
 			name: "race",
 			enabled: true,

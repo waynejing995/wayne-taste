@@ -9,14 +9,14 @@
  *
  * Only the byte cursors are this file's own state (cursor `agent-events` `{ hosts }`), so a restart resumes where
  * it stopped. Everything runs through one promise chain: events are handled strictly in order, and a cursor never
- * moves past a line whose row was not recorded. Every entry of agent_watch in rules.yaml is tailed.
+ * moves past a line whose row was not recorded. Every entry of `agent_watches` is tailed.
  */
 import { spawn as spawnProcess, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import YAML from "yaml";
 import { getCursor, putCursor } from "../state/cursors.ts";
+import { listAgentWatches } from "../state/watches.ts";
 import { followPane, legacyReported, resolveAsks } from "./cli/agents.ts";
 import { readObserved, updateObserved, type Observed } from "./cli/observed.ts";
 import { resultOf } from "./cli/probe.ts";
@@ -24,7 +24,6 @@ import type { InboxStore } from "./cli/store.ts";
 
 export interface Deps {
 	store: InboxStore;
-	readRules?: typeof fs.readFileSync;
 	inbox: (args: string[]) => Promise<string>;
 	spawn?: typeof spawnProcess;
 	now?: () => number;
@@ -79,16 +78,9 @@ function remoteCommand(offset: number): string {
 /** The phase an event puts the session in. `started` keeps the phase unless the session was gone; `hb` (older reporters) and `ended` say none. */
 const PHASE: Record<string, Observed["phase"]> = { working: "working", ask: "asking", "ask-resolved": "working", idle: "idle", result: "idle" };
 
-export function readEntries(text: string): Entry[] {
-	const list = (YAML.parse(text) ?? {}).agent_watch ?? [];
-	if (!Array.isArray(list)) throw new Error("agent_watch must be a list");
-	return (list as Entry[]).map((entry) => ({ ...entry, host: entry.host || "local" }));
-}
-
 export class AgentTailer {
 	private readonly store: InboxStore;
 	private readonly eventsFile: string;
-	private readonly rulesFile: string;
 	private readonly inbox: Deps["inbox"];
 	private readonly spawn: typeof spawnProcess;
 	private readonly now: () => number;
@@ -99,7 +91,6 @@ export class AgentTailer {
 	private running = false;
 	private queue: Promise<void> = Promise.resolve();
 	private entries: Entry[] = [];
-	private rulesMtime: number | null | undefined;
 	private hosts: Record<string, Cursor> = {};
 	private remotes = new Map<string, Stream>();
 	private readonly deps: Deps;
@@ -111,7 +102,6 @@ export class AgentTailer {
 		this.deps = deps;
 		this.store = deps.store;
 		this.eventsFile = path.join(os.homedir(), ".wayne", "inbox", "agent-events.jsonl");
-		this.rulesFile = deps.store.file("rules.yaml");
 		this.inbox = deps.inbox;
 		this.spawn = deps.spawn ?? spawnProcess;
 		this.now = deps.now ?? Date.now;
@@ -121,16 +111,14 @@ export class AgentTailer {
 		this.local = { host: "local", lines: [], partial: Buffer.alloc(0), blocked: false, backoff: this.backoffMs, started: false, stderr: "" };
 	}
 
-	/** Test seam: replace the rules reader without copying private state. */
-	setRulesReader(readRules: Deps["readRules"]): void {
-		this.deps.readRules = readRules;
+	readEntries(): Entry[] {
+		return listAgentWatches(this.store).map((entry) => ({ ...entry, host: entry.host || "local" }));
 	}
 
 	start(): void {
 		if (this.running) return;
 		this.hosts = {};
 		this.entries = [];
-		this.rulesMtime = undefined;
 		// Lines queued before a stop were never recorded; the cursor re-reads them.
 		this.local.lines = [];
 		this.local.blocked = false;
@@ -226,27 +214,21 @@ export class AgentTailer {
 		putCursor(this.store, "agent-events", { hosts: this.hosts });
 	}
 
-	private async refresh(force = false): Promise<void> {
-		let mtime: number | null = null;
+	private async refresh(): Promise<void> {
+		let next: Entry[];
 		try {
-			mtime = fs.statSync(this.rulesFile).mtimeMs;
+			next = this.readEntries();
+			this.clearError("watches");
 		} catch (e) {
-			if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
-				this.fail("rules", e);
-				return;
-			}
-		}
-		if (!force && mtime !== null && mtime === this.rulesMtime) return;
-		this.rulesMtime = mtime;
-		try {
-			this.entries = readEntries(mtime === null ? "" : (this.deps.readRules ?? fs.readFileSync)(this.rulesFile, "utf8"));
-			this.clearError("rules");
-		} catch (e) {
-			this.fail("rules", e);
+			this.fail("watches", e);
 			return;
 		}
-		this.syncStreams();
-		this.onChange();
+		const changed = JSON.stringify(next) !== JSON.stringify(this.entries);
+		this.entries = next;
+		if (changed) {
+			this.syncStreams();
+			this.onChange();
+		}
 	}
 
 	/** One ssh stream per remote host that has a watched session. */
@@ -314,13 +296,17 @@ export class AgentTailer {
 		stream.blocked = false;
 		const cursor = this.cursor(stream.host);
 		let moved = false;
+		let stale = false;
 		try {
 			while (stream.lines.length > 0) {
 				const line = stream.lines[0];
 				const event = this.parse(line, stream.host);
 				if (event) {
-					await this.refresh();
-					await this.apply(event, stream.host);
+					if (stale) {
+						await this.refresh();
+						stale = false;
+					}
+					if (await this.apply(event, stream.host)) stale = true;
 				}
 				cursor.offset += line.length + 1;
 				stream.lines.shift();
@@ -371,11 +357,11 @@ export class AgentTailer {
 	 * does not get it (the probe reports what that session left). An event older than the record is dropped too: a
 	 * newer look at the session (the probe's) already told what happened.
 	 */
-	private async apply(ev: Event, host: string): Promise<void> {
+	private async apply(ev: Event, host: string): Promise<boolean> {
 		const phase = PHASE[ev.type];
-		if (!phase && ev.type !== "started") return;
+		if ((!phase && ev.type !== "started") || !this.entries.some((e) => e.host === host)) return false;
 		const first = this.match(readObserved(this.store).watches, ev, host);
-		if (!first) return;
+		if (!first) return false;
 		const at = Date.parse(ev.ts) || this.now();
 		const turnEnd = ev.type === "result" || ev.type === "idle";
 		const readResult = this.deps.result ?? ((entry: Entry) => resultOf(this.store, entry));
@@ -426,6 +412,7 @@ export class AgentTailer {
 			}
 			state.watches[entry.name] = next;
 		});
+		return true;
 	}
 
 	private async add(entry: Entry, key: string, event: string, state: string, note: string, link: string): Promise<string> {
@@ -494,7 +481,10 @@ export class AgentTailer {
 			this.onChange();
 		}
 		// A blocked stream keeps its lines for the next tick; new data does not retry the same failure.
-		if (!stream.blocked) await this.drain(stream);
+		if (!stream.blocked) {
+			await this.refresh();
+			await this.drain(stream);
+		}
 	}
 
 	private onRemoteEnd(stream: Stream, child: ChildProcess, reason: string): void {

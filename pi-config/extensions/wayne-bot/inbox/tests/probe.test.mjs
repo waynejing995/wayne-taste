@@ -16,7 +16,7 @@ import * as path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import YAML from "yaml";
 import { AgentTailer } from "../agents.ts";
-import { addAgent, readAgents } from "../cli/agents.ts";
+import { addAgent, readAgents, writeAgents } from "../cli/agents.ts";
 import { inbox } from "../cli/main.ts";
 import { setRows } from "../cli/ledger.ts";
 import { readObserved, updateObserved } from "../cli/observed.ts";
@@ -129,11 +129,12 @@ function makeFixture(dir) {
 		children: [],
 		sends: [],
 		sendMode: "ok",
-		/** Watch `name` with a fake probe; rewrites rules.yaml's agent_watch from every session watched so far. */
+		/** Watch `name` with a fake probe; writes agent_watches from every session watched so far. */
 		watch(name, behaviour) {
 			f.behaviour[name] = behaviour;
+			if (!fs.existsSync(rulesFile)) fs.writeFileSync(rulesFile, YAML.stringify({ agents: { "*": [{ action: "notify", tag: "agent" }] } }));
 			const rows = Object.keys(f.behaviour).map((n) => ({ name: n, mux: "tern", pane: "1", host: "local", result: "" }));
-			fs.writeFileSync(rulesFile, YAML.stringify({ agents: { "*": [{ action: "notify", tag: "agent" }] }, agent_watch: rows }));
+			writeAgents(store, rows);
 		},
 		/** One probe pass; `extra` overrides options (e.g. `digestMin`). The digest goes to the fake Teams send. */
 		run(extra = {}) {
@@ -180,7 +181,7 @@ function makeFixture(dir) {
 			fs.writeFileSync(rulesFile, YAML.stringify(rules));
 		},
 		watchedNames() {
-			return YAML.parse(fs.readFileSync(rulesFile, "utf8")).agent_watch.map((a) => a.name);
+			return readAgents(store).map((a) => a.name);
 		},
 		mode(m) {
 			f.sendMode = m;
@@ -578,21 +579,25 @@ const GEN = "11111111-1111-4111-8111-111111111111";
 
 await check("an old entry with generation, stamped, instance and push is probed like any other, and the list is not rewritten", () =>
 	withFixture(async (f) => {
-		f.watch("alpha", ompLive);
 		const file = path.join(f.dir, "rules.yaml");
-		const rules = YAML.parse(fs.readFileSync(file, "utf8"));
-		Object.assign(rules.agent_watch[0], { generation: GEN, stamped: true, instance: "first-add", push: true });
-		rules.agent_watch.push({ name: "beta", mux: "tern", pane: "2", host: "local" });
+		const rules = {
+			agents: { "*": [{ action: "notify", tag: "agent" }] },
+			agent_watch: [
+				{ name: "alpha", mux: "tern", pane: "1", host: "local", result: "", generation: GEN, stamped: true, instance: "first-add", push: true },
+				{ name: "beta", mux: "tern", pane: "2", host: "local" },
+			],
+		};
+		f.behaviour.alpha = ompLive;
 		f.behaviour.beta = ompLive;
-		const text = YAML.stringify(rules);
-		fs.writeFileSync(file, text);
+		fs.writeFileSync(file, YAML.stringify(rules));
 		await f.run({ noDigest: true });
-		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true }));
-		fs.writeFileSync(file, text);
+		const afterImport = fs.readFileSync(file, "utf8");
+		ok(!afterImport.includes("agent_watch"), "legacy agent_watch lifted from rules.yaml");
+		f.behaviour.alpha = (now, want) => ({ ...ompLive(now, want), waiting: true });
 		f.now = T0 + 120;
 		await f.run({ noDigest: true });
 		deepStrictEqual(f.ledgerKeys("agents:alpha:"), [`agents:alpha:idle:${T0 + 120}`], "its turn end is a row keyed by the name, never by the launch id");
-		strictEqual(fs.readFileSync(file, "utf8"), text);
+		strictEqual(fs.readFileSync(file, "utf8"), afterImport);
 	}),
 );
 
@@ -1074,11 +1079,9 @@ await check("probe.sh reads the RESULT block's last verified line as rverified",
 
 /** Mark one of the fixture's watches as acknowledged by `inbox agent close`. */
 const markClosing = (f, name) => {
-	const file = path.join(f.dir, "rules.yaml");
-	const rules = YAML.parse(fs.readFileSync(file, "utf8"));
-	for (const a of rules.agent_watch.filter((entry) => entry.name === name)) Object.assign(a, { since: "2026-11-06 14:00:00", closing: { at: "2026-11-06 14:00", ack: "none", note: "read it" } });
-	// 1.1, as the CLI writes the list: the `since` stamp stays a quoted string, not a YAML timestamp.
-	fs.writeFileSync(file, YAML.stringify(rules, { version: "1.1" }));
+	const list = readAgents(f.store);
+	for (const a of list.filter((entry) => entry.name === name)) Object.assign(a, { since: "2026-11-06 14:00:00", closing: { at: "2026-11-06 14:00", ack: "none", note: "read it" } });
+	writeAgents(f.store, list);
 };
 
 await check("the probe removes a closing entry whose pane is gone, with no gone row", () =>
@@ -1303,9 +1306,9 @@ await check("RESULT version: same content twice is one row; a rename is not new;
 		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true, rmtime: now, rstatus: "done", rhash: hash, rfile: result }));
 		f.watch = ((watch) => (name, behaviour, ...rest) => {
 			watch(name, behaviour, ...rest);
-			const rules = YAML.parse(fs.readFileSync(path.join(f.dir, "rules.yaml"), "utf8"));
-			rules.agent_watch[0].result = result;
-			fs.writeFileSync(path.join(f.dir, "rules.yaml"), YAML.stringify(rules));
+			const list = readAgents(f.store);
+			list[0].result = result;
+			writeAgents(f.store, list);
 		})(f.watch.bind(f));
 		f.watch("alpha", (now, want) => ({ ...ompLive(now, want), waiting: true, rmtime: now, rstatus: "done", rhash: hash, rfile: result }));
 		await f.run({ noDigest: true });

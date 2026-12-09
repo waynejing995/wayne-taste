@@ -8,11 +8,12 @@
  * `inbox rules-migrate` is the way to run this; it honours WAYNE_BOT_INBOX (WAYNE_INBOX_DIR as fallback).
  */
 import * as fs from "node:fs";
+import { patchRunState } from "../../state/schedule.ts";
 import { stamp, parseYaml, withRulesLock } from "./ledger.ts";
-import { listText, readList, SCHEDULE_LIST, writeList, type Item } from "./lists.ts";
+import { listText, SCHEDULE_LIST, type Item } from "./lists.ts";
 import { TEMPLATE } from "./setup.ts";
 import type { InboxStore } from "./store.ts";
-import type { Job } from "./jobs.ts";
+import { jobDefinition, readJobs, writeJobs, type Job } from "./jobs.ts";
 
 /** Seven days back, as the local `YYYY-MM-DD HH:MM` stamp rules.yaml holds. */
 export function defaultBackfill(now = new Date()): string {
@@ -58,10 +59,14 @@ export function migrateRules(store: InboxStore, now = new Date()): string {
 	return withRulesLock(store, () => {
 		const file = store.file("rules.yaml");
 		if (!fs.existsSync(file)) return "no rules.yaml";
-		const jobs = readList(store, SCHEDULE_LIST) as unknown as Job[];
+		const jobs = readJobs(store);
 		const next = migratedSchedule(jobs, now);
 		if (!next) return "rules.yaml already current";
-		writeList(store, SCHEDULE_LIST, next.items);
+		writeJobs(store, next.items.map((item) => jobDefinition(item as unknown as Job)));
+		if (next.stamped.backfill_since) {
+			const backfill = next.stamped.backfill_since;
+			patchRunState(store, "teams-digest", (s) => (s.backfill_since ? undefined : { ...s, backfill_since: backfill }));
+		}
 		return next.stamped.backfill_since ? `migrated teams-digest; backfill_since ${next.stamped.backfill_since}` : "migrated teams-digest";
 	});
 }

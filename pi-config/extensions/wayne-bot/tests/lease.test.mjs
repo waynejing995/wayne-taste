@@ -88,8 +88,10 @@ const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { createBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { claim, listOwners } = await jiti.import("pi-ext-m365/lease");
 const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
-const { fireId, parseStamp, readJobs, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
+const { fireId, jobDefinition, parseStamp, readJobs, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { stamp } = await jiti.import("../inbox/cli/ledger.ts");
+const { withWrite } = await jiti.import("../state/db.ts");
+const { patchRunState } = await jiti.import("../state/schedule.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -234,7 +236,6 @@ await check("U9: two real Heartbeat processes under unshare -rn isolate sockets,
 			name: "tick",
 			enabled: true,
 			every: 1,
-			next_fire: dueNow,
 			action: {
 				kind: "shell",
 				argv: ["node", "-e", `const fs=require('fs');const d=new Date();const m=d.toISOString().slice(0,16);fs.appendFileSync(${JSON.stringify(logFile)}, m+':'+process.ppid+'\\n')`],
@@ -242,6 +243,8 @@ await check("U9: two real Heartbeat processes under unshare -rn isolate sockets,
 		});
 		writeJobs(storeA, [appendJob(logA)]);
 		writeJobs(storeB, [appendJob(logB)]);
+		patchRunState(storeA, "tick", () => ({ next_fire: dueNow }));
+		patchRunState(storeB, "tick", () => ({ next_fire: dueNow }));
 
 		const childEnv = { ...process.env, HOME: homeDir, WAYNE_BOTS_DIR: botsDir };
 		delete childEnv.WAYNE_INBOX_DIR;
@@ -287,20 +290,23 @@ await check("U9: two real Heartbeat processes under unshare -rn isolate sockets,
 		process.kill(victimPid, "SIGKILL");
 		await exited;
 
-		// Set next_fire 2m ago (so prepareFire uses minute(now)) and create stale claim files for current & next minute (> 15m old)
+		// Set next_fire 2m ago (so prepareFire uses minute(now)) and create stale claims for current & next minute (> 15m old)
 		const now = new Date();
 		const curFire = stamp(now).replace(" ", "T").replaceAll(":", "");
 		const nextMinFire = stamp(new Date(now.getTime() + 60_000)).replace(" ", "T").replaceAll(":", "");
-		const staleAt = new Date(Date.now() - 20 * 60_000);
-		mkdirSync(join(alpha.inbox, "cursors"), { recursive: true });
-		for (const fid of [curFire, nextMinFire]) {
-			const cf = join(alpha.inbox, "cursors", `schedule-tick-${fid}.claim`);
-			writeFileSync(cf, `${victimPid}\n`);
-			utimesSync(cf, staleAt, staleAt);
-		}
-		const jobsA = readJobs(storeA);
-		jobsA[0].next_fire = stamp(new Date(Date.now() - 120_000));
-		writeJobs(storeA, jobsA);
+		const staleAtMs = Date.now() - 20 * 60_000;
+		withWrite(storeA.root, (db) => {
+			for (const fid of [curFire, nextMinFire]) {
+				db.prepare("INSERT OR REPLACE INTO schedule_claims (bot_slug, job, fire, pid, claimed_at_ms) VALUES (?, ?, ?, ?, ?)").run(
+					storeA.slug,
+					"tick",
+					fid,
+					victimPid,
+					staleAtMs,
+				);
+			}
+		});
+		patchRunState(storeA, "tick", (s) => ({ ...s, next_fire: stamp(new Date(Date.now() - 120_000)) }));
 
 		const recoverDeadline = Date.now() + 10_000;
 		while (readFileSync(logA, "utf8").trim().split("\n").filter(Boolean).length < 2 && Date.now() < recoverDeadline) {

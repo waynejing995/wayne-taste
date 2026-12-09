@@ -15,7 +15,19 @@ const { inbox } = await jiti.import("../inbox/cli/main.ts");
 const jobs = await jiti.import("../inbox/cli/jobs.ts");
 const { stamp } = await jiti.import("../inbox/cli/ledger.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { patchRunState, RUN_FIELDS } = await jiti.import("../state/schedule.ts");
 import { archived, live } from "../inbox/tests/rows.mjs";
+
+function seedJobs(store, list) {
+	jobs.writeJobs(store, list.map(jobs.jobDefinition));
+	for (const j of list) {
+		const state = {};
+		for (const k of RUN_FIELDS) {
+			if (j[k] !== undefined) state[k] = j[k];
+		}
+		patchRunState(store, j.name, () => state);
+	}
+}
 
 let failed = 0;
 async function check(label, fn) {
@@ -38,7 +50,7 @@ const at = (text) => jobs.parseStamp(text);
 
 // U12: 6 failures -> 1 success -> 2nd failure streak
 await check("U12: 6 failures keep one incident row with backoff 1,1,1,2,4m, then close and recover, and re-open on a 2nd streak", async (dir, store) => {
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{
 			name: "probe",
 			enabled: true,
@@ -135,7 +147,7 @@ await check("U12: 6 failures keep one incident row with backoff 1,1,1,2,4m, then
 
 // U12 / claim re-check: settle() with stale fire writes nothing
 await check("settle() with stale fire returns skipped and writes nothing", (_dir, store) => {
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{ name: "j", enabled: true, every: 1, next_fire: "2026-11-10 12:05", action: { kind: "shell", argv: ["true"] } },
 	]);
 	const out = jobs.settle(store, "j", "2026-11-10T1200", at("2026-11-10 12:00"), {
@@ -177,7 +189,7 @@ await check("U13 property: N>=1 failures then 1 success produces exact 2 rows (o
 						...(useEvery ? { every: everyMin } : { cron: cronExpr }),
 					};
 					job.next_fire = stamp(jobs.nextFire(job, base));
-					jobs.writeJobs(s, [job]);
+					seedJobs(s, [job]);
 
 					for (let i = 0; i < failCount; i++) {
 						const cur = jobs.readJobs(s)[0];
@@ -255,7 +267,7 @@ await check("U14 property: backoffUntil - fire <= 60 min for any period P>=1 and
 	try {
 		const s = openStore(d, "alfred", d);
 		writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
-		jobs.writeJobs(s, [{ name: "stay-on", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "shell", argv: ["true"] } }]);
+		seedJobs(s, [{ name: "stay-on", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "shell", argv: ["true"] } }]);
 		for (let i = 0; i < 20; i++) {
 			const j = jobs.readJobs(s)[0];
 			const t = at(j.backoff_until && at(j.backoff_until) > at(j.next_fire) ? j.backoff_until : j.next_fire);
@@ -275,7 +287,7 @@ await check("U14 property: backoffUntil - fire <= 60 min for any period P>=1 and
 
 // U44: only a confirmed completed run (ok, or judge SKIP after the job ran) closes an incident; DISPATCHED does not
 const seedIncident = (store, name) => {
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{ name, enabled: true, every: 1, owner: "wayne", next_fire: "2026-11-10 12:00", action: { kind: "shell", argv: ["true"] } },
 	]);
 	for (let i = 1; i <= 2; i++) {
@@ -287,7 +299,7 @@ const seedIncident = (store, name) => {
 const pastDue = (store, name) => {
 	const j = jobs.readJobs(store).find((r) => r.name === name);
 	j.next_fire = stamp(new Date(jobs.parseStamp(stamp(new Date())).getTime() - 60_000));
-	jobs.writeJobs(store, jobs.readJobs(store).map((r) => (r.name === name ? j : r)));
+	seedJobs(store, jobs.readJobs(store).map((r) => (r.name === name ? j : r)));
 };
 
 await check("U44: DISPATCHED leaves an open incident untouched; a following ok run closes it", async (dir, store) => {

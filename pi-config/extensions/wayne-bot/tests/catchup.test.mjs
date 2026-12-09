@@ -18,7 +18,19 @@ const { stamp } = await jiti.import("../inbox/cli/ledger.ts");
 const { stateDbPath } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { patchRunState, RUN_FIELDS } = await jiti.import("../state/schedule.ts");
 import { archived } from "../inbox/tests/rows.mjs";
+
+function seedJobs(store, list) {
+	jobs.writeJobs(store, list.map(jobs.jobDefinition));
+	for (const j of list) {
+		const state = {};
+		for (const k of RUN_FIELDS) {
+			if (j[k] !== undefined) state[k] = j[k];
+		}
+		patchRunState(store, j.name, () => state);
+	}
+}
 
 let failed = 0;
 async function check(label, fn) {
@@ -42,7 +54,7 @@ const at = (text) => jobs.parseStamp(text);
 // U17 example: 3-hour gap on every: 5 fires once and advances strictly after at
 await check("U17: every: 5 across a 3-hour gap fires once and next_fire is 5m after at", async (dir, store) => {
 	const countFile = join(dir, "count.txt");
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{
 			name: "hb",
 			enabled: true,
@@ -75,7 +87,7 @@ await check("U17 property: every: P fires at most once per gap and next_fire > a
 					const s = openStore(d, "alfred", d);
 					writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 					const baseMs = at("2026-11-10 08:00").getTime();
-					jobs.writeJobs(s, [
+					seedJobs(s, [
 						{ name: "ev", enabled: true, every: everyMin, next_fire: "2026-11-10 08:00", action: { kind: "shell", argv: ["true"] } },
 					]);
 					let cursorMs = baseMs;
@@ -106,7 +118,7 @@ await check("U17 property: every: P fires at most once per gap and next_fire > a
 // U18 concrete examples + prepareFire CAS + schedule add/set
 await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS, schedule set)", async (dir, store) => {
 	// 1. Fresh host, missed by 90 min -> runs once with fire id = that slot, settle() accepts it
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{ name: "daily", enabled: true, cron: "0 10 * * *", next_fire: "2026-11-10 10:00", action: { kind: "shell", argv: ["true"] } },
 	]);
 	const t90 = at("2026-11-10 11:30");
@@ -118,7 +130,7 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 	strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-11 10:00");
 
 	// 2. Hourly cron missed by 3.5h -> prepares latest missed slot (11:00), and second runner with old expected returns undefined
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{ name: "hourly", enabled: true, cron: "0 * * * *", next_fire: "2026-11-10 08:00", action: { kind: "shell", argv: ["true"] } },
 	]);
 	const tHourly = at("2026-11-10 11:30");
@@ -132,7 +144,7 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 
 	// 3. Missed by 4h -> one log row missed <slot>, no run
 	const ranFile = join(dir, "ran4h.txt");
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{ name: "late", enabled: true, cron: "0 10 * * *", next_fire: "2026-11-10 10:00", action: { kind: "shell", argv: ["sh", "-c", `echo ran > "${ranFile}"`] } },
 	]);
 	const res4h = await jobs.runDue(store, { session: false }, at("2026-11-10 14:00"));
@@ -148,7 +160,7 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 	process.env.INBOX_LOCK_WAIT_MS = "50";
 	let locker;
 	try {
-		jobs.writeJobs(store, [
+		seedJobs(store, [
 			{ name: "late-retry", enabled: true, cron: "0 10 * * *", next_fire: "2026-11-10 10:00", action: { kind: "shell", argv: ["true"] } },
 		]);
 		locker = openSqlite(stateDbPath(store.root));
@@ -174,7 +186,7 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 
 	// 4. catch_up: skip -> advance only, no run, no row
 	const skipRowsBefore = archived(store).length;
-	jobs.writeJobs(store, [
+	seedJobs(store, [
 		{ name: "skippy", enabled: true, cron: "0 10 * * *", catch_up: "skip", next_fire: "2026-11-10 10:00", action: { kind: "shell", argv: ["false"] } },
 	]);
 	const resSkip = await jobs.runDue(store, { session: false }, at("2026-11-10 10:30"));
@@ -194,7 +206,7 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 	wsr.last = { status: "ok", at: "2026-11-06 17:00", detail: "sent" };
 	wsr.last_ok = "2026-11-06 17:00";
 	wsr.fires = 4;
-	jobs.writeJobs(store, listWithState);
+	seedJobs(store, listWithState);
 	const beforeJobs = structuredClone(jobs.readJobs(store));
 	const beforeYaml = readFileSync(join(dir, "rules.yaml"), "utf8");
 
@@ -240,7 +252,7 @@ await check("U18 property: Invariant 5 over arbitrary cron, gap, catch_up, and c
 					};
 					const firstDue = jobs.nextFire(baseJob, seed);
 					baseJob.next_fire = stamp(firstDue);
-					jobs.writeJobs(s, [baseJob]);
+					seedJobs(s, [baseJob]);
 
 					const tickAt = new Date(firstDue.getTime() + gapMin * 60_000);
 					const choices = jobs.dueJobs([baseJob], tickAt);

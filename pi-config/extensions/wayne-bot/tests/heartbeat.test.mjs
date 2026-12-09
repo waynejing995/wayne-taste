@@ -28,8 +28,9 @@ const { createHost } = await jiti.import("../bots/host.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
 const { createBot, leaseIds, listBots } = await jiti.import("../bots/registry.ts");
 const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
-const { makeDue, parseStamp, readJobs, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
+const { jobDefinition, makeDue, parseStamp, readJobs, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
+const { patchRunState } = await jiti.import("../state/schedule.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -226,13 +227,13 @@ await check("U4: fs.watch dir-change ticks within debounce and BotHost.tick does
 				name: "sleeper",
 				enabled: true,
 				every: 1,
-				next_fire: "2099-01-01 00:00",
 				action: {
 					kind: "shell",
 					argv: ["node", "-e", `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));setTimeout(() => console.log('woke'), 5000)`],
 				},
 			},
 		]);
+		patchRunState(store, "sleeper", () => ({ next_fire: "2099-01-01 00:00" }));
 
 		const host = createHost(bot, { getCtx: () => undefined });
 		// Part A: direct BotHost.tick with a due 5s job returns in < 10 ms
@@ -256,10 +257,10 @@ await check("U4: fs.watch dir-change ticks within debounce and BotHost.tick does
 				name: "quick",
 				enabled: true,
 				every: 1,
-				next_fire: "2099-01-01 00:00",
 				action: { kind: "shell", argv: ["echo", "fast-trigger"] },
 			},
 		]);
+		patchRunState(store, "quick", () => ({ next_fire: "2099-01-01 00:00" }));
 
 		// Part B: Heartbeat watches bot.inbox and triggers a dir-change tick on makeDue within ~1s debounce (never 15s)
 		const reasons = [];
@@ -378,10 +379,10 @@ await check("/bot, /bot ls, /bot run <job> surface hosted bots, incidents, broke
 				name: "ping",
 				enabled: true,
 				every: 60,
-				next_fire: "2099-01-01 00:00",
 				action: { kind: "shell", argv: ["node", "-e", `require('fs').writeFileSync(${JSON.stringify(mark)}, 'ran')`] },
 			},
 		]);
+		patchRunState(store, "ping", () => ({ next_fire: "2099-01-01 00:00" }));
 		recordDirect(store, "incident", "notify", "ping", "ping failing", "schedule", "failing x2", "", "wayne");
 
 		let hb;
