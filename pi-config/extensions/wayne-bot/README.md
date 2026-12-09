@@ -2,7 +2,7 @@
 
 Bot profiles live under `~/.wayne/bots/<slug>/` (`WAYNE_BOTS_DIR` overrides it; default bot slug `WAYNE_BOT ?? "wayne"`), holding `bot.yaml`, `SOUL.md`, `MEMORY.md`, `AGENTS.md`, and an inbox directory (`<home>/inbox`, or a custom path via `--inbox`). Each inbox holds `rules.yaml`, `inbox.sqlite` (rows, archive, search index; WAL), `inbox.changed` (a marker the store rewrites after each committed write so delivery wakes on it), `facts.md`, `thens.json`, and `cursors/`.
 
-The first read or write on an inbox imports `ledger.tsv` and `archive.tsv` into `inbox.sqlite` under `ledger.tsv.lock`, keeps `<name>.migrated` hard-link backups, and replaces both TSV files with one-line `# moved to inbox.sqlite` tombstones so older builds fail instead of writing beside it; a new inbox gets the tombstones on first write.
+The first read or write on an inbox imports `ledger.tsv` and `archive.tsv` into `inbox.sqlite` under `ledger.tsv.lock`, keeps `<name>.migrated` hard-link backups, and replaces both TSV files with one-line `# moved to inbox.sqlite` tombstones so older builds fail instead of writing beside it; a new inbox gets the tombstones on first write. After deploying this build, reload every omp session bound to a bot home (`/reload`) and restart a running `bun mcp/server.ts`; until then their delivery shows no new cards, and the rows are delivered after the reload (nothing is lost).
 
 ## Set up (once per machine)
 

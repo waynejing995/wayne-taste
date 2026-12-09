@@ -86,7 +86,7 @@ CREATE TRIGGER IF NOT EXISTS rows_fts_au AFTER UPDATE ON rows BEGIN
 END;
 `;
 
-/** The one-line file that replaces a TSV after import: an old build reads it as a bad header and fails loud. */
+/** The one-line file that replaces a TSV after import: an old build's writes and CLI reads (parseTsv) fail on the bad header; an old build's in-process delivery reader (card.ts parseLedger in a session started before the deploy) reads the tombstone as an empty ledger and delivers nothing until that session reloads; its cursor does not move, so no row is lost. */
 const tombstone = (name: string) => `# moved to inbox.sqlite (see ${name}.migrated)`;
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 

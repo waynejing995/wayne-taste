@@ -15,7 +15,9 @@ const STATES = ["open", "claimed"];
 
 /**
  * Commands that only read: a cancel or the timeout may kill them. A kill while `ls` or `facts` holds the ledger lock
- * leaves that lock behind; it clears itself within 10 s (LOCK_STALE_MS), and no data is touched.
+ * leaves that lock behind; it clears itself within 10 s (LOCK_STALE_MS), and no data is touched. The first read of an
+ * inbox that was never imported performs the one-time import, and a kill during it is recovered by the next open (one
+ * transaction; the fence is finished on the next open).
  */
 const READ_ONLY = new Set(["ls", "facts", "search", "agent ls"]);
 

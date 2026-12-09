@@ -15,8 +15,8 @@
  * `inbox done <row-id>` refuses while a fired then of that row is open (`--force --note <why>` closes them). An unfired then stays armed
  * after its row is done: the obligation is the trigger's, not the row's. A watch is never removed by closing its thens: only `inbox agent close` ends it.
  *
- * State: thens.json in the inbox directory, rewritten whole (tmp + rename) under thens.json.lock. The ledger rows
- * themselves are unchanged, so ledger.tsv keeps its format.
+ * State: thens.json in the inbox directory, rewritten whole (tmp + rename) under thens.json.lock. The rows live in
+ * inbox.sqlite and thens.json does not change them.
  */
 import * as fs from "node:fs";
 import { keysExist, maxId, readLive, rowsWithKeyPrefix, withRows } from "./db.ts";
