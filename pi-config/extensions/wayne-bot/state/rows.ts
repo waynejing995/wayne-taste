@@ -6,12 +6,12 @@
  * through `withBotRead`/`withBotWrite`, so the bot's one-time legacy import runs first; connections are opened
  * per operation, so no process caches a snapshot.
  */
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { COLUMNS, formatTsv, InboxError, parseTsv, stamp, type Row } from "../inbox/cli/ledger.ts";
+import { COLUMNS, formatTsv, InboxError, parseTsv, type Row } from "../inbox/cli/ledger.ts";
 import { openSqlite, type SqlValue, type SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { inboxErrors, stateDbPath, withBotWrite } from "./db.ts";
+import { inboxErrors, withBotChange } from "./db.ts";
 import { detachLegacySqlite, isSqliteFile, readKind, readLegacyFile, registerKind, type KindSpec } from "./legacy-import.ts";
 
 export type SearchState = "live" | "done" | "all";
@@ -186,30 +186,9 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 	};
 }
 
-/**
- * Tell the delivery watchers that the inbox changed. Written after a commit, through a temp file and a rename, so a
- * watcher sees one event per commit. The temp name carries the pid: writers in other processes rename their own.
- * The row is already committed when this fails, so the error says so.
- */
-function signalChange(store: InboxStore): void {
-	const file = store.file("inbox.changed");
-	const tmp = `${file}.${process.pid}.tmp`;
-	try {
-		mkdirSync(store.dir, { recursive: true });
-		writeFileSync(tmp, `${stamp(new Date(), true)}\n`);
-		renameSync(tmp, file);
-	} catch (e) {
-		throw new InboxError(`${file}: ${e instanceof Error ? e.message : String(e)}; the row is committed, but delivery was not signalled`);
-	}
-}
-
 /** One write transaction over the bot's rows: the one-time import runs first, then `fn` inside `BEGIN IMMEDIATE … COMMIT`. `fn` also receives the connection, for callers that touch other tables of the same database in the same transaction. */
 export function withRows<T>(store: InboxStore, fn: (tx: RowTx, db: SqliteDb) => T): T {
-	return inboxErrors(() => {
-		const out = withBotWrite(store, (db) => fn(rowTx(db, store), db));
-		signalChange(store);
-		return out;
-	});
+	return withBotChange(store, (db) => fn(rowTx(db, store), db));
 }
 
 /** Live rows in seq order; `[]` when the bot has no imported rows and no legacy sources. */

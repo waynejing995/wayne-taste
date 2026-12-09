@@ -6,7 +6,7 @@ import { InboxError } from "../inbox/cli/ledger.ts";
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import type { Then } from "../inbox/cli/thens.ts";
-import { inboxErrors, withBotWrite } from "./db.ts";
+import { withBotChange } from "./db.ts";
 import { parseLegacyJson, readKind, readLegacyFile, registerKind, type KindSpec } from "./legacy-import.ts";
 
 function readLegacyThens(store: InboxStore): Then[] {
@@ -50,12 +50,10 @@ export function listThens(store: InboxStore): Then[] {
 
 /** Replaces this bot's then-actions in one transaction after applying `change` to the current list. */
 export function saveThens(store: InboxStore, change: (all: Then[]) => void): void {
-	inboxErrors(() =>
-		withBotWrite(store, (db) => {
-			const all = selectThens(db, store);
-			change(all);
-			db.prepare("DELETE FROM thens WHERE bot_slug = ?").run(store.slug);
-			insertThens(db, store, all);
-		}),
-	);
+	withBotChange(store, (db) => {
+		const all = selectThens(db, store);
+		change(all);
+		db.prepare("DELETE FROM thens WHERE bot_slug = ?").run(store.slug);
+		insertThens(db, store, all);
+	});
 }

@@ -7,7 +7,6 @@ import * as fs from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readLive } from "../state/rows.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
-import { isInboxSignal } from "../inbox/delivery.ts";
 import { classifyGap, GAP_MS, type ClockGap, type ClockReading } from "./clock.ts";
 import type { BotHost } from "./host.ts";
 import { BotConfigError, leaseIds, type BotProfile } from "./registry.ts";
@@ -326,8 +325,8 @@ export class Heartbeat {
 	private ensureWatcher(rec: HostedEntry): void {
 		if (rec.watcher || !fs.existsSync(rec.bot.inbox)) return;
 		try {
-			rec.watcher = fs.watch(rec.bot.inbox, (_e, name) => {
-				if (!isInboxSignal(name)) return;
+			// The state database lives outside the inbox dir: every event here is a file delivery must see, `inbox.changed` among them.
+			rec.watcher = fs.watch(rec.bot.inbox, () => {
 				clearTimeout(rec.debounce);
 				rec.debounce = setTimeout(() => {
 					rec.debounce = undefined;

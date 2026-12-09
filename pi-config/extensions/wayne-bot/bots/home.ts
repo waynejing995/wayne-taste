@@ -19,7 +19,7 @@ import { setStatusPart } from "../core/status-row.ts";
 import { card, type Row } from "../inbox/card.ts";
 import { markTurnRunning, readJobs, settleTurnFire, type Job } from "../inbox/cli/jobs.ts";
 import { storeForBot, type InboxStore } from "../inbox/cli/store.ts";
-import { isInboxSignal, LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
+import { LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
 import { DIR_DEBOUNCE_MS } from "./heartbeat.ts";
 import { syncColleagues } from "./colleagues.ts";
 import { botsRoot, findBot, leaseIds, SLUG, type BotProfile } from "./registry.ts";
@@ -167,8 +167,8 @@ function releaseBinding(): void {
 function startWatcher(b: Binding): void {
 	if (b.watcher || !fs.existsSync(b.bot.inbox)) return;
 	try {
-		b.watcher = fs.watch(b.bot.inbox, (_e, name) => {
-			if (binding !== b || !isInboxSignal(name)) return;
+		b.watcher = fs.watch(b.bot.inbox, () => {
+			if (binding !== b) return;
 			clearTimeout(b.debounce);
 			b.debounce = setTimeout(() => {
 				b.debounce = undefined;

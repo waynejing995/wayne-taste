@@ -6,10 +6,10 @@
  * operation and closed after it, so no process holds a snapshot. Driver errors surface as StateError with the
  * driver's message; callers re-map them to their own error class.
  */
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { botsRoot } from "../bots/registry.ts";
-import { InboxError, withLock } from "../inbox/cli/ledger.ts";
+import { InboxError, stamp, withLock } from "../inbox/cli/ledger.ts";
 import { openSqlite, type SqlValue, type SqliteDb, type SqliteStatement } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 
@@ -378,4 +378,30 @@ export function withBotRead<T>(store: InboxStore, empty: T, fn: (db: SqliteDb) =
 export function withBotWrite<T>(store: InboxStore, fn: (db: SqliteDb) => T): T {
 	beforeBotAccess?.(store);
 	return withWrite(store.root, fn, { busyTimeoutMs: store.busyTimeoutMs });
+}
+
+/**
+ * Tell the delivery watchers that the inbox changed. Written after a commit, through a temp file and a rename, so a
+ * watcher sees one event per commit. The temp name carries the pid: writers in other processes rename their own.
+ * The row is already committed when this fails, so the error says so.
+ */
+export function signalChange(store: InboxStore): void {
+	const file = store.file("inbox.changed");
+	const tmp = `${file}.${process.pid}.tmp`;
+	try {
+		mkdirSync(store.dir, { recursive: true });
+		writeFileSync(tmp, `${stamp(new Date(), true)}\n`);
+		renameSync(tmp, file);
+	} catch (e) {
+		throw new InboxError(`${file}: ${e instanceof Error ? e.message : String(e)}; the row is committed, but delivery was not signalled`);
+	}
+}
+
+/** A bot write that delivery must see: `fn` commits, then `inbox.changed` is signalled. Errors map to InboxError. */
+export function withBotChange<T>(store: InboxStore, fn: (db: SqliteDb) => T): T {
+	return inboxErrors(() => {
+		const out = withBotWrite(store, fn);
+		signalChange(store);
+		return out;
+	});
 }

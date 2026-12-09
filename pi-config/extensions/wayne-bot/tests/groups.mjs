@@ -32,6 +32,7 @@ export const groups = [
 	{ label: "rows import", script: join(root, "tests", "rows-import.test.mjs"), local: false, isolated: true },
 	{ label: "thens cursors import", script: join(root, "tests", "thens-cursors-import.test.mjs"), local: false, isolated: true },
 	{ label: "watches schedule import", script: join(root, "tests", "watches-schedule-import.test.mjs"), local: false, isolated: true },
+	{ label: "state signal", script: join(root, "tests", "state-signal.test.mjs"), local: false, isolated: true },
 	{ label: "pr watch", script: join(root, "tests", "pr-watch.prop.test.mjs"), local: false, isolated: true },
 	{ label: "hints", script: join(root, "tests", "hints.test.mjs"), local: false, isolated: true },
 	{ label: "context inject", script: join(root, "tests", "context-inject.test.mjs"), local: false, isolated: true },

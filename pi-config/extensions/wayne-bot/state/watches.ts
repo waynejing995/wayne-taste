@@ -9,7 +9,7 @@ import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from "../inbox/cli/ledger.ts";
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { inboxErrors, withBotWrite, withRead } from "./db.ts";
+import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
 import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
 function readLegacyAgents(store: InboxStore): AgentEntry[] {
@@ -57,13 +57,11 @@ export function putAgentWatch(store: InboxStore, entry: AgentEntry, opts?: { app
 	const conflict = opts?.append
 		? "ON CONFLICT(bot_slug, name) DO UPDATE SET ord = excluded.ord, body = excluded.body"
 		: "ON CONFLICT(bot_slug, name) DO UPDATE SET body = excluded.body";
-	inboxErrors(() =>
-		withBotWrite(store, (db) => {
-			db.prepare(
-				`INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, COALESCE((SELECT MAX(ord) + 1 FROM agent_watches WHERE bot_slug = ?), 0), ?) ${conflict}`,
-			).run(store.slug, name, store.slug, body);
-		}),
-	);
+	withBotChange(store, (db) => {
+		db.prepare(
+			`INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, COALESCE((SELECT MAX(ord) + 1 FROM agent_watches WHERE bot_slug = ?), 0), ?) ${conflict}`,
+		).run(store.slug, name, store.slug, body);
+	});
 }
 
 /**
@@ -71,25 +69,21 @@ export function putAgentWatch(store: InboxStore, entry: AgentEntry, opts?: { app
  * Returns whether a row was deleted.
  */
 export function removeAgentWatch(store: InboxStore, name: string, since?: string): boolean {
-	return inboxErrors(() =>
-		withBotWrite(store, (db) => {
-			const r =
-				since !== undefined
-					? db.prepare("DELETE FROM agent_watches WHERE bot_slug = ? AND name = ? AND json_extract(body, '$.since') = ?").run(store.slug, name, since)
-					: db.prepare("DELETE FROM agent_watches WHERE bot_slug = ? AND name = ?").run(store.slug, name);
-			return r.changes > 0;
-		}),
-	);
+	return withBotChange(store, (db) => {
+		const r =
+			since !== undefined
+				? db.prepare("DELETE FROM agent_watches WHERE bot_slug = ? AND name = ? AND json_extract(body, '$.since') = ?").run(store.slug, name, since)
+				: db.prepare("DELETE FROM agent_watches WHERE bot_slug = ? AND name = ?").run(store.slug, name);
+		return r.changes > 0;
+	});
 }
 
 /** Replaces all agent watches of this bot in one transaction, preserving list order via `ord`. */
 export function replaceAgentWatches(store: InboxStore, entries: AgentEntry[]): void {
-	inboxErrors(() =>
-		withBotWrite(store, (db) => {
-			db.prepare("DELETE FROM agent_watches WHERE bot_slug = ?").run(store.slug);
-			insertAgentWatches(db, store, entries);
-		}),
-	);
+	withBotChange(store, (db) => {
+		db.prepare("DELETE FROM agent_watches WHERE bot_slug = ?").run(store.slug);
+		insertAgentWatches(db, store, entries);
+	});
 }
 
 /** One watched PR of this bot: one row of `pr_watches`. */

@@ -14,14 +14,6 @@ import type { InboxStore } from "./cli/store.ts";
 export const LAUNCHER = path.join(BIN_DIR, "inbox");
 export const PUSHED = new Set(["notify", "do"]);
 
-/**
- * Whether a directory watch event for `filename` should wake delivery. SQLite's own files (the database and its WAL
- * and shared-memory sidecars) change on every read, so they never do; `inbox.changed` is written once per commit.
- */
-export function isInboxSignal(filename: string | null): boolean {
-	return filename === null || !filename.startsWith("inbox.sqlite");
-}
-
 export function readRows(store: InboxStore): Row[] {
 	return readLive(store);
 }

@@ -11,7 +11,7 @@ import { leaseIds } from "../bots/registry.ts";
 import { card } from "../inbox/card.ts";
 import { initInbox, isSetUp } from "../inbox/cli/setup.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { isInboxSignal, LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
+import { LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
 
 const BACKSTOP_MS = 60_000;
 
@@ -130,9 +130,7 @@ async function watchInbox(push: Push, store: InboxStore, leaseId: string, signal
 			running = undefined;
 		});
 	};
-	const dirWatch = fs.watch(store.dir, (_e, name) => {
-		if (isInboxSignal(name)) scan();
-	});
+	const dirWatch = fs.watch(store.dir, () => scan());
 	const timer = setInterval(scan, BACKSTOP_MS);
 	signal.addEventListener(
 		"abort",

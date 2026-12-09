@@ -497,7 +497,6 @@ await check("U31: bin/inbox exits 1 with Error: database is locked and no stack 
 });
 
 await check("U35: a committed write signals inbox.changed; a read and a rolled-back write signal nothing the watcher accepts", async (dir, store) => {
-	const { isInboxSignal } = await jiti.import("../delivery.ts");
 	db.withRows(store, (tx) => tx.insert(row({ key: "seed" }), false));
 	const names = [];
 	const watcher = fs.watch(dir, (_event, name) => names.push(name));
@@ -510,7 +509,7 @@ await check("U35: a committed write signals inbox.changed; a read and a rolled-b
 		names.length = 0;
 		db.readLive(store);
 		await settle();
-		deepStrictEqual(names.filter(isInboxSignal), []);
+		deepStrictEqual(names, []);
 
 		names.length = 0;
 		try {
@@ -522,7 +521,7 @@ await check("U35: a committed write signals inbox.changed; a read and a rolled-b
 			strictEqual(e.message, "rolled back on purpose");
 		}
 		await settle();
-		deepStrictEqual(names.filter(isInboxSignal), []);
+		deepStrictEqual(names, []);
 	} finally {
 		watcher.close();
 	}

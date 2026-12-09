@@ -53,7 +53,7 @@ flowchart LR
 ### 4. Wrap-up: retro & mandatory cleanup (`wayne-compress`, `wayne-inbox/references/delegate.md`)
 - After a watched session finishes (`status: done`), run one unattended `wayne-compress` retro round (**top 3** costliest candidates only, apply nothing). Routine candidates are de-duplicated into `~/.wayne/inbox/retro-queue.md` and sent as one consolidated Teams self-chat digest daily at **17:00** (only data-destructive/high-risk findings escalate immediately).
 - **Mandatory 4-step `Close`** once all owned PRs merge (or a no-PR run completes retro):
-  1. Confirm zero open PRs remain in `rules.yaml`.
+  1. Check `inbox pr ls` lists no open PR watch the session owns.
   2. **Teardown before killing the pane**: stop/remove session-owned Docker stacks/containers/dev servers, remove `/tmp/<prefix>-*` and secret env files, prune task `context.md` (keep `RESULT*.md`).
   3. `inbox agent close <name> --ack <version> --note "<verified & cleaned>"`, then kill the pane.
   4. Remove the checkout (`ovnfs rm <name>` / `git worktree remove`).
