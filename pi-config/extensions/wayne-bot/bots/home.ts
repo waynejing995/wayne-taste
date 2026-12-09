@@ -346,9 +346,9 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 	flushBound();
 	try {
 		const { errors } = syncColleagues();
-		if (errors.length) reportError(errors.join("; "));
+		if (errors.length && !lastHomeError) reportError(errors.join("; "));
 	} catch (e) {
-		reportError(e);
+		if (!lastHomeError) reportError(e);
 	}
 	return { bound: bot };
 }
