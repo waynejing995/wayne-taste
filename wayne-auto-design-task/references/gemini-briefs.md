@@ -33,7 +33,7 @@ Keep the Gemini subagent read-only (no repository edits). If the Gemini call fai
 - Data and state ownership
 - Interfaces and boundaries
 - Failure behavior and rollback
-- User-perceived latency and async boundary (per user action: interactive feedback vs completion path, where slow work decouples off the request path, and how background work survives restarts/hot deploys)
+- User-perceived latency and async boundary (per user action: interactive feedback vs completion path, explicit justification for any step that blocks synchronously, where slow work decouples off the request path, and how background work survives restarts/hot deploys)
 - Verification plan
 - Any unverified inference labeled `[guess]` so Node D checks it against code, logs, or production data before adoption
 
@@ -106,7 +106,7 @@ Screenshots (if any):
 Task:
 Review this interaction and copy as a UX/copy consultant.
 Flag:
-1. Confusing flow steps, missing states, unclear feedback, or synchronous/blocking steps where slow work (uploads, external calls, parsing, batches) freezes the user's next action instead of decoupling cleanly into observable background progress
+1. Confusing flow steps, missing states, unclear feedback, or synchronous/blocking steps where slow work (uploads, external calls, parsing, batches) freezes the user's next action without a compelling reason — explicitly question why each blocking wait is necessary instead of decoupling into observable background progress
 2. Non-human, overly wordy, or engineer-jargon copy, with concrete `current -> suggested` replacements
 3. Any second label or description on a component (Wayne's UI rule forbids extra secondary labels/descriptions)
 
