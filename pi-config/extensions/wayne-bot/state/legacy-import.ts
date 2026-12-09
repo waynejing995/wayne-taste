@@ -1,0 +1,353 @@
+/**
+ * The one-time import of a bot's legacy files into wayne-bot.sqlite, and the fence that stops an older build
+ * writing beside it. One generic routine serves every kind; later units register their spec. The board's import
+ * uses the same fence step.
+ *
+ * A source whose first line starts with `# moved to ` (a Wave 1 or Wave 2 tombstone) is already moved: neither
+ * imported nor linked. A crash after the commit leaves the sources intact, and the next open finishes the fence.
+ */
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
+import YAML, { type Document as YAMLDocument } from "yaml";
+import { InboxError, ledgerLockWaitMs, parseYaml, stamp, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
+import { openSqlite, type SqliteDb } from "../inbox/cli/sqlite.ts";
+import type { InboxStore } from "../inbox/cli/store.ts";
+import { setBotImportHook, withRead, withWrite } from "./db.ts";
+
+export type ImportKind = "rows" | "thens" | "cursors" | "agents" | "schedule" | "prs";
+
+/** A step a test can throw from, to leave the import between its commit and its fence. */
+export type ImportStep = "before-commit" | "after-commit" | "after-link" | "after-tombstone" | "after-rules";
+
+export interface ImportOpts {
+	onStep?: (step: ImportStep, file?: string) => void;
+}
+
+/** What one kind's insert wrote, printed and stored with the import record. */
+export type Counts = Record<string, number>;
+
+/** What a rules edit lifted out of rules.yaml. */
+export interface RulesEdit {
+	lifted: string[];
+}
+
+/** One kind's legacy files and how they become rows. Later units push their spec onto `KINDS`. */
+export interface KindSpec<P = unknown> {
+	kind: ImportKind;
+	/** Store-relative lock files, taken in this order. */
+	locks: string[];
+	/** Store-relative source files. */
+	sources: string[];
+	read(store: InboxStore): P;
+	/** Runs inside the caller's `BEGIN IMMEDIATE`. Inserts the payload and returns its counts. */
+	insert(db: SqliteDb, store: InboxStore, payload: P): Counts;
+	/** Present when the kind also rewrites rules.yaml after the fence. */
+	rules?: (doc: YAMLDocument) => RulesEdit;
+}
+
+export interface ImportReport {
+	kind: ImportKind;
+	inserted: boolean;
+	counts: Counts;
+	files: Record<string, { sha256: string; bytes: number }>;
+}
+
+interface FileRecord {
+	sha256: string;
+	bytes: number;
+}
+
+interface ImportRecord {
+	at: string;
+	files: Record<string, FileRecord>;
+	counts: Counts;
+}
+
+const BUSY = /database is locked|SQLITE_BUSY/;
+const MOVED = "# moved to ";
+const SQLITE_MAGIC = "SQLite format 3\0";
+/** Run fields an older build writes onto a schedule job. */
+const RUN_FIELDS = ["next_fire", "last", "last_ok", "fires", "streak", "backoff_until", "incident_row", "turn_fire", "backfill_since"];
+
+/** Registered kinds, in the order `ensureBotImported` runs them. */
+export const KINDS: KindSpec[] = [];
+
+const memo = new Set<string>();
+
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+/** The one-line tombstone that replaces a fenced source. */
+export function tombstoneLine(name: string): string {
+	return `# moved to wayne-bot.sqlite (see ${name}.migrated)`;
+}
+
+/** A Wave 1 or Wave 2 tombstone: the file is already moved. */
+export function isMovedLine(line: string): boolean {
+	return line.startsWith(MOVED);
+}
+
+/** The first line of a file, read without loading it whole. */
+function firstLine(file: string): string | undefined {
+	const fd = openSync(file, "r");
+	try {
+		const buf = Buffer.alloc(4096);
+		const n = readSync(fd, buf, 0, buf.length, 0);
+		if (n === 0) return "";
+		return buf.subarray(0, n).toString("utf8").split("\n", 1)[0];
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function step(opts: ImportOpts | undefined, name: ImportStep, file?: string): void {
+	opts?.onStep?.(name, file);
+}
+
+/** A source that is a SQLite file, so the import must fold its WAL before reading it. */
+function isSqliteFile(file: string): boolean {
+	if (!existsSync(file)) return false;
+	const fd = openSync(file, "r");
+	try {
+		const buf = Buffer.alloc(SQLITE_MAGIC.length);
+		const n = readSync(fd, buf, 0, buf.length, 0);
+		return n === SQLITE_MAGIC.length && buf.toString("utf8") === SQLITE_MAGIC;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
+ * Fold a legacy SQLite file's WAL into the file. Busy, or a mode that did not become "delete", means another
+ * process holds it: an older build must be stopped before the import can fence the file.
+ */
+export function detachLegacySqlite(file: string): void {
+	if (!existsSync(file)) return;
+	const db = openSqlite(file);
+	try {
+		let mode: string | undefined;
+		try {
+			mode = String(Object.values(db.prepare("PRAGMA journal_mode=DELETE").get() ?? {})[0]);
+		} catch (e) {
+			if (!(e instanceof Error && BUSY.test(e.message))) throw e;
+		}
+		if (mode !== "delete") throw new InboxError(`${file} is open in another process; stop the sessions using this inbox and run again`);
+	} finally {
+		db.close();
+	}
+}
+
+function importRow(store: InboxStore, kind: string): { record: string; fenced_at: string | null } | undefined {
+	return withRead(store.root, undefined, (db) => {
+		const row = db.prepare("SELECT record, fenced_at FROM bot_imports WHERE bot_slug = ? AND kind = ?").get(store.slug, kind);
+		return row ? { record: String(row.record), fenced_at: row.fenced_at === null ? null : String(row.fenced_at) } : undefined;
+	}, { busyTimeoutMs: store.busyTimeoutMs });
+}
+
+/** Whether this bot's kind already has an import record. */
+export function isImported(store: InboxStore, kind: ImportKind): boolean {
+	return importRow(store, kind) !== undefined;
+}
+
+function sourceMoved(file: string): boolean {
+	if (!existsSync(file)) return false;
+	const line = firstLine(file);
+	return line !== undefined && isMovedLine(line);
+}
+
+/** A source rewritten in place, never tombstoned: rules.yaml stays the operator's policy file. */
+function rulesSource(name: string): boolean {
+	return name === "rules.yaml" || name.endsWith("/rules.yaml");
+}
+
+/** Fast path: the kind is recorded and every source is already a tombstone or gone. */
+function fenced(store: InboxStore, spec: KindSpec): boolean {
+	const row = importRow(store, spec.kind);
+	if (!row || row.fenced_at === null) return false;
+	return spec.sources.every((name) => {
+		if (rulesSource(name)) return true;
+		const file = store.file(name);
+		return !existsSync(file) || sourceMoved(file);
+	});
+}
+
+/** Record sha256 of the sources the fence will check. A missing or already-moved source has no record. */
+function readSources(store: InboxStore, spec: KindSpec): { payload: unknown; files: Record<string, FileRecord> } {
+	const files: Record<string, FileRecord> = {};
+	for (const name of spec.sources) {
+		const file = store.file(name);
+		// Missing or already moved: no sha, and the fence leaves the file as it is.
+		if (!existsSync(file) || sourceMoved(file)) continue;
+		const bytes = readFileSync(file);
+		files[name] = { sha256: sha256(bytes), bytes: bytes.length };
+	}
+	return { payload: spec.read(store), files };
+}
+
+/**
+ * Fence one source file. Absent: write the tombstone, so an older build cannot create the file. A tombstone: skip.
+ * Bytes that differ from the recorded sha fail naming the path and both hashes; the rows stay.
+ */
+export function fenceSource(file: string, recordedSha: string | undefined, opts?: ImportOpts): void {
+	const name = basename(file);
+	if (!existsSync(file)) {
+		mkdirSync(file.slice(0, file.length - name.length), { recursive: true });
+		writeTombstone(file, name);
+		step(opts, "after-tombstone", file);
+		return;
+	}
+	const line = firstLine(file);
+	if (line !== undefined && isMovedLine(line)) return;
+	const bytes = readFileSync(file);
+	const sha = sha256(bytes);
+	if (sha !== recordedSha)
+		throw new InboxError(`${file} was written after the import into wayne-bot.sqlite (sha256 ${sha}, imported ${recordedSha ?? "none"}); merge it by hand or remove it`);
+	const backup = `${file}.migrated`;
+	if (existsSync(backup)) {
+		if (sha256(readFileSync(backup)) !== sha) throw new InboxError(`${backup} exists and does not hold the bytes imported from ${name}; move it aside`);
+	} else {
+		linkSync(file, backup);
+	}
+	step(opts, "after-link", file);
+	writeTombstone(file, name);
+	step(opts, "after-tombstone", file);
+}
+
+function writeTombstone(file: string, name: string): void {
+	const tmp = `${file}.${process.pid}.tmp`;
+	writeFileSync(tmp, `${tombstoneLine(name)}\n`);
+	renameSync(tmp, file);
+}
+
+/**
+ * Rewrite rules.yaml under its lock. `edit` deletes the keys and items the kind lifted; comments outside those
+ * nodes stay, because the document keeps them. A no-op is an edit that removes no node, compared on the parsed
+ * value, so a reserialize that only changes formatting writes nothing. The first rewrite that removes a node links the original bytes as
+ * `rules.yaml.migrated` and later rewrites keep that link, so two kinds can each remove their own key.
+ */
+export function rewriteRules(store: InboxStore, edit: (doc: YAMLDocument) => RulesEdit, opts?: ImportOpts): RulesEdit {
+	return withRulesLock(store, () => {
+		const file = store.file("rules.yaml");
+		if (!existsSync(file)) return { lifted: [] };
+		const before = readFileSync(file);
+		const doc = YAML.parseDocument(before.toString("utf8"));
+		const nodes = () => JSON.stringify(doc.toJS());
+		const beforeNodes = nodes();
+		const result = edit(doc);
+		// A reserialize that only changes formatting is not a rewrite: the operator's bytes stay.
+		if (nodes() === beforeNodes) return result;
+		const backup = `${file}.migrated`;
+		if (!existsSync(backup)) linkSync(file, backup);
+		const tmp = `${file}.${process.pid}.tmp`;
+		writeFileSync(tmp, doc.toString());
+		renameSync(tmp, file);
+		step(opts, "after-rules", file);
+		return result;
+	});
+}
+
+function countsText(counts: Counts): string {
+	return Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(", ");
+}
+
+/**
+ * Import one kind once, then fence its sources. The fast path returns when the kind is imported and every source
+ * is a tombstone or absent. Otherwise the legacy locks are taken, SQLite sources are detached, and one
+ * `BEGIN IMMEDIATE` inserts the rows and the record; the fence runs after that transaction closes.
+ */
+export function importKind(store: InboxStore, spec: KindSpec, opts?: ImportOpts): ImportReport {
+	if (fenced(store, spec)) {
+		const row = importRow(store, spec.kind);
+		const record = JSON.parse(row?.record ?? "{}") as ImportRecord;
+		return { kind: spec.kind, inserted: false, counts: record.counts ?? {}, files: record.files ?? {} };
+	}
+	const locks = spec.locks.map((name) => store.file(name));
+	const take = (i: number): ImportReport => {
+		if (i === locks.length) return importLocked(store, spec, opts);
+		return withLock(locks[i], ledgerLockWaitMs(), () => take(i + 1));
+	};
+	return take(0);
+}
+
+function importLocked(store: InboxStore, spec: KindSpec, opts?: ImportOpts): ImportReport {
+	for (const name of spec.sources) {
+		const file = store.file(name);
+		if (isSqliteFile(file)) detachLegacySqlite(file);
+	}
+	const { payload, files } = readSources(store, spec);
+	step(opts, "before-commit");
+	let inserted = false;
+	let counts: Counts = {};
+	withWrite(store.root, (db) => {
+		const existing = db.prepare("SELECT record FROM bot_imports WHERE bot_slug = ? AND kind = ?").get(store.slug, spec.kind);
+		if (existing) {
+			const record = JSON.parse(String(existing.record)) as ImportRecord;
+			counts = record.counts;
+			return;
+		}
+		counts = spec.insert(db, store, payload);
+		const record: ImportRecord = { at: stamp(new Date(), true), files, counts };
+		db.prepare("INSERT INTO bot_imports (bot_slug, kind, record) VALUES (?, ?, ?)").run(store.slug, spec.kind, JSON.stringify(record));
+		inserted = true;
+	}, { busyTimeoutMs: store.busyTimeoutMs });
+	step(opts, "after-commit");
+	if (inserted) process.stderr.write(`imported ${store.slug} ${spec.kind}: ${countsText(counts)}\n`);
+	const recorded = importRow(store, spec.kind);
+	const record = JSON.parse(recorded?.record ?? "{}") as ImportRecord;
+	for (const name of spec.sources) {
+		// rules.yaml is the operator's policy file: the kind's rules edit rewrites it, a tombstone would drop every rule.
+		if (rulesSource(name)) continue;
+		if (sourceMoved(store.file(name)) && !record.files?.[name]) continue;
+		fenceSource(store.file(name), record.files?.[name]?.sha256, opts);
+	}
+	if (spec.rules) rewriteRules(store, spec.rules, opts);
+	withWrite(store.root, (db) => {
+		db.prepare("UPDATE bot_imports SET fenced_at = ? WHERE bot_slug = ? AND kind = ? AND fenced_at IS NULL").run(stamp(new Date(), true), store.slug, spec.kind);
+	}, { busyTimeoutMs: store.busyTimeoutMs });
+	return { kind: spec.kind, inserted, counts, files: record.files ?? files };
+}
+
+/** Register a kind. A kind registered twice keeps its first spec: later units register once, at module load. */
+export function registerKind(spec: KindSpec): void {
+	if (KINDS.some((k) => k.kind === spec.kind)) return;
+	KINDS.push(spec);
+}
+
+const KIND_ORDER: ImportKind[] = ["rows", "thens", "cursors", "agents", "schedule", "prs"];
+
+/**
+ * Import every registered kind for this bot, in kind order, and remember the bot once all of them are imported
+ * and fenced. A memo hit returns without taking a lock.
+ */
+export function ensureBotImported(store: InboxStore, opts?: ImportOpts): void {
+	const key = `${store.root}\0${store.slug}`;
+	if (memo.has(key)) return;
+	const ordered = [...KINDS].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+	for (const spec of ordered) importKind(store, spec, opts);
+	if (ordered.length > 0 && ordered.every((spec) => fenced(store, spec))) memo.add(key);
+}
+
+/**
+ * Once `agents` or `schedule` is imported, a rules.yaml that again holds that runtime state was written by an
+ * older build that missed the fence. The reading verb fails naming the file, the key and the remedy.
+ */
+export function assertNoStrayRuntime(store: InboxStore): void {
+	const file = store.file("rules.yaml");
+	if (!existsSync(file)) return;
+	const data = parseYaml(readFileSync(file, "utf8")) ?? {};
+	if (typeof data !== "object" || Array.isArray(data)) return;
+	const doc = data as Record<string, unknown>;
+	const stray: string[] = [];
+	if (isImported(store, "agents") && "agent_watch" in doc) stray.push("agent_watch");
+	if (isImported(store, "schedule") && Array.isArray(doc.schedule)) {
+		for (const job of doc.schedule) {
+			if (typeof job !== "object" || job === null) continue;
+			for (const field of RUN_FIELDS) if (field in job) stray.push(`schedule.${field}`);
+		}
+	}
+	if (stray.length === 0) return;
+	const key = stray[0];
+	throw new InboxError(`${file}: ${key} holds runtime state written by an older build; re-add each agent watch with \`inbox agent add\` (or drop it) and delete the key; compare with rules.yaml.migrated`);
+}
+
+setBotImportHook(ensureBotImported);
