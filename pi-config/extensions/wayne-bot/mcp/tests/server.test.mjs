@@ -1,6 +1,6 @@
 /**
  * wayne-bot MCP server over an in-memory transport (bun, isolated via unshare -rn):
- * 15 inbox_* tools plus inbox_watch, argument validation, lease contention, and channel card push.
+ * 17 inbox_* tools plus inbox_watch, argument validation, lease contention, and channel card push.
  */
 import { deepStrictEqual } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -77,10 +77,10 @@ writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "schedule: []\n")
 	const { client, server } = await connect("test");
 	const { tools } = await client.listTools();
 	const names = tools.map((t) => t.name);
-	check("lists all 15 inbox_* tools plus inbox_watch and nothing else", () =>
+	check("lists all 17 inbox_* tools plus inbox_watch and nothing else", () =>
 		deepStrictEqual(names.sort(), [
 			"inbox_agent_add", "inbox_agent_close", "inbox_agent_ls", "inbox_ask", "inbox_done", "inbox_fact", "inbox_fact_drop",
-			"inbox_facts", "inbox_ls", "inbox_pr_unwatch", "inbox_pr_watch", "inbox_search", "inbox_set", "inbox_then", "inbox_then_done", "inbox_watch",
+			"inbox_facts", "inbox_hint_add", "inbox_hint_done", "inbox_ls", "inbox_pr_unwatch", "inbox_pr_watch", "inbox_search", "inbox_set", "inbox_then", "inbox_then_done", "inbox_watch",
 		]),
 	);
 	check("every tool has an object input schema", () => deepStrictEqual(tools.filter((t) => t.inputSchema?.type !== "object").map((t) => t.name), []));

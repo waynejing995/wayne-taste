@@ -281,5 +281,31 @@ export function makeInboxTools(botFor: (ctx: ToolContext) => string | undefined 
 				return text(await run(ctx, ["pr", "unwatch", "--", `${p.repo}#${p.number}`], signal));
 			},
 		},
+		{
+			name: "inbox_hint_add",
+			label: "Inbox Hint Add",
+			description: "Schedule a hint injected into the home session on prompts once due. Upserts by key.",
+			parameters: Type.Object({
+				key: Type.String({ description: "Stable hint id; adding the same key updates it" }),
+				at: Type.String({ description: 'When it is due, local time "YYYY-MM-DD HH:MM"' }),
+				every: Type.Optional(Type.Integer({ minimum: 1, description: "Optional repeat interval in minutes" })),
+				text: Type.String({ description: "Hint text to inject when due" }),
+			}),
+			async execute(_id, p, signal, _onUpdate, ctx) {
+				const opts = options({ at: p.at, every: p.every === undefined ? undefined : String(p.every) });
+				return text(await run(ctx, ["hint", "add", ...opts, "--", p.key, p.text], signal));
+			},
+		},
+		{
+			name: "inbox_hint_done",
+			label: "Inbox Hint Done",
+			description: "Mark a scheduled hint done so it stops firing.",
+			parameters: Type.Object({
+				key: Type.String({ description: "The hint's key" }),
+			}),
+			async execute(_id, p, signal, _onUpdate, ctx) {
+				return text(await run(ctx, ["hint", "done", "--", p.key], signal));
+			},
+		},
 	];
 }

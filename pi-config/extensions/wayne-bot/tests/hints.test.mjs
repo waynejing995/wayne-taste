@@ -1,0 +1,183 @@
+/**
+ * U26 (I8): Scheduled hints in `state/hints.ts` and `bin/inbox hint add|ls|done`.
+ *
+ *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) node tests/hints.test.mjs
+ */
+import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createJiti } from "./host.mjs";
+import { makeBot } from "./helpers/bot-fixture.mjs";
+
+const MODULE = dirname(dirname(fileURLToPath(import.meta.url)));
+const INBOX_BIN = join(MODULE, "bin", "inbox");
+
+const jiti = createJiti(import.meta.url, { interopDefault: true });
+const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { ackHints, doneHint, dueHints, listHints, putHint } = await jiti.import("../state/hints.ts");
+
+let failed = 0;
+async function check(label, fn) {
+	try {
+		await fn();
+		console.log(`PASS ${label}`);
+	} catch (e) {
+		failed++;
+		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
+	}
+}
+
+const ROOT = mkdtempSync(join(tmpdir(), "wb-hints-"));
+const { WAYNE_BOT_INBOX: _drop, ...BASE_ENV } = process.env;
+
+function fresh(slug) {
+	const bot = makeBot(ROOT, slug);
+	mkdirSync(bot.inbox, { recursive: true });
+	writeFileSync(join(bot.inbox, "rules.yaml"), "schedule: []\n");
+	return openStore(bot.inbox, slug, ROOT);
+}
+
+function runCli(slug, args) {
+	return spawnSync(INBOX_BIN, ["--bot", slug, ...args], {
+		encoding: "utf8",
+		env: { ...BASE_ENV, WAYNE_BOTS_DIR: ROOT },
+	});
+}
+
+try {
+	await check("U26: putHint upserts by key and listHints respects --all", () => {
+		const store = fresh("upsert-bot");
+		const h1 = putHint(store, { key: "standup", text: "Check PR queue", dueAt: "2026-12-10 09:00" });
+		strictEqual(h1.key, "standup");
+		strictEqual(h1.text, "Check PR queue");
+		strictEqual(h1.dueAt, "2026-12-10 09:00");
+		strictEqual(h1.everyMinutes, undefined);
+		ok(h1.createdAt);
+
+		const h2 = putHint(store, { key: "standup", text: "Check PR and CI queue", dueAt: "2026-12-10 09:30", everyMinutes: 60 });
+		strictEqual(h2.text, "Check PR and CI queue");
+		strictEqual(h2.dueAt, "2026-12-10 09:30");
+		strictEqual(h2.everyMinutes, 60);
+
+		const active = listHints(store);
+		strictEqual(active.length, 1);
+		strictEqual(active[0].text, "Check PR and CI queue");
+	});
+
+	await check("U26: dueHints selects only open hints at or before now, oldest dueAt first", () => {
+		const store = fresh("due-bot");
+		putHint(store, { key: "later", text: "Later", dueAt: "2026-12-10 10:00" });
+		putHint(store, { key: "second", text: "Second", dueAt: "2026-12-10 09:05" });
+		putHint(store, { key: "first", text: "First", dueAt: "2026-12-10 09:00" });
+		putHint(store, { key: "closed", text: "Closed", dueAt: "2026-12-10 08:00" });
+		strictEqual(doneHint(store, "closed"), true);
+
+		const due = dueHints(store, new Date(2026, 11, 10, 9, 5));
+		deepStrictEqual(due.map((h) => h.key), ["first", "second"]);
+		ok(due.every((h) => Number.isInteger(h.id)));
+	});
+
+	await check("U26: one-off hint is marked done after ack and second ack of same pair is a no-op", () => {
+		const store = fresh("oneoff-bot");
+		putHint(store, { key: "once", text: "Remind once", dueAt: "2026-12-10 09:00" });
+		const [due] = dueHints(store, new Date(2026, 11, 10, 9, 1));
+		ok(due);
+
+		const c1 = ackHints(store, [{ id: due.id, dueAt: due.dueAt }], new Date(2026, 11, 10, 9, 2));
+		strictEqual(c1, 1);
+		strictEqual(dueHints(store, new Date(2026, 11, 10, 12, 0)).length, 0);
+		strictEqual(listHints(store).length, 0);
+		const all = listHints(store, { all: true });
+		strictEqual(all.length, 1);
+		ok(all[0].doneAt);
+		ok(all[0].injectedAt);
+
+		const c2 = ackHints(store, [{ id: due.id, dueAt: due.dueAt }], new Date(2026, 11, 10, 9, 3));
+		strictEqual(c2, 0);
+	});
+
+	await check("U26: --every 60 advances past now by whole periods; old message rescan acks nothing", () => {
+		const store = fresh("repeat-bot");
+		putHint(store, { key: "hourly", text: "Hourly check", dueAt: "2026-12-10 09:00", everyMinutes: 60 });
+
+		// First period due at 09:00, acked at 09:10 -> advances to 10:00
+		const [d1] = dueHints(store, new Date(2026, 11, 10, 9, 10));
+		strictEqual(d1.dueAt, "2026-12-10 09:00");
+		strictEqual(ackHints(store, [{ id: d1.id, dueAt: d1.dueAt }], new Date(2026, 11, 10, 9, 10)), 1);
+		strictEqual(dueHints(store, new Date(2026, 11, 10, 9, 59)).length, 0);
+		strictEqual(listHints(store)[0].dueAt, "2026-12-10 10:00");
+
+		// Second ack of the same (id, 09:00) is a no-op
+		strictEqual(ackHints(store, [{ id: d1.id, dueAt: "2026-12-10 09:00" }], new Date(2026, 11, 10, 9, 15)), 0);
+
+		// At 10:05 (next period due), rescanning the old 09:00 message acks nothing; 10:00 is still due once
+		strictEqual(ackHints(store, [{ id: d1.id, dueAt: "2026-12-10 09:00" }], new Date(2026, 11, 10, 10, 5)), 0);
+		const d2List = dueHints(store, new Date(2026, 11, 10, 10, 5));
+		strictEqual(d2List.length, 1);
+		strictEqual(d2List[0].dueAt, "2026-12-10 10:00");
+
+		// Skip multiple periods: ack 10:00 at 12:30 -> advances by 3 whole 60m periods to 13:00 (> 12:30)
+		strictEqual(ackHints(store, [{ id: d2List[0].id, dueAt: d2List[0].dueAt }], new Date(2026, 11, 10, 12, 30)), 1);
+		strictEqual(listHints(store)[0].dueAt, "2026-12-10 13:00");
+		strictEqual(dueHints(store, new Date(2026, 11, 10, 12, 59)).length, 0);
+		strictEqual(dueHints(store, new Date(2026, 11, 10, 13, 0)).length, 1);
+	});
+
+	await check("U26: doneHint stops a repeating hint and upsert reactivates a done key", () => {
+		const store = fresh("done-bot");
+		putHint(store, { key: "k", text: "v1", dueAt: "2026-12-10 09:00", everyMinutes: 30 });
+		strictEqual(doneHint(store, "k"), true);
+		strictEqual(doneHint(store, "k"), false);
+		strictEqual(doneHint(store, "missing"), false);
+		strictEqual(dueHints(store, new Date(2026, 11, 10, 12, 0)).length, 0);
+
+		putHint(store, { key: "k", text: "v2", dueAt: "2026-12-10 10:00" });
+		const active = listHints(store);
+		strictEqual(active.length, 1);
+		strictEqual(active[0].text, "v2");
+		strictEqual(active[0].doneAt, undefined);
+		strictEqual(active[0].everyMinutes, undefined);
+	});
+
+	await check("U26: CLI hint add|ls|done round trip and bot isolation", () => {
+		fresh("cli-a");
+		fresh("cli-b");
+
+		const add = runCli("cli-a", ["hint", "add", "ping", "--at", "2026-12-10 09:00", "--every", "60", "--", "Check inbox"]);
+		strictEqual(add.status, 0, add.stderr);
+		match(add.stdout, /ping/);
+
+		const ls = runCli("cli-a", ["hint", "ls"]);
+		strictEqual(ls.status, 0, ls.stderr);
+		match(ls.stdout, /ping\t2026-12-10 09:00\t60\t.*\t\tCheck inbox/);
+
+		const lsB = runCli("cli-b", ["hint", "ls"]);
+		strictEqual(lsB.status, 0, lsB.stderr);
+		ok(!lsB.stdout.includes("ping"), "bot B must not see bot A's hints");
+
+		const done = runCli("cli-a", ["hint", "done", "ping"]);
+		strictEqual(done.status, 0, done.stderr);
+
+		const lsOpen = runCli("cli-a", ["hint", "ls"]);
+		ok(!lsOpen.stdout.includes("ping"));
+
+		const lsAll = runCli("cli-a", ["hint", "ls", "--all"]);
+		match(lsAll.stdout, /ping\t2026-12-10 09:00\t60\t/);
+
+		const badDone = runCli("cli-a", ["hint", "done", "ping"]);
+		strictEqual(badDone.status, 1);
+		match(badDone.stderr, /Error:/);
+
+		const badAt = runCli("cli-a", ["hint", "add", "x", "--at", "tomorrow", "--", "nope"]);
+		strictEqual(badAt.status, 1);
+		match(badAt.stderr, /Error:/);
+	});
+} finally {
+	rmSync(ROOT, { recursive: true, force: true });
+}
+
+console.log(failed === 0 ? "\nall green" : `\n${failed} failed`);
+process.exit(failed === 0 ? 0 : 1);

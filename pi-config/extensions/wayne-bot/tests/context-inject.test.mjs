@@ -1,0 +1,258 @@
+/**
+ * U23, U24, U25 (I8): context injection hook (`inbox/context-inject.ts`) and `renderContext`.
+ *
+ *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) node tests/context-inject.test.mjs
+ */
+import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createJiti } from "./host.mjs";
+import { makeBot } from "./helpers/bot-fixture.mjs";
+
+const jiti = createJiti(import.meta.url, { interopDefault: true });
+const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { upsertFact } = await jiti.import("../inbox/cli/facts.ts");
+const { putAgentWatch, watchPr } = await jiti.import("../state/watches.ts");
+const { dueHints, listHints, putHint } = await jiti.import("../state/hints.ts");
+const { contextInject, renderContext } = await jiti.import("../inbox/context-inject.ts");
+
+let failed = 0;
+async function check(label, fn) {
+	try {
+		await fn();
+		console.log(`PASS ${label}`);
+	} catch (e) {
+		failed++;
+		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
+	}
+}
+
+const ROOT = mkdtempSync(join(tmpdir(), "wb-ctx-inject-"));
+
+const DEFAULT_RULES = `github:
+  o/r:
+    - when: { event: merged }
+      action: log
+      tag: m
+schedule: []
+`;
+
+function freshBot(slug, rules = DEFAULT_RULES) {
+	const bot = makeBot(ROOT, slug);
+	mkdirSync(bot.inbox, { recursive: true });
+	writeFileSync(join(bot.inbox, "rules.yaml"), rules);
+	return {
+		profile: { id: `${slug}-id`, slug, name: slug, home: bot.home, inbox: bot.inbox, enabled: true },
+		store: openStore(bot.inbox, slug, ROOT),
+	};
+}
+
+function makeFakePi(getBot) {
+	const handlers = new Map();
+	contextInject({
+		on(event, fn) {
+			const list = handlers.get(event) ?? [];
+			list.push(fn);
+			handlers.set(event, list);
+		},
+	}, getBot);
+	const fire = async (event, ev = {}, ctx = {}) => {
+		let result;
+		for (const fn of handlers.get(event) ?? []) result = await fn(ev, ctx);
+		return result;
+	};
+	return { handlers, fire };
+}
+
+try {
+	await check("U23: first prompt injects rules+hints; unchanged second prompt -> undefined; changed decision -> rules again; session_compact -> rules again", async () => {
+		const { profile, store } = freshBot("u23");
+		upsertFact(store, "decision", "rule-one", "Always use uv run python", "teams", "2026-12-10 08:00");
+		watchPr(store, "o/r", 42, "fix-worker");
+		putAgentWatch(store, { name: "worker-a", mux: "tern", host: "local", pane: "p1" });
+		putHint(store, { key: "check-ci", text: "Verify CI green", dueAt: "2020-01-01 00:00" });
+
+		const branch = [];
+		const ctx = {
+			agent: { kind: "main" },
+			hasUI: true,
+			sessionManager: { getBranch: () => branch },
+		};
+		const { fire } = makeFakePi(() => profile);
+
+		const r1 = await fire("before_agent_start", {}, ctx);
+		ok(r1?.message, "first prompt must inject");
+		strictEqual(r1.message.customType, "wayne-bot-context");
+		strictEqual(r1.message.display, false);
+		strictEqual(r1.message.details.bot, "u23");
+		ok(r1.message.details.rulesDigest, "rulesDigest must be set");
+		strictEqual(r1.message.details.hints.length, 1);
+		match(r1.message.content, /\[rule-one\] Always use uv run python/);
+		match(r1.message.content, /PR o\/r#42 → fix-worker/);
+		match(r1.message.content, /agent worker-a \(tern\)/);
+		match(r1.message.content, /\[hint check-ci\] Verify CI green/);
+
+		// Persist to branch and fire agent_end
+		branch.push({ type: "custom_message", ...r1.message });
+		await fire("agent_end", { messages: [r1.message] }, ctx);
+		strictEqual(listHints(store).length, 0, "one-off hint acked after agent_end");
+
+		// Second prompt unchanged -> undefined
+		const r2 = await fire("before_agent_start", {}, ctx);
+		strictEqual(r2, undefined);
+
+		// Changed decision -> rules re-injected
+		upsertFact(store, "decision", "rule-one", "Always use uv run python 3.12", "teams", "2026-12-10 09:00");
+		const r3 = await fire("before_agent_start", {}, ctx);
+		ok(r3?.message, "changed decision must re-inject rules");
+		ok(r3.message.details.rulesDigest);
+		strictEqual(r3.message.details.rulesDigest !== r1.message.details.rulesDigest, true);
+		deepStrictEqual(r3.message.details.hints, []);
+		match(r3.message.content, /Always use uv run python 3.12/);
+
+		// Unchanged again -> undefined
+		strictEqual(await fire("before_agent_start", {}, ctx), undefined);
+
+		// session_compact resets digest -> rules sent again
+		await fire("session_compact", {}, ctx);
+		const r4 = await fire("before_agent_start", {}, ctx);
+		ok(r4?.message, "session_compact must cause rules to be sent again");
+		strictEqual(r4.message.details.rulesDigest, r3.message.details.rulesDigest);
+	});
+
+	await check("U24: renderContext caps 300 decisions (3200), 50 watches (800), 40 hints (2000) with K of N tail", () => {
+		const { store } = freshBot("u24");
+		for (let i = 0; i < 300; i++) {
+			const pad = String(i).padStart(3, "0");
+			const longText = `Decision ${pad} ` + "x".repeat(260) + "\nsecond line ignored";
+			upsertFact(store, "decision", `dec-${pad}`, longText, "teams", `2026-12-10 ${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}`);
+		}
+		// Expired decision and non-decision fact should be ignored
+		upsertFact(store, "decision", "expired-dec", "Should not appear", "teams", "2026-12-10 23:59", "2020-01-01");
+		upsertFact(store, "info", "info-fact", "Should not appear either", "teams", "2026-12-10 23:59");
+
+		for (let i = 0; i < 25; i++) {
+			watchPr(store, "o/r", 100 + i, `owner-with-name-${i}`);
+			putAgentWatch(store, { name: `agent-long-name-${i}`, mux: "tern", host: "local", pane: `p-${i}` });
+		}
+		for (let i = 0; i < 40; i++) {
+			const pad = String(i).padStart(2, "0");
+			putHint(store, { key: `hint-${pad}`, text: `Reminder ${pad} ` + "y".repeat(80), dueAt: `2026-12-01 00:${pad}` });
+		}
+
+		const res = renderContext(store, new Date(2026, 11, 10, 12, 0), undefined);
+		ok(res);
+		ok(res.rulesText.length <= 3200, `rulesText length ${res.rulesText.length} > 3200`);
+		ok(res.watchesText.length <= 800, `watchesText length ${res.watchesText.length} > 800`);
+		ok(res.hintsText.length <= 2000, `hintsText length ${res.hintsText.length} > 2000`);
+
+		match(res.rulesText, /… \d+ of 300 decisions shown; inbox facts lists all/);
+		ok(!res.rulesText.includes("expired-dec"));
+		ok(!res.rulesText.includes("info-fact"));
+		ok(!res.rulesText.includes("second line ignored"));
+		// Newest updated (dec-299) comes first, and line text is <= 240 chars
+		ok(res.rulesText.includes("[dec-299]"));
+		const firstDecisionLine = res.rulesText.split("\n").find((l) => l.startsWith("- [dec-299] "));
+		ok(firstDecisionLine);
+		ok(firstDecisionLine.slice("- [dec-299] ".length).length <= 240);
+
+		ok(res.watchesText.includes("PR o/r#100 → owner-with-name-0"));
+		ok(res.hints.length > 0 && res.hints.length < 40, `expected truncated hints count, got ${res.hints.length}`);
+		ok(res.hintsText.includes("- [hint hint-00]"));
+	});
+
+	await check("U25: unbound, no-UI, or subagent -> undefined and no ack; store throws -> undefined + warning", async () => {
+		const { profile, store } = freshBot("u25-gate");
+		putHint(store, { key: "h1", text: "Do thing", dueAt: "2020-01-01 00:00" });
+		const [due] = dueHints(store, new Date());
+		const branch = [{ type: "custom_message", customType: "wayne-bot-context", details: { bot: "u25-gate", hints: [{ id: due.id, dueAt: due.dueAt }] } }];
+
+		// Unbound
+		const unbound = makeFakePi(() => undefined);
+		strictEqual(await unbound.fire("before_agent_start", {}, { agent: { kind: "main" }, hasUI: true, sessionManager: { getBranch: () => branch } }), undefined);
+		strictEqual(listHints(store).length, 1, "unbound must not ack");
+
+		// No UI
+		const bound = makeFakePi(() => profile);
+		strictEqual(await bound.fire("before_agent_start", {}, { agent: { kind: "main" }, hasUI: false, sessionManager: { getBranch: () => branch } }), undefined);
+		await bound.fire("agent_end", {}, { agent: { kind: "main" }, hasUI: false, sessionManager: { getBranch: () => branch } });
+		strictEqual(listHints(store).length, 1, "no-UI must not ack");
+
+		// Subagent with UI and binding
+		strictEqual(await bound.fire("before_agent_start", {}, { agent: { kind: "sub" }, hasUI: true, sessionManager: { getBranch: () => branch } }), undefined);
+		await bound.fire("agent_end", {}, { agent: { kind: "sub" }, hasUI: true, sessionManager: { getBranch: () => branch } });
+		strictEqual(listHints(store).length, 1, "subagent must not ack");
+
+		// Store throws -> undefined + console.warn
+		const broken = freshBot("u25-broken");
+		writeFileSync(join(broken.store.dir, "facts.md"), "## [bogus]\nbad\n");
+		const warns = [];
+		const origWarn = console.warn;
+		console.warn = (...a) => warns.push(a.join(" "));
+		try {
+			const brokenPi = makeFakePi(() => broken.profile);
+			const res = await brokenPi.fire("before_agent_start", {}, { agent: { kind: "main" }, hasUI: true, sessionManager: { getBranch: () => [] } });
+			strictEqual(res, undefined);
+			ok(warns.some((w) => /^wayne-bot context: u25-broken: /.test(w)), `expected warning, got ${JSON.stringify(warns)}`);
+		} finally {
+			console.warn = origWarn;
+		}
+	});
+
+	await check("U25: hint ids in branch acked once; ids missing from branch re-sent next prompt", async () => {
+		const { profile, store } = freshBot("u25-branch");
+		putHint(store, { key: "persist-me", text: "Still due", dueAt: "2020-01-01 00:00" });
+
+		const branch = [];
+		const ctx = {
+			agent: { kind: "main" },
+			hasUI: true,
+			sessionManager: { getBranch: () => branch },
+		};
+		const { fire } = makeFakePi(() => profile);
+
+		// First prompt injects the hint
+		const r1 = await fire("before_agent_start", {}, ctx);
+		ok(r1?.message);
+		strictEqual(r1.message.details.hints.length, 1);
+
+		// Simulate session dying before message reached branch -> new session starts, branch is still empty
+		await fire("session_start", {}, ctx);
+		const r2 = await fire("before_agent_start", {}, ctx);
+		ok(r2?.message, "hint missing from branch must be re-sent on next session prompt");
+		strictEqual(r2.message.details.hints.length, 1);
+		deepStrictEqual(r2.message.details.hints, r1.message.details.hints);
+
+		// Now message DOES reach branch; next before_agent_start (without agent_end) acks it once and does not re-send
+		branch.push({ type: "custom_message", ...r2.message });
+		const r3 = await fire("before_agent_start", {}, ctx);
+		strictEqual(r3, undefined);
+		strictEqual(listHints(store).length, 0, "hint in branch must be acked");
+	});
+
+	await check("U24: facts.md mtime cache skips re-parse on unchanged mtime and refreshes on change", () => {
+		const { store } = freshBot("u24-mtime");
+		upsertFact(store, "decision", "d1", "First rule", "teams", "2026-12-10 08:00");
+		const factsFile = join(store.dir, "facts.md");
+		const t1 = new Date(2026, 11, 10, 8, 0, 0);
+		utimesSync(factsFile, t1, t1);
+
+		const r1 = renderContext(store, new Date(2026, 11, 10, 9, 0), undefined);
+		ok(r1);
+		match(r1.rulesText, /First rule/);
+
+		// Update file with a new mtime -> cache invalidates
+		upsertFact(store, "decision", "d1", "Updated rule", "teams", "2026-12-10 08:05");
+		const t2 = new Date(2026, 11, 10, 8, 5, 0);
+		utimesSync(factsFile, t2, t2);
+		const r2 = renderContext(store, new Date(2026, 11, 10, 9, 0), r1.rulesDigest);
+		ok(r2);
+		match(r2.rulesText, /Updated rule/);
+	});
+} finally {
+	rmSync(ROOT, { recursive: true, force: true });
+}
+
+console.log(failed === 0 ? "\nall green" : `\n${failed} failed`);
+process.exit(failed === 0 ? 0 : 1);

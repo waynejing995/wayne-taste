@@ -25,6 +25,7 @@ import type { ToolContext } from "./core/tool.ts";
 import { KILL_VERB, killGuard, readAgents } from "./inbox/cli/agents.ts";
 import { isSetUp } from "./inbox/cli/setup.ts";
 import { storeForBot, type InboxStore } from "./inbox/cli/store.ts";
+import { contextInject } from "./inbox/context-inject.ts";
 import { dispatchPrompt } from "./inbox/dispatch-prompt.ts";
 import { makeBoardTools } from "./mcp/board.ts";
 import { makeInboxTools } from "./mcp/inbox.ts";
@@ -129,6 +130,7 @@ export default function (pi: ExtensionAPI) {
 		const store = tryDefaultStore();
 		return store ? isSetUp(store) : false;
 	});
+	contextInject(pi, () => homeBot());
 
 	pi.on("tool_call", (event) => {
 		const command = event.input.command;

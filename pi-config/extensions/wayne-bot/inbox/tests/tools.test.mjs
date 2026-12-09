@@ -87,7 +87,7 @@ const release = (child) => new Promise((resolve) => {
 await check("omp registers every inbox tool", () =>
 	deepStrictEqual([...tools.keys()].sort(), [
 		"inbox_agent_add", "inbox_agent_close", "inbox_agent_ls", "inbox_ask", "inbox_done", "inbox_fact", "inbox_fact_drop",
-		"inbox_facts", "inbox_ls", "inbox_pr_unwatch", "inbox_pr_watch", "inbox_search", "inbox_set", "inbox_then", "inbox_then_done",
+		"inbox_facts", "inbox_hint_add", "inbox_hint_done", "inbox_ls", "inbox_pr_unwatch", "inbox_pr_watch", "inbox_search", "inbox_set", "inbox_then", "inbox_then_done",
 	]),
 );
 
@@ -97,6 +97,12 @@ await check("pr watch and pr unwatch round trip a PR watch through the CLI", asy
 	deepStrictEqual(await call("inbox_pr_unwatch", { repo: "o/r", number: 42 }), "unwatched o/r#42");
 	match(await fails("inbox_pr_unwatch", { repo: "o/r", number: 42 }), /inbox pr: Error: no open watch for o\/r#42/);
 	match(await fails("inbox_pr_watch", { repo: "o/x", number: 1, owner: "s" }), /inbox pr: Error: o\/x is not a github place in rules\.yaml/);
+});
+
+await check("hint add and hint done round trip a hint through the CLI", async () => {
+	deepStrictEqual(await call("inbox_hint_add", { key: "standup", at: "2026-12-10 09:00", every: 60, text: "Check PRs" }), "hint standup due 2026-12-10 09:00 every 60m");
+	deepStrictEqual(await call("inbox_hint_done", { key: "standup" }), "done standup");
+	match(await fails("inbox_hint_done", { key: "standup" }), /inbox hint: Error: no open hint 'standup'/);
 });
 
 await check("ask, set and ls round trip a row", async () => {
@@ -244,6 +250,8 @@ await check("each tool with every optional parameter set succeeds against this C
 		["inbox_then_done", { row, n: "1", note: "n" }],
 		["inbox_pr_watch", { repo: "o/r", number: 77, owner: "all", note: "n" }],
 		["inbox_pr_unwatch", { repo: "o/r", number: 77 }],
+		["inbox_hint_add", { key: "all-hint", at: "2099-01-01 00:00", every: 15, text: "Check" }],
+		["inbox_hint_done", { key: "all-hint" }],
 		["inbox_agent_add", { name: "all", mux: "tern", pane: "9", row, then: "t", host: "local", result: join(tmp, "run", "r.md"), goal: "g" }],
 		["inbox_agent_ls", {}],
 		["inbox_agent_close", { name: "all", ack: "none", note: "n" }],

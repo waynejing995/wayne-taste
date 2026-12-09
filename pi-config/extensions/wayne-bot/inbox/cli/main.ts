@@ -6,6 +6,7 @@
 import * as fs from "node:fs";
 import { BotConfigError, BotNotFound } from "../../bots/registry.ts";
 import { deleteScheduleState, patchRunState, type RunState } from "../../state/schedule.ts";
+import { doneHint, listHints, putHint } from "../../state/hints.ts";
 import { listPrWatches, unwatchPr, watchPr } from "../../state/watches.ts";
 import { addAgent, closeAgent, listAgents, MUXES, readAgents, recordAgentRow } from "./agents.ts";
 import { actionLine, checkName, dueJobs, execAction, findJob, finishFire, jobDefinition, KINDS, makeDue, needsSession, nextFire, parseAction, readJobs, runDue, validateWhen, widgetLines, writeJobs, type Job } from "./jobs.ts";
@@ -559,6 +560,53 @@ const COMMANDS: Record<string, Command> = {
 				})),
 				["repo", "number", "owner", "added_at", "closed_at", "note"],
 			),
+	},
+	"hint add": {
+		help: "Schedule a hint injected into the home session once due; repeating hints advance by whole --every periods. Upserts by key.",
+		args: ["key", "text..."],
+		opts: {
+			at: { required: true, help: 'due time, local "YYYY-MM-DD HH:MM"' },
+			every: { help: "repeat interval in minutes" },
+		},
+		run: (p, store) => {
+			let everyMinutes: number | undefined;
+			if (p.opts.every !== undefined) {
+				const n = Number(p.opts.every);
+				if (!Number.isInteger(n) || n < 1) throw new InboxError("--every must be a positive whole number of minutes");
+				everyMinutes = n;
+			}
+			const h = putHint(store, {
+				key: p.args[0],
+				text: p.args.slice(1).join(" "),
+				dueAt: p.opts.at!,
+				...(everyMinutes !== undefined ? { everyMinutes } : {}),
+			});
+			return `hint ${h.key} due ${h.dueAt}${h.everyMinutes !== undefined ? ` every ${h.everyMinutes}m` : ""}`;
+		},
+	},
+	"hint ls": {
+		help: "Hints as TSV: key, due_at, every_minutes, injected_at, done_at, text. --all lists done hints too.",
+		opts: { all: { flag: true, help: "also list done hints" } },
+		run: (p, store) =>
+			formatTsv(
+				listHints(store, { all: p.flags.all }).map((h) => ({
+					key: h.key,
+					due_at: h.dueAt,
+					every_minutes: h.everyMinutes === undefined ? "" : String(h.everyMinutes),
+					injected_at: h.injectedAt ?? "",
+					done_at: h.doneAt ?? "",
+					text: h.text,
+				})),
+				["key", "due_at", "every_minutes", "injected_at", "done_at", "text"],
+			),
+	},
+	"hint done": {
+		help: "Mark an open hint done so it stops firing.",
+		args: ["key"],
+		run: (p, store) => {
+			if (!doneHint(store, p.args[0])) throw new InboxError(`no open hint '${p.args[0]}'`);
+			return `done ${p.args[0]}`;
+		},
 	},
 	"github auto-review": {
 		help: "Parse PR JSON on stdin and print the latest TRACE auto-review fields (at, author, oid, verdict, and commit when named), or nothing if none.",
