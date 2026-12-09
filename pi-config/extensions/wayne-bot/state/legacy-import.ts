@@ -15,12 +15,12 @@ import { BotConfigError, type BotProfile, botsRoot, findBot, listBots } from "..
 import { InboxError, ledgerLockWaitMs, parseYaml, stamp, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
 import { openSqlite, type SqliteDb } from "../inbox/cli/sqlite.ts";
 import { inboxOwner, openStore, storeForBot, type InboxStore } from "../inbox/cli/store.ts";
-import { getCursor, type CursorName } from "./cursors.ts";
-import { openState, SCHEMA_VERSION, setBotImportHook, setRekeyHook, stateDbPath, withRead, withWrite } from "./db.ts";
+import { getCursor, JSON_CURSORS, LEGACY_CURSOR_FILES, type CursorName } from "./cursors.ts";
+import { inboxErrors, openState, SCHEMA_VERSION, setBotImportHook, setRekeyHook, stateDbPath, withBotRead, withRead, withWrite } from "./db.ts";
 import { exportTsv } from "./rows.ts";
-import { RUN_FIELDS as SCHED_RUN_FIELDS, runStates } from "./schedule.ts";
+import { RUN_FIELDS, runStates } from "./schedule.ts";
 import { listThens } from "./thens.ts";
-import { listAgentWatches, listPrWatches, PR_RULES } from "./watches.ts";
+import { canonicalTriple, isCanonicalTriple, listAgentWatches, listPrWatches, scanPlace } from "./watches.ts";
 
 export type ImportKind = "rows" | "thens" | "cursors" | "agents" | "schedule" | "prs";
 
@@ -74,15 +74,15 @@ interface ImportRecord {
 const BUSY = /database is locked|SQLITE_BUSY/;
 const MOVED = "# moved to ";
 const SQLITE_MAGIC = "SQLite format 3\0";
-/** Run fields an older build writes onto a schedule job. */
-const RUN_FIELDS = ["next_fire", "last", "last_ok", "fires", "streak", "backoff_until", "incident_row", "turn_fire", "backfill_since"];
-
 /**
  * Registered kinds, in the order `ensureBotImported` runs them.
  * `var` + `??=`: state/rows.ts et al. call `registerKind` while circular ESM evaluation may still be walking back here.
  */
 export var KINDS: KindSpec[];
 KINDS ??= [];
+
+/** `var`: `registerKind` reads it while circular ESM evaluation may still be walking back here, so it is set there. */
+var KIND_ORDER: ImportKind[];
 
 var memo: Set<string>;
 memo ??= new Set<string>();
@@ -97,6 +97,24 @@ export function tombstoneLine(name: string): string {
 /** A Wave 1 or Wave 2 tombstone: the file is already moved. */
 export function isMovedLine(line: string): boolean {
 	return line.startsWith(MOVED);
+}
+
+/** A legacy source file, unless it is missing or already a tombstone. */
+export function readLegacyFile(store: InboxStore, rel: string): { file: string; text: string } | undefined {
+	const file = store.file(rel);
+	if (!existsSync(file)) return undefined;
+	const text = readFileSync(file, "utf8");
+	if (isMovedLine(text.split("\n", 1)[0] ?? "")) return undefined;
+	return { file, text };
+}
+
+/** `text` as JSON; a parse error names the file. */
+export function parseLegacyJson(file: string, text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch (e) {
+		throw new InboxError(`${file}: ${(e as Error).message}`);
+	}
 }
 
 /** The first line of a file, read without loading it whole. */
@@ -161,6 +179,17 @@ export function isImported(store: InboxStore, kind: ImportKind): boolean {
 	return importRow(store, kind) !== undefined;
 }
 
+/**
+ * A read of one kind: `empty` when no source file exists and the kind is not imported (so the read creates
+ * nothing), otherwise the bot's partition after its one-time import. A driver failure becomes an InboxError.
+ */
+export function readKind<T>(store: InboxStore, spec: KindSpec, empty: T, fn: (db: SqliteDb) => T): T {
+	return inboxErrors(() => {
+		if (!spec.sources.some((name) => existsSync(store.file(name))) && !isImported(store, spec.kind)) return empty;
+		return withBotRead(store, empty, fn);
+	});
+}
+
 function sourceMoved(file: string): boolean {
 	if (!existsSync(file)) return false;
 	const line = firstLine(file);
@@ -172,19 +201,26 @@ function rulesSource(name: string): boolean {
 	return name === "rules.yaml" || name.endsWith("/rules.yaml");
 }
 
+/** The stored import record, or an empty one when the row holds none. */
+function recordOf(row: { record: string } | undefined): ImportRecord {
+	return JSON.parse(row?.record ?? "{}") as ImportRecord;
+}
+
 /** Fast path: the kind is recorded and every source is already a tombstone, gone, or was never there. */
-function fenced(store: InboxStore, spec: KindSpec): boolean {
+function fenced(store: InboxStore, spec: KindSpec): ImportRecord | undefined {
 	const row = importRow(store, spec.kind);
-	if (!row || row.fenced_at === null) return false;
+	if (!row || row.fenced_at === null) return undefined;
 	// A source the import recorded nothing for was absent then; absent now, it is still fenced. Without this a
 	// later process sees the source missing, re-runs the import and reprints it.
-	const recorded = (JSON.parse(row.record) as ImportRecord).files ?? {};
-	return spec.sources.every((name) => {
+	const record = recordOf(row);
+	const recorded = record.files ?? {};
+	const done = spec.sources.every((name) => {
 		if (rulesSource(name)) return true;
 		const file = store.file(name);
 		if (!existsSync(file)) return !recorded[name];
 		return sourceMoved(file);
 	});
+	return done ? record : undefined;
 }
 
 /** Record sha256 of the sources the fence will check. A missing or already-moved source has no record. */
@@ -274,11 +310,8 @@ function countsText(counts: Counts): string {
  * `BEGIN IMMEDIATE` inserts the rows and the record; the fence runs after that transaction closes.
  */
 export function importKind(store: InboxStore, spec: KindSpec, opts?: ImportOpts): ImportReport {
-	if (fenced(store, spec)) {
-		const row = importRow(store, spec.kind);
-		const record = JSON.parse(row?.record ?? "{}") as ImportRecord;
-		return { kind: spec.kind, inserted: false, counts: record.counts ?? {}, files: record.files ?? {} };
-	}
+	const recorded = fenced(store, spec);
+	if (recorded) return { kind: spec.kind, inserted: false, counts: recorded.counts ?? {}, files: recorded.files ?? {} };
 	const locks = spec.locks.map((name) => store.file(name));
 	const take = (i: number): ImportReport => {
 		if (i === locks.length) return importLocked(store, spec, opts);
@@ -302,7 +335,7 @@ function importLocked(store: InboxStore, spec: KindSpec, opts?: ImportOpts): Imp
 	withWrite(store.root, (db) => {
 		const existing = db.prepare("SELECT record FROM bot_imports WHERE bot_slug = ? AND kind = ?").get(store.slug, spec.kind);
 		if (existing) {
-			const record = JSON.parse(String(existing.record)) as ImportRecord;
+			const record = recordOf(existing);
 			counts = record.counts;
 			return;
 		}
@@ -316,7 +349,7 @@ function importLocked(store: InboxStore, spec: KindSpec, opts?: ImportOpts): Imp
 	// "imported 0" on its first access, and a tool surfaces that stderr line as a warning.
 	if (inserted && Object.values(counts).some((n) => n > 0)) process.stderr.write(`imported ${store.slug} ${spec.kind}: ${countsText(counts)}\n`);
 	const recorded = importRow(store, spec.kind);
-	const record = JSON.parse(recorded?.record ?? "{}") as ImportRecord;
+	const record = recordOf(recorded);
 	for (const name of spec.sources) {
 		// rules.yaml is the operator's policy file: the kind's rules edit rewrites it, a tombstone would drop every rule.
 		if (rulesSource(name)) continue;
@@ -336,11 +369,13 @@ function importLocked(store: InboxStore, spec: KindSpec, opts?: ImportOpts): Imp
 /** Register a kind. A kind registered twice keeps its first spec: later units register once, at module load. */
 export function registerKind(spec: KindSpec): void {
 	KINDS ??= [];
+	KIND_ORDER ??= ["rows", "thens", "cursors", "agents", "schedule", "prs"];
 	if (KINDS.some((k) => k.kind === spec.kind)) return;
-	KINDS.push(spec);
+	// Kept in kind order, so every reader walks KINDS without sorting.
+	const at = KINDS.findIndex((k) => KIND_ORDER.indexOf(k.kind) > KIND_ORDER.indexOf(spec.kind));
+	if (at === -1) KINDS.push(spec);
+	else KINDS.splice(at, 0, spec);
 }
-
-const KIND_ORDER: ImportKind[] = ["rows", "thens", "cursors", "agents", "schedule", "prs"];
 
 /** The kinds this build imported and fenced for the bot: their `bot_imports.fenced_at` is set. */
 function fencedKinds(store: InboxStore): Set<string> {
@@ -381,9 +416,9 @@ export function ensureBotImported(store: InboxStore, opts?: ImportOpts): void {
 	memo ??= new Set<string>();
 	const key = `${store.root}\0${store.slug}`;
 	if (memo.has(key)) return;
-	const ordered = [...KINDS].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+	const ordered = KINDS;
 	for (const spec of ordered) importKind(store, spec, opts);
-	if (ordered.length > 0 && ordered.every((spec) => fenced(store, spec))) memo.add(key);
+	if (ordered.length > 0 && ordered.every((spec) => fenced(store, spec) !== undefined)) memo.add(key);
 }
 
 /**
@@ -551,55 +586,24 @@ function copySqliteForDryRead(file: string, tmpDir: string): string {
 	return dst;
 }
 
-function isObj(v: unknown): v is Record<string, unknown> {
-	return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function isCanonicalPrTriple(rules: unknown[], n: number, owner: string): boolean {
-	if (!owner || rules.length !== PR_RULES.length) return false;
-	return rules.every((rule, i) => {
-		if (!isObj(rule)) return false;
-		const pr = PR_RULES[i];
-		const wantOwner = pr.action === "do" ? owner : undefined;
-		const wantKeys = pr.action === "do" ? 4 : 3;
-		if (Object.keys(rule).length !== wantKeys) return false;
-		if (rule.action !== pr.action || rule.tag !== pr.tag || rule.owner !== wantOwner) return false;
-		if (!isObj(rule.when)) return false;
-		const when = rule.when;
-		const wantWhen: Record<string, unknown> = { number: n, ...pr.when };
-		if (Object.keys(when).length !== Object.keys(wantWhen).length) return false;
-		return Object.entries(wantWhen).every(([k, v]) =>
-			Array.isArray(v)
-				? Array.isArray(when[k]) && v.length === (when[k] as unknown[]).length && v.every((x, idx) => String((when[k] as unknown[])[idx]) === String(x))
-				: String(when[k]) === String(v),
-		);
-	});
-}
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function scanPlaceUnlifted(items: unknown[], beforeLift: boolean): Array<{ number: number; reason: string }> {
+	// Before the lift, the rules that stay are exactly what the lift scan leaves.
+	if (beforeLift) return scanPlace(items).left;
 	const numberAt = (item: unknown): number | undefined => {
-		if (!isObj(item) || !isObj(item.when)) return undefined;
-		const n = item.when.number;
+		if (typeof item !== "object" || item === null || Array.isArray(item)) return undefined;
+		const when = (item as Record<string, unknown>).when;
+		if (typeof when !== "object" || when === null || Array.isArray(when)) return undefined;
+		const n = (when as Record<string, unknown>).number;
 		return n === undefined || n === null || n === "" ? undefined : Number(n);
 	};
 	let end = 0;
 	while (end < items.length && numberAt(items[end]) !== undefined) end++;
 	const left: Array<{ number: number; reason: string }> = [];
-	if (beforeLift) {
-		const groups = new Map<number, unknown[]>();
-		for (let i = 0; i < end; i++) {
-			const n = numberAt(items[i]) as number;
-			(groups.get(n) ?? groups.set(n, []).get(n)!).push(items[i]);
-		}
-		for (const [n, group] of groups) {
-			const owner = isObj(group[0]) ? String(group[0].owner ?? "") : "";
-			if (!isCanonicalPrTriple(group, n, owner)) left.push({ number: n, reason: "not the canonical watch rules" });
-		}
-	} else {
-		for (let i = 0; i < end; i++) {
-			const n = numberAt(items[i]) as number;
-			if (!left.some((l) => l.number === n)) left.push({ number: n, reason: "not the canonical watch rules" });
-		}
+	for (let i = 0; i < end; i++) {
+		const n = numberAt(items[i]) as number;
+		if (!left.some((l) => l.number === n)) left.push({ number: n, reason: "not the canonical watch rules" });
 	}
 	for (let i = end; i < items.length; i++) {
 		const n = numberAt(items[i]);
@@ -685,7 +689,7 @@ export function resolveImportTargets(root = botsRoot(), slugs?: string[]): Inbox
  */
 export function importAll(root = botsRoot(), opts: { dryRun?: boolean; slugs?: string[] } = {}): string {
 	const stores = resolveImportTargets(root, opts.slugs);
-	const ordered = [...KINDS].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+	const ordered = KINDS;
 	const lines: string[] = [];
 	const unlifted: string[] = [];
 	const legacyBoard = join(root, "board.sqlite");
@@ -702,9 +706,8 @@ export function importAll(root = botsRoot(), opts: { dryRun?: boolean; slugs?: s
 	for (const store of stores) {
 		if (opts.dryRun) {
 			for (const spec of ordered) {
-				if (fenced(store, spec)) {
-					const row = importRow(store, spec.kind);
-					const rec = JSON.parse(row?.record ?? "{}") as ImportRecord;
+				const rec = fenced(store, spec);
+				if (rec) {
 					lines.push(`${store.slug} ${spec.kind}: already imported (${countsText(rec.counts ?? {})})`);
 				} else {
 					const counts = dryReadCounts(store, spec);
@@ -749,7 +752,7 @@ function rulesRuntimeFlags(store: InboxStore): string[] {
 				const n = Number(((list[i] as Record<string, unknown>).when as Record<string, unknown>).number);
 				(groups.get(n) ?? groups.set(n, []).get(n)!).push(list[i]);
 			}
-			return [...groups.entries()].some(([n, g]) => isCanonicalPrTriple(g, n, isObj(g[0]) ? String(g[0].owner ?? "") : ""));
+			return [...groups.entries()].some(([n, g]) => isCanonicalTriple(g, n, isObj(g[0]) ? String(g[0].owner ?? "") : ""));
 		});
 		if (hasTriples) out.push("rules.yaml:prs");
 	}
@@ -771,7 +774,7 @@ export function status(root = botsRoot()): string {
 	if (boardRec) lines.push(`board: imported (${countsText(boardRec.counts)})${boardUnfenced ? " [unfenced: board.sqlite]" : ""}`);
 	else lines.push(`board: not imported${boardUnfenced ? " [unfenced: board.sqlite]" : ""}`);
 
-	const ordered = [...KINDS].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+	const ordered = KINDS;
 	for (const entry of listBots(root)) {
 		if (entry instanceof BotConfigError) {
 			lines.push(`broken: ${entry.message}`);
@@ -794,7 +797,7 @@ export function status(root = botsRoot()): string {
 		for (const spec of ordered) {
 			const row = importRow(store, spec.kind);
 			if (row) {
-				const rec = JSON.parse(row.record) as ImportRecord;
+				const rec = recordOf(row);
 				lines.push(`  ${spec.kind}: imported (${countsText(rec.counts ?? {})})${row.fenced_at ? "" : " (unfenced)"}`);
 			} else {
 				lines.push(`  ${spec.kind}: not imported`);
@@ -828,29 +831,18 @@ export function exportBot(store: InboxStore, dir: string): string {
 	const cursorsDir = join(dir, "cursors");
 	mkdirSync(cursorsDir, { recursive: true });
 	let cursorCount = 0;
-	const jsonCursors: Array<[CursorName, string]> = [
-		["observed", "agents.json"],
-		["agent-events", "agent-events.json"],
-		["agent-said", "agent-said.json"],
-		["github", "github.json"],
-	];
-	for (const [name, file] of jsonCursors) {
+	const writeCursor = (name: CursorName, text: string) => {
+		writeFileSync(join(dir, LEGACY_CURSOR_FILES[name]), text);
+		cursorCount++;
+	};
+	for (const name of JSON_CURSORS) {
 		const val = getCursor(store, name);
-		if (val !== undefined) {
-			writeFileSync(join(cursorsDir, file), `${JSON.stringify(val, null, 2)}\n`);
-			cursorCount++;
-		}
+		if (val !== undefined) writeCursor(name, `${JSON.stringify(val, null, 2)}\n`);
 	}
 	const seed = getCursor<string>(store, "github-prs-seed");
-	if (seed !== undefined) {
-		writeFileSync(join(cursorsDir, "github-prs.since"), `${seed}\n`);
-		cursorCount++;
-	}
+	if (seed !== undefined) writeCursor("github-prs-seed", `${seed}\n`);
 	const push = getCursor<number>(store, "session-push");
-	if (push !== undefined) {
-		writeFileSync(join(cursorsDir, "session-push.id"), `${push}\n`);
-		cursorCount++;
-	}
+	if (push !== undefined) writeCursor("session-push", `${push}\n`);
 
 	const rulesFile = store.file("rules.yaml");
 	const doc = existsSync(rulesFile) ? YAML.parseDocument(readFileSync(rulesFile, "utf8")) : new YAML.Document({});
@@ -864,14 +856,7 @@ export function exportBot(store: InboxStore, dir: string): string {
 		const byRepo = new Map<string, typeof openPrs>();
 		for (const w of openPrs) (byRepo.get(w.repo) ?? byRepo.set(w.repo, []).get(w.repo)!).push(w);
 		for (const [repo, watches] of byRepo) {
-			const triples = watches.flatMap((w) =>
-				PR_RULES.map((r) => ({
-					when: { number: w.number, ...r.when },
-					action: r.action,
-					tag: r.tag,
-					...(r.action === "do" ? { owner: w.owner } : {}),
-				})),
-			);
+			const triples = watches.flatMap((w) => canonicalTriple(w.number, w.owner));
 			let seq = gh.get(repo, true);
 			if (!(seq instanceof YAMLSeq)) {
 				seq = new YAMLSeq();
@@ -890,7 +875,7 @@ export function exportBot(store: InboxStore, dir: string): string {
 				if (typeof name !== "string") continue;
 				const st = states.get(name);
 				if (!st) continue;
-				for (const field of SCHED_RUN_FIELDS) {
+				for (const field of RUN_FIELDS) {
 					const val = (st as Record<string, unknown>)[field];
 					if (val !== undefined) item.set(field, doc.createNode(val));
 				}

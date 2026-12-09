@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
 import { assertNoStrayRuntime } from "../../state/legacy-import.ts";
 import { readLive, withRows } from "../../state/rows.ts";
-import { claimFire, patchRunState, releaseFire, RUN_FIELDS, runStates, type RunState } from "../../state/schedule.ts";
+import { claimFire, patchRunState, pickRunState, releaseFire, RUN_FIELDS, runStates, type RunState } from "../../state/schedule.ts";
 import { clean, InboxError, openIncident, recordDirect, setNote, stamp, withRulesLock } from "./ledger.ts";
 import { readList, SCHEDULE_LIST, writeList } from "./lists.ts";
 import type { InboxStore } from "./store.ts";
@@ -101,14 +101,6 @@ export function jobDefinition(job: Job): Job {
 	const def = { ...job } as Record<string, unknown>;
 	for (const k of RUN_FIELDS) delete def[k];
 	return def as unknown as Job;
-}
-
-function pickRunState(job: Job): RunState {
-	const state: Record<string, unknown> = {};
-	for (const k of RUN_FIELDS) {
-		if (job[k] !== undefined) state[k] = job[k];
-	}
-	return state as RunState;
 }
 
 export function readJobs(store: InboxStore): Job[] {
@@ -371,10 +363,6 @@ function timeoutSec(job: Job): number {
 function claim(store: InboxStore, job: Job, fire: string): boolean {
 	const staleMs = Math.max(CLAIM_STALE_MS, (timeoutSec(job) + 60) * 1000);
 	return claimFire(store, job.name, fire, staleMs);
-}
-
-function release(store: InboxStore, name: string, fire: string): void {
-	releaseFire(store, name, fire);
 }
 
 /** Run argv with the launcher on PATH; the trimmed stdout, or an error naming the exit and stderr. */
@@ -743,7 +731,7 @@ async function one(store: InboxStore, choice: DueChoice, at: Date, o: RunOptions
 		const line = settle(store, job.name, fire, at, out);
 		return `${out.status} ${job.name} ${fire}: ${line}${out.error ? ` (${out.error})` : ""}`;
 	} finally {
-		release(store, job.name, fire);
+		releaseFire(store, job.name, fire);
 	}
 }
 
@@ -792,7 +780,7 @@ export function finishFire(store: InboxStore, name: string, f: { output: string;
 	const due = dueJobs([job], at);
 	if (!due.length || due[0].fire !== "run") throw new InboxError(`${name} is not due`);
 	const fire = prepareFire(store, name, job.next_fire, "run", at) ?? fireId(job);
-	release(store, name, fire); // a runner's claim, if one noticed this job first
+	releaseFire(store, name, fire); // a runner's claim, if one noticed this job first
 	const summary = f.summary ?? "";
 	let out: Outcome;
 	if (f.error) out = failed(name === DIGEST ? digestFailure(f.error, boundary(job), [{ chat: "all chats", reason: f.error }]) : new Error(f.error));

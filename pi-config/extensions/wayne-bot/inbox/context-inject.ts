@@ -105,22 +105,16 @@ export function renderContext(
 	if (due.length > 0) {
 		const header = "Hints:";
 		const hintLines = due.map((h) => `- [hint ${h.key}] ${h.text}`);
-		const full = [header, ...hintLines].join("\n");
-		if (full.length <= HINTS_MAX_CHARS) {
-			hintsText = full;
-			includedHints = due.map((h) => ({ id: h.id, dueAt: h.dueAt }));
+		const res = capLines(header, hintLines, HINTS_MAX_CHARS, (kept, total) => `… ${kept} of ${total} hints shown`);
+		if (res.keptCount === 0) {
+			// Single oversized hint: clamp so it still fits the 2,000-char cap and gets delivered once.
+			const tail = due.length > 1 ? `\n… 1 of ${due.length} hints shown` : "";
+			const budget = HINTS_MAX_CHARS - header.length - 1 - tail.length - 1;
+			hintsText = `${header}\n${hintLines[0].slice(0, Math.max(0, budget))}…${tail}`;
+			includedHints = [{ id: due[0].id, dueAt: due[0].dueAt }];
 		} else {
-			const res = capLines(header, hintLines, HINTS_MAX_CHARS, (kept, total) => `… ${kept} of ${total} hints shown`);
-			if (res.keptCount === 0) {
-				// Single oversized hint: clamp so it still fits the 2,000-char cap and gets delivered once.
-				const tail = due.length > 1 ? `\n… 1 of ${due.length} hints shown` : "";
-				const budget = HINTS_MAX_CHARS - header.length - 1 - tail.length - 1;
-				hintsText = `${header}\n${hintLines[0].slice(0, Math.max(0, budget))}…${tail}`;
-				includedHints = [{ id: due[0].id, dueAt: due[0].dueAt }];
-			} else {
-				hintsText = res.text;
-				includedHints = due.slice(0, res.keptCount).map((h) => ({ id: h.id, dueAt: h.dueAt }));
-			}
+			hintsText = res.text;
+			includedHints = due.slice(0, res.keptCount).map((h) => ({ id: h.id, dueAt: h.dueAt }));
 		}
 	}
 

@@ -569,17 +569,11 @@ const COMMANDS: Record<string, Command> = {
 			every: { help: "repeat interval in minutes" },
 		},
 		run: (p, store) => {
-			let everyMinutes: number | undefined;
-			if (p.opts.every !== undefined) {
-				const n = Number(p.opts.every);
-				if (!Number.isInteger(n) || n < 1) throw new InboxError("--every must be a positive whole number of minutes");
-				everyMinutes = n;
-			}
 			const h = putHint(store, {
 				key: p.args[0],
 				text: p.args.slice(1).join(" "),
 				dueAt: p.opts.at!,
-				...(everyMinutes !== undefined ? { everyMinutes } : {}),
+				...(p.opts.every !== undefined ? { everyMinutes: Number(p.opts.every) } : {}),
 			});
 			return `hint ${h.key} due ${h.dueAt}${h.everyMinutes !== undefined ? ` every ${h.everyMinutes}m` : ""}`;
 		},

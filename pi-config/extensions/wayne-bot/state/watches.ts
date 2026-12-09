@@ -9,18 +9,8 @@ import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from "../inbox/cli/ledger.ts";
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { withBotRead, withBotWrite, withRead } from "./db.ts";
-import { isImported, registerKind, type KindSpec } from "./legacy-import.ts";
-
-/** Maps a driver failure on the state database (a StateError with the driver's message) to an InboxError. */
-function mapped<T>(f: () => T): T {
-	try {
-		return f();
-	} catch (e) {
-		if (e instanceof InboxError) throw e;
-		throw new InboxError(e instanceof Error ? e.message : String(e));
-	}
-}
+import { inboxErrors, withBotWrite, withRead } from "./db.ts";
+import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
 function readLegacyAgents(store: InboxStore): AgentEntry[] {
 	const file = store.file("rules.yaml");
@@ -30,6 +20,11 @@ function readLegacyAgents(store: InboxStore): AgentEntry[] {
 	return items as AgentEntry[];
 }
 
+function insertAgentWatches(db: SqliteDb, store: InboxStore, list: AgentEntry[]): void {
+	const st = db.prepare("INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, ?, ?)");
+	list.forEach((entry, i) => st.run(store.slug, String(entry.name), i, JSON.stringify(entry)));
+}
+
 /** The one-time import of `agent_watch` from `rules.yaml` into `agent_watches`, keeping list order and legacy fields. */
 export const AGENTS_KIND: KindSpec<AgentEntry[]> = {
 	kind: "agents",
@@ -37,10 +32,7 @@ export const AGENTS_KIND: KindSpec<AgentEntry[]> = {
 	sources: ["rules.yaml"],
 	read: readLegacyAgents,
 	insert: (db, store, payload) => {
-		const st = db.prepare("INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, ?, ?)");
-		payload.forEach((entry, i) => {
-			st.run(store.slug, String(entry.name), i, JSON.stringify(entry));
-		});
+		insertAgentWatches(db, store, payload);
 		return { agents: payload.length };
 	},
 	rules: (doc) => ({ lifted: doc.delete("agent_watch") ? ["agent_watch"] : [] }),
@@ -48,22 +40,14 @@ export const AGENTS_KIND: KindSpec<AgentEntry[]> = {
 
 registerKind(AGENTS_KIND);
 
-function nothingToRead(store: InboxStore): boolean {
-	if (AGENTS_KIND.sources.some((name) => existsSync(store.file(name)))) return false;
-	return !isImported(store, "agents");
-}
-
 /** All agent watches of this bot in list order; `[]` when none were imported or written. */
 export function listAgentWatches(store: InboxStore): AgentEntry[] {
-	return mapped(() => {
-		if (nothingToRead(store)) return [];
-		return withBotRead(store, [], (db) =>
-			db
-				.prepare("SELECT body FROM agent_watches WHERE bot_slug = ? ORDER BY ord")
-				.all(store.slug)
-				.map((r) => JSON.parse(String(r.body)) as AgentEntry),
-		);
-	});
+	return readKind(store, AGENTS_KIND, [], (db) =>
+		db
+			.prepare("SELECT body FROM agent_watches WHERE bot_slug = ? ORDER BY ord")
+			.all(store.slug)
+			.map((r) => JSON.parse(String(r.body)) as AgentEntry),
+	);
 }
 
 /** Upserts one agent watch for this bot; `append` moves an existing entry to the end (`ord = MAX + 1`). */
@@ -73,7 +57,7 @@ export function putAgentWatch(store: InboxStore, entry: AgentEntry, opts?: { app
 	const conflict = opts?.append
 		? "ON CONFLICT(bot_slug, name) DO UPDATE SET ord = excluded.ord, body = excluded.body"
 		: "ON CONFLICT(bot_slug, name) DO UPDATE SET body = excluded.body";
-	mapped(() =>
+	inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			db.prepare(
 				`INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, COALESCE((SELECT MAX(ord) + 1 FROM agent_watches WHERE bot_slug = ?), 0), ?) ${conflict}`,
@@ -87,7 +71,7 @@ export function putAgentWatch(store: InboxStore, entry: AgentEntry, opts?: { app
  * Returns whether a row was deleted.
  */
 export function removeAgentWatch(store: InboxStore, name: string, since?: string): boolean {
-	return mapped(() =>
+	return inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			const r =
 				since !== undefined
@@ -100,13 +84,10 @@ export function removeAgentWatch(store: InboxStore, name: string, since?: string
 
 /** Replaces all agent watches of this bot in one transaction, preserving list order via `ord`. */
 export function replaceAgentWatches(store: InboxStore, entries: AgentEntry[]): void {
-	mapped(() =>
+	inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			db.prepare("DELETE FROM agent_watches WHERE bot_slug = ?").run(store.slug);
-			const st = db.prepare("INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, ?, ?)");
-			entries.forEach((entry, i) => {
-				st.run(store.slug, String(entry.name), i, JSON.stringify(entry));
-			});
+			insertAgentWatches(db, store, entries);
 		}),
 	);
 }
@@ -132,7 +113,7 @@ export const PR_RULES: Rule[] = [
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The canonical `rules.yaml` triple of one watched PR: the fixed rule set with `number` set and `owner` on the two `do` rules. */
-function canonicalTriple(n: number, owner: string): Array<Record<string, unknown>> {
+export function canonicalTriple(n: number, owner: string): Array<Record<string, unknown>> {
 	return PR_RULES.map((r) => ({
 		when: { number: n, ...r.when },
 		action: r.action,
@@ -142,7 +123,7 @@ function canonicalTriple(n: number, owner: string): Array<Record<string, unknown
 }
 
 /** Whether `rules`, in list order, is exactly the canonical triple of `(n, owner)`: same shapes, no extra keys, `owner` equal on both `do` rules. */
-function isCanonicalTriple(rules: unknown[], n: number, owner: string): boolean {
+export function isCanonicalTriple(rules: unknown[], n: number, owner: string): boolean {
 	if (!owner || rules.length !== PR_RULES.length) return false;
 	return rules.every((rule, i) => {
 		if (!isObj(rule)) return false;
@@ -163,7 +144,7 @@ function isCanonicalTriple(rules: unknown[], n: number, owner: string): boolean 
 }
 
 /** One place's rule list, as the lift scan sees it: the canonical triples of the leading `when.number` rules, and every number rule that stays. */
-function scanPlace(items: unknown[], onLift?: (index: number) => void): { watches: Array<{ number: number; owner: string }>; left: Array<{ number: number; reason: string }> } {
+export function scanPlace(items: unknown[], onLift?: (index: number) => void): { watches: Array<{ number: number; owner: string }>; left: Array<{ number: number; reason: string }> } {
 	const numberAt = (item: unknown): number | undefined => {
 		if (!isObj(item)) return undefined;
 		const when = (item as Record<string, unknown>).when;
@@ -249,11 +230,6 @@ export const PRS_KIND: KindSpec<Array<{ repo: string; number: number; owner: str
 
 registerKind(PRS_KIND);
 
-function prNothingToRead(store: InboxStore): boolean {
-	if (PRS_KIND.sources.some((name) => existsSync(store.file(name)))) return false;
-	return !isImported(store, "prs");
-}
-
 const PR_COLS = "repo, number, owner, note, added_at, closed_at, close_reason";
 
 const toPrWatch = (r: Record<string, unknown>): PrWatch => ({
@@ -268,14 +244,11 @@ const toPrWatch = (r: Record<string, unknown>): PrWatch => ({
 
 /** The bot's PR watches in repo and number order; closed ones only with `all`. */
 export function listPrWatches(store: InboxStore, all = false): PrWatch[] {
-	if (prNothingToRead(store)) return [];
-	return mapped(() =>
-		withBotRead(store, [], (db) =>
-			db
-				.prepare(`SELECT ${PR_COLS} FROM pr_watches WHERE bot_slug = ?${all ? "" : " AND closed_at IS NULL"} ORDER BY repo, number`)
-				.all(store.slug)
-				.map(toPrWatch),
-		),
+	return readKind(store, PRS_KIND, [], (db) =>
+		db
+			.prepare(`SELECT ${PR_COLS} FROM pr_watches WHERE bot_slug = ?${all ? "" : " AND closed_at IS NULL"} ORDER BY repo, number`)
+			.all(store.slug)
+			.map(toPrWatch),
 	);
 }
 
@@ -286,8 +259,7 @@ const selectOpen = (db: SqliteDb, store: InboxStore, repo: string, number: numbe
 
 /** The open watch of `(repo, number)`, or `undefined`. */
 export function openPrWatch(store: InboxStore, repo: string, number: number): PrWatch | undefined {
-	if (prNothingToRead(store)) return undefined;
-	return mapped(() => withBotRead(store, undefined, (db) => selectOpen(db, store, repo, number)));
+	return readKind(store, PRS_KIND, undefined, (db) => selectOpen(db, store, repo, number));
 }
 
 /**
@@ -296,7 +268,7 @@ export function openPrWatch(store: InboxStore, repo: string, number: number): Pr
  * classifies the same way the lifted watch would.
  */
 export function previewPrWatch(store: InboxStore, repo: string, number: number): PrWatch | undefined {
-	return mapped(() => withRead(store.root, undefined, (db) => selectOpen(db, store, repo, number), { busyTimeoutMs: store.busyTimeoutMs }));
+	return inboxErrors(() => withRead(store.root, undefined, (db) => selectOpen(db, store, repo, number), { busyTimeoutMs: store.busyTimeoutMs }));
 }
 
 /** Watch `(repo, number)` for `owner`: a closed watch of the same PR reopens. The repo must be a `github:` place in rules.yaml, or the poller would never see the PR. */
@@ -305,7 +277,7 @@ export function watchPr(store: InboxStore, repo: string, number: number, owner: 
 	const who = clean(owner);
 	if (!who) throw new InboxError("owner must not be empty");
 	if (!Object.keys(loadRules(store).github ?? {}).includes(repo)) throw new InboxError(`${repo} is not a github place in rules.yaml; add it there first`);
-	mapped(() =>
+	inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			db.prepare(
 				`INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -318,7 +290,7 @@ export function watchPr(store: InboxStore, repo: string, number: number, owner: 
 /** Close the open watch of `(repo, number)`; `Error: no open watch for <repo>#<n>` when there is none. */
 export function unwatchPr(store: InboxStore, repo: string, number: number): void {
 	if (!Number.isInteger(number) || number <= 0) throw new InboxError(`PR number must be a positive whole number, got '${number}'`);
-	mapped(() => {
+	inboxErrors(() => {
 		const n = withBotWrite(store, (db) =>
 			db
 				.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = 'unwatched' WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL")

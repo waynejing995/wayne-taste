@@ -8,8 +8,8 @@ import { isMap, isSeq } from "yaml";
 import type { Job } from "../inbox/cli/jobs.ts";
 import { InboxError, readRulesFile } from "../inbox/cli/ledger.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { withBotRead, withBotWrite } from "./db.ts";
-import { isImported, registerKind, type KindSpec } from "./legacy-import.ts";
+import { inboxErrors, withBotWrite } from "./db.ts";
+import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
 export const RUN_FIELDS = [
 	"next_fire",
@@ -23,19 +23,13 @@ export const RUN_FIELDS = [
 	"backfill_since",
 ] as const;
 
-export type RunState = Pick<
-	Job,
-	"next_fire" | "last" | "last_ok" | "fires" | "streak" | "backoff_until" | "incident_row" | "turn_fire" | "backfill_since"
->;
+export type RunState = Pick<Job, (typeof RUN_FIELDS)[number]>;
 
-/** Maps a driver failure on the state database (a StateError with the driver's message) to an InboxError. */
-function mapped<T>(f: () => T): T {
-	try {
-		return f();
-	} catch (e) {
-		if (e instanceof InboxError) throw e;
-		throw new InboxError(e instanceof Error ? e.message : String(e));
-	}
+/** The run fields set on one job. */
+export function pickRunState(job: { [k in (typeof RUN_FIELDS)[number]]?: unknown }): RunState {
+	const state: Record<string, unknown> = {};
+	for (const field of RUN_FIELDS) if (job[field] !== undefined) state[field] = job[field];
+	return state as RunState;
 }
 
 function readLegacyScheduleState(store: InboxStore): Array<[string, RunState]> {
@@ -48,15 +42,8 @@ function readLegacyScheduleState(store: InboxStore): Array<[string, RunState]> {
 		if (typeof raw !== "object" || raw === null) continue;
 		const job = raw as Record<string, unknown>;
 		if (typeof job.name !== "string") continue;
-		const state: Record<string, unknown> = {};
-		let has = false;
-		for (const field of RUN_FIELDS) {
-			if (job[field] !== undefined) {
-				state[field] = job[field];
-				has = true;
-			}
-		}
-		if (has) out.push([job.name, state as RunState]);
+		const state = pickRunState(job);
+		if (Object.keys(state).length > 0) out.push([job.name, state]);
 	}
 	return out;
 }
@@ -89,19 +76,11 @@ export const SCHEDULE_KIND: KindSpec<Array<[string, RunState]>> = {
 
 registerKind(SCHEDULE_KIND);
 
-function nothingToRead(store: InboxStore): boolean {
-	if (SCHEDULE_KIND.sources.some((name) => existsSync(store.file(name)))) return false;
-	return !isImported(store, "schedule");
-}
-
 /** All run-state objects of this bot keyed by job name. */
 export function runStates(store: InboxStore): Map<string, RunState> {
-	return mapped(() => {
-		if (nothingToRead(store)) return new Map();
-		return withBotRead(store, new Map(), (db) => {
-			const rows = db.prepare("SELECT job, body FROM schedule_state WHERE bot_slug = ?").all(store.slug);
-			return new Map(rows.map((r) => [String(r.job), JSON.parse(String(r.body)) as RunState]));
-		});
+	return readKind(store, SCHEDULE_KIND, new Map(), (db) => {
+		const rows = db.prepare("SELECT job, body FROM schedule_state WHERE bot_slug = ?").all(store.slug);
+		return new Map(rows.map((r) => [String(r.job), JSON.parse(String(r.body)) as RunState]));
 	});
 }
 
@@ -110,7 +89,7 @@ export function runStates(store: InboxStore): Map<string, RunState> {
  * If `change` returns `undefined`, nothing is written and `undefined` is returned.
  */
 export function patchRunState(store: InboxStore, job: string, change: (s: RunState) => RunState | undefined): RunState | undefined {
-	return mapped(() =>
+	return inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			const row = db.prepare("SELECT body FROM schedule_state WHERE bot_slug = ? AND job = ?").get(store.slug, job);
 			const current = row ? (JSON.parse(String(row.body)) as RunState) : {};
@@ -127,7 +106,7 @@ export function patchRunState(store: InboxStore, job: string, change: (s: RunSta
 
 /** Deletes a job's `schedule_state` and `schedule_claims` rows in one transaction. */
 export function deleteScheduleState(store: InboxStore, job: string): void {
-	mapped(() =>
+	inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			db.prepare("DELETE FROM schedule_state WHERE bot_slug = ? AND job = ?").run(store.slug, job);
 			db.prepare("DELETE FROM schedule_claims WHERE bot_slug = ? AND job = ?").run(store.slug, job);
@@ -141,7 +120,7 @@ export function deleteScheduleState(store: InboxStore, job: string): void {
  */
 export function claimFire(store: InboxStore, job: string, fire: string, staleMs: number): boolean {
 	const now = Date.now();
-	return mapped(() =>
+	return inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			const ins = db
 				.prepare("INSERT OR IGNORE INTO schedule_claims (bot_slug, job, fire, pid, claimed_at_ms) VALUES (?, ?, ?, ?, ?)")
@@ -163,7 +142,7 @@ export function claimFire(store: InboxStore, job: string, fire: string, staleMs:
 
 /** Releases the claim on `(job, fire)` for this bot. */
 export function releaseFire(store: InboxStore, job: string, fire: string): void {
-	mapped(() =>
+	inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			db.prepare("DELETE FROM schedule_claims WHERE bot_slug = ? AND job = ? AND fire = ?").run(store.slug, job, fire);
 		}),

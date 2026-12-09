@@ -6,13 +6,13 @@
  * through `withBotRead`/`withBotWrite`, so the bot's one-time legacy import runs first; connections are opened
  * per operation, so no process caches a snapshot.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { COLUMNS, formatTsv, InboxError, parseTsv, stamp, type Row } from "../inbox/cli/ledger.ts";
 import { openSqlite, type SqlValue, type SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { stateDbPath, withBotRead, withBotWrite } from "./db.ts";
-import { detachLegacySqlite, isImported, isMovedLine, isSqliteFile, registerKind, type KindSpec } from "./legacy-import.ts";
+import { inboxErrors, stateDbPath, withBotWrite } from "./db.ts";
+import { detachLegacySqlite, isSqliteFile, readKind, readLegacyFile, registerKind, type KindSpec } from "./legacy-import.ts";
 
 export type SearchState = "live" | "done" | "all";
 export interface SearchQuery {
@@ -31,7 +31,6 @@ export interface RowTx {
 	live(): Row[];
 	/** First row with this key: live first, then archive order. */
 	byKey(key: string): Row | undefined;
-	maxId(): number;
 	/** Allocates max(id) + 1 within the bot. `archived` inserts as done at the end of the archive. Returns the id. */
 	insert(row: Omit<Row, "id">, archived: boolean): string;
 	/** Live rows only; throws InboxError naming a missing id. */
@@ -46,18 +45,9 @@ const cols = () => COLUMNS.join(", ");
 const placeholders = () => Array(COLUMNS.length + 3).fill("?").join(", ");
 const SEARCH_COLUMNS = ["key", "subject", "note", "link", "owner", "tag", "source"];
 
+const insertSql = () => `INSERT INTO inbox_rows (bot_slug, ${cols()}, archived, archive_seq) VALUES (${placeholders()})`;
 const toRow = (r: Record<string, SqlValue>): Row => Object.fromEntries(COLUMNS.map((c) => [c, String(r[c])]));
 const params = (row: Row): SqlValue[] => COLUMNS.map((c) => (c === "id" ? Number(row[c]) : row[c]));
-
-/** Maps a driver failure on the state database (a StateError with the driver's message) to an InboxError. */
-function mapped<T>(f: () => T): T {
-	try {
-		return f();
-	} catch (e) {
-		if (e instanceof InboxError) throw e;
-		throw new InboxError(e instanceof Error ? e.message : String(e));
-	}
-}
 
 /** One legacy row the import inserts: the Wave 1 columns plus its archived flag and its place in the archive. */
 interface LegacyRow extends Row {
@@ -98,10 +88,9 @@ function readLegacySqlite(store: InboxStore): RowsPayload {
  * rows take archive_seq by their order in the file, as Wave 1's import did.
  */
 function checkedRows(store: InboxStore, name: string, live: boolean): LegacyRow[] {
-	const file = store.file(name);
-	if (!existsSync(file)) return [];
-	const text = readFileSync(file, "utf8");
-	if (isMovedLine(text.split("\n", 1)[0] ?? "")) return [];
+	const hit = readLegacyFile(store, name);
+	if (!hit) return [];
+	const { file, text } = hit;
 	const rows = parseTsv(text, file);
 	// Physical line numbers and raw text of the non-empty lines (parseTsv drops empty ones): the header is first, row i is at i + 1.
 	const lines = text.split("\n").flatMap((raw, i) => (raw === "" ? [] : [{ line: i + 1, raw }]));
@@ -131,7 +120,7 @@ export const ROWS_KIND: KindSpec<RowsPayload> = {
 			? readLegacySqlite(store)
 			: { archive: checkedRows(store, "archive.tsv", false), live: checkedRows(store, "ledger.tsv", true) },
 	insert: (db, store, payload) => {
-		const insert = db.prepare(`INSERT INTO inbox_rows (bot_slug, ${cols()}, archived, archive_seq) VALUES (${placeholders()})`);
+		const insert = db.prepare(insertSql());
 		// The archive goes first, keeping its archive_seq order and every id, as Wave 1's import did.
 		for (const row of [...payload.archive, ...payload.live])
 			insert.run(store.slug, ...params(row), row.archived, row.archive_seq);
@@ -141,19 +130,9 @@ export const ROWS_KIND: KindSpec<RowsPayload> = {
 
 registerKind(ROWS_KIND);
 
-/**
- * True when a read has nothing to find and nothing to import: no legacy sources, and no import record, so the
- * bot's rows cannot exist. Reads return their empty value without creating files, as Wave 1's reads did.
- */
-function nothingToRead(store: InboxStore): boolean {
-	if (ROWS_KIND.sources.some((name) => existsSync(store.file(name)))) return false;
-	return !isImported(store, "rows");
-}
-
 /** A read of the bot's rows: the one-time import runs first (Wave 1's `withReadDb` empty semantics). */
 function withRowsRead<T>(store: InboxStore, empty: T, fn: (db: SqliteDb) => T): T {
-	if (nothingToRead(store)) return empty;
-	return withBotRead(store, empty, fn);
+	return readKind(store, ROWS_KIND, empty, fn);
 }
 
 function selectRows(db: SqliteDb, store: InboxStore, where: string, order: string): Row[] {
@@ -169,7 +148,7 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 	const byKeyStmt = db.prepare(`SELECT ${cols()} FROM inbox_rows WHERE bot_slug = ? AND key = ? ORDER BY archived, seq LIMIT 1`);
 	const maxIdStmt = db.prepare("SELECT coalesce(max(id), 0) AS m FROM inbox_rows WHERE bot_slug = ?");
 	const nextArchiveStmt = db.prepare("SELECT coalesce(max(archive_seq), 0) + 1 AS n FROM inbox_rows WHERE bot_slug = ? AND archived = 1");
-	const insertStmt = db.prepare(`INSERT INTO inbox_rows (bot_slug, ${cols()}, archived, archive_seq) VALUES (${placeholders()})`);
+	const insertStmt = db.prepare(insertSql());
 	const archiveStmt = db.prepare("UPDATE inbox_rows SET archived = 1, state = 'done', note = ?, archive_seq = ? WHERE bot_slug = ? AND archived = 0 AND id = ?");
 	const maxId = () => Number(maxIdStmt.get(slug)?.m);
 	const nextArchiveSeq = () => Number(nextArchiveStmt.get(slug)?.n);
@@ -180,7 +159,6 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 			const r = byKeyStmt.get(slug, key);
 			return r === undefined ? undefined : toRow(r);
 		},
-		maxId,
 		insert: (row, archived) => {
 			const id = maxId() + 1;
 			const seq = archived ? nextArchiveSeq() : null;
@@ -227,7 +205,7 @@ function signalChange(store: InboxStore): void {
 
 /** One write transaction over the bot's rows: the one-time import runs first, then `fn` inside `BEGIN IMMEDIATE … COMMIT`. `fn` also receives the connection, for callers that touch other tables of the same database in the same transaction. */
 export function withRows<T>(store: InboxStore, fn: (tx: RowTx, db: SqliteDb) => T): T {
-	return mapped(() => {
+	return inboxErrors(() => {
 		const out = withBotWrite(store, (db) => fn(rowTx(db, store), db));
 		signalChange(store);
 		return out;
@@ -236,18 +214,18 @@ export function withRows<T>(store: InboxStore, fn: (tx: RowTx, db: SqliteDb) => 
 
 /** Live rows in seq order; `[]` when the bot has no imported rows and no legacy sources. */
 export function readLive(store: InboxStore): Row[] {
-	return mapped(() => withRowsRead(store, [], (db) => selectRows(db, store, "archived = 0", "seq")));
+	return inboxErrors(() => withRowsRead(store, [], (db) => selectRows(db, store, "archived = 0", "seq")));
 }
 
 /** Archived rows in archive order; `[]` when the bot has no imported rows and no legacy sources. */
 export function readArchive(store: InboxStore): Row[] {
-	return mapped(() => withRowsRead(store, [], (db) => selectRows(db, store, "archived = 1", "archive_seq")));
+	return inboxErrors(() => withRowsRead(store, [], (db) => selectRows(db, store, "archived = 1", "archive_seq")));
 }
 
 /** Rows of full history whose key starts with `prefix`, live first then archive order. */
 export function rowsWithKeyPrefix(store: InboxStore, prefix: string): Row[] {
 	const n = [...prefix].length;
-	return mapped(() =>
+	return inboxErrors(() =>
 		withRowsRead(store, [], (db) =>
 			db
 				.prepare(`SELECT ${cols()} FROM inbox_rows WHERE bot_slug = ? AND substr(key, 1, ?) = ? ORDER BY archived, coalesce(archive_seq, seq)`)
@@ -259,7 +237,7 @@ export function rowsWithKeyPrefix(store: InboxStore, prefix: string): Row[] {
 
 /** The subset of `keys` present anywhere in the bot's history. */
 export function keysExist(store: InboxStore, keys: string[]): Set<string> {
-	return mapped(() =>
+	return inboxErrors(() =>
 		withRowsRead(store, new Set<string>(), (db) => {
 			const st = db.prepare("SELECT 1 AS hit FROM inbox_rows WHERE bot_slug = ? AND key = ? LIMIT 1");
 			return new Set(keys.filter((k) => st.get(store.slug, k) !== undefined));
@@ -269,7 +247,7 @@ export function keysExist(store: InboxStore, keys: string[]): Set<string> {
 
 /** The bot's max id, live only or over full history. */
 export function maxId(store: InboxStore, which: "live" | "all"): number {
-	return mapped(() =>
+	return inboxErrors(() =>
 		withRowsRead(store, 0, (db) =>
 			Number(db.prepare(`SELECT coalesce(max(id), 0) AS m FROM inbox_rows WHERE bot_slug = ?${which === "live" ? " AND archived = 0" : ""}`).get(store.slug)?.m),
 		),
@@ -302,7 +280,7 @@ export function search(store: InboxStore, q: SearchQuery): SearchResult {
 	if (q.state === "live") where.push("archived = 0");
 	if (q.state === "done") where.push("archived = 1");
 	const cond = `WHERE ${where.join(" AND ")}`;
-	return mapped(() =>
+	return inboxErrors(() =>
 		withRowsRead(store, { rows: [], more: 0 }, (db) => {
 			const total = Number(db.prepare(`SELECT count(*) AS n FROM inbox_rows ${cond}`).get(...bound)?.n);
 			const rows = db
@@ -318,7 +296,7 @@ export function exportTsv(store: InboxStore, dir: string): { ledger: number; arc
 	const liveFile = join(dir, "ledger.tsv");
 	const doneFile = join(dir, "archive.tsv");
 	if (existsSync(liveFile) || existsSync(doneFile)) throw new InboxError(`${dir} already holds ledger.tsv or archive.tsv`);
-	const { live, done } = mapped(() =>
+	const { live, done } = inboxErrors(() =>
 		withRowsRead(store, { live: [] as Row[], done: [] as Row[] }, (db) => {
 			db.exec("BEGIN");
 			try {

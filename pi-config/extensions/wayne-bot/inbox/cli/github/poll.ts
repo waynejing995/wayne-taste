@@ -188,9 +188,7 @@ function newestIso(candidates: string[]): string | undefined {
 }
 
 function readLegacySince(store: InboxStore): string | undefined {
-	const raw = getCursor<string>(store, "github-prs-seed");
-	const trimmed = typeof raw === "string" ? raw.trim() : "";
-	return trimmed || undefined;
+	return getCursor<string>(store, "github-prs-seed");
 }
 
 function hasRepoEventRule(rules: { when?: Record<string, unknown> }[]): boolean {

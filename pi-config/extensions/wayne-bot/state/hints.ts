@@ -5,7 +5,7 @@
 import { parseStamp } from "../inbox/cli/jobs.ts";
 import { clean, InboxError, stamp } from "../inbox/cli/ledger.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { withBotRead, withBotWrite } from "./db.ts";
+import { inboxErrors, withBotRead, withBotWrite } from "./db.ts";
 
 /** One scheduled hint of a bot. */
 export interface Hint {
@@ -16,16 +16,6 @@ export interface Hint {
 	createdAt: string;
 	injectedAt?: string;
 	doneAt?: string;
-}
-
-/** Maps a driver failure on the state database (a StateError with the driver's message) to an InboxError. */
-function mapped<T>(f: () => T): T {
-	try {
-		return f();
-	} catch (e) {
-		if (e instanceof InboxError) throw e;
-		throw new InboxError(e instanceof Error ? e.message : String(e));
-	}
 }
 
 function checkDueAt(text: string): string {
@@ -82,7 +72,7 @@ export function putHint(store: InboxStore, h: { key: string; text: string; dueAt
 	}
 	const everyMinutes = h.everyMinutes ?? null;
 	const createdAt = stamp(new Date(), true);
-	return mapped(() =>
+	return inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			db.prepare(
 				`INSERT INTO hints (bot_slug, key, text, due_at, every_minutes, created_at)
@@ -102,7 +92,7 @@ export function putHint(store: InboxStore, h: { key: string; text: string; dueAt
 
 /** Lists hints of this bot ordered by `due_at, id`; closed ones only with `all`. */
 export function listHints(store: InboxStore, opts?: { all?: boolean }): Hint[] {
-	return mapped(() =>
+	return inboxErrors(() =>
 		withBotRead(store, [], (db) =>
 			db
 				.prepare(`SELECT ${COLS} FROM hints WHERE bot_slug = ?${opts?.all ? "" : " AND done_at IS NULL"} ORDER BY due_at ASC, id ASC`)
@@ -115,7 +105,7 @@ export function listHints(store: InboxStore, opts?: { all?: boolean }): Hint[] {
 /** Open hints due at or before `now`, oldest first, carrying their row `id` for branch acknowledgement. */
 export function dueHints(store: InboxStore, now: Date): Array<Hint & { id: number }> {
 	const cutoff = stamp(now, true);
-	return mapped(() =>
+	return inboxErrors(() =>
 		withBotRead(store, [], (db) =>
 			db
 				.prepare(`SELECT ${COLS} FROM hints WHERE bot_slug = ? AND done_at IS NULL AND due_at <= ? ORDER BY due_at ASC, id ASC`)
@@ -133,7 +123,7 @@ export function dueHints(store: InboxStore, now: Date): Array<Hint & { id: numbe
 export function ackHints(store: InboxStore, sent: Array<{ id: number; dueAt: string }>, now: Date): number {
 	if (sent.length === 0) return 0;
 	const nowStamp = stamp(now, true);
-	return mapped(() =>
+	return inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			const select = db.prepare("SELECT every_minutes FROM hints WHERE id = ? AND bot_slug = ? AND due_at = ? AND done_at IS NULL");
 			const markDone = db.prepare("UPDATE hints SET done_at = ?, injected_at = ? WHERE id = ? AND bot_slug = ? AND due_at = ? AND done_at IS NULL");
@@ -158,7 +148,7 @@ export function ackHints(store: InboxStore, sent: Array<{ id: number; dueAt: str
 export function doneHint(store: InboxStore, key: string): boolean {
 	const k = clean(key);
 	if (!k) throw new InboxError("hint key must not be empty");
-	return mapped(() =>
+	return inboxErrors(() =>
 		withBotWrite(store, (db) =>
 			db.prepare("UPDATE hints SET done_at = ? WHERE bot_slug = ? AND key = ? AND done_at IS NULL").run(stamp(new Date(), true), store.slug, k).changes > 0,
 		),

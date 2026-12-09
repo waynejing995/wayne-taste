@@ -2,63 +2,44 @@
  * Runtime cursors on the shared state database, partitioned by `bot_slug`. This module owns all `cursors` SQL and
  * the one-time import of the six legacy cursor files through `CURSORS_KIND`.
  */
-import { existsSync, readFileSync } from "node:fs";
 import { validateGithubCursor } from "../inbox/cli/github/cursor.ts";
 import { InboxError, stamp } from "../inbox/cli/ledger.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { withBotRead, withBotWrite } from "./db.ts";
-import { isImported, isMovedLine, registerKind, type KindSpec } from "./legacy-import.ts";
+import { inboxErrors, withBotWrite } from "./db.ts";
+import { parseLegacyJson, readKind, readLegacyFile, registerKind, type KindSpec } from "./legacy-import.ts";
 
 export type CursorName = "observed" | "agent-events" | "agent-said" | "github" | "github-prs-seed" | "session-push";
 
+/** The legacy file of each cursor, store-relative. The four JSON cursors share one read and one export path. */
+export const LEGACY_CURSOR_FILES: Record<CursorName, string> = {
+	observed: "cursors/agents.json",
+	"agent-events": "cursors/agent-events.json",
+	"agent-said": "cursors/agent-said.json",
+	github: "cursors/github.json",
+	"github-prs-seed": "cursors/github-prs.since",
+	"session-push": "cursors/session-push.id",
+};
+
+/** The cursors stored as JSON. The other two are plain text: a seed stamp and a row id. */
+export const JSON_CURSORS = (Object.keys(LEGACY_CURSOR_FILES) as CursorName[]).filter((name) => name !== "github-prs-seed" && name !== "session-push");
+
 type CursorEntry = [CursorName, unknown];
-
-/** Maps a driver failure on the state database (a StateError with the driver's message) to an InboxError. */
-function mapped<T>(f: () => T): T {
-	try {
-		return f();
-	} catch (e) {
-		if (e instanceof InboxError) throw e;
-		throw new InboxError(e instanceof Error ? e.message : String(e));
-	}
-}
-
-function readLegacyFile(store: InboxStore, rel: string): { file: string; text: string } | undefined {
-	const file = store.file(rel);
-	if (!existsSync(file)) return undefined;
-	const text = readFileSync(file, "utf8");
-	if (isMovedLine(text.split("\n", 1)[0] ?? "")) return undefined;
-	return { file, text };
-}
-
-function parseLegacyJson(file: string, text: string): unknown {
-	try {
-		return JSON.parse(text);
-	} catch (e) {
-		throw new InboxError(`${file}: ${(e as Error).message}`);
-	}
-}
 
 function readLegacyCursors(store: InboxStore): CursorEntry[] {
 	const entries: CursorEntry[] = [];
-	const jsonCursors: Array<[string, CursorName]> = [
-		["cursors/agents.json", "observed"],
-		["cursors/agent-events.json", "agent-events"],
-		["cursors/agent-said.json", "agent-said"],
-	];
-	for (const [rel, name] of jsonCursors) {
-		const hit = readLegacyFile(store, rel);
-		if (hit) entries.push([name, parseLegacyJson(hit.file, hit.text)]);
+	for (const name of JSON_CURSORS) {
+		const hit = readLegacyFile(store, LEGACY_CURSOR_FILES[name]);
+		if (!hit) continue;
+		const parsed = parseLegacyJson(hit.file, hit.text);
+		entries.push([name, name === "github" ? validateGithubCursor(parsed, hit.file) : parsed]);
 	}
-	const gh = readLegacyFile(store, "cursors/github.json");
-	if (gh) entries.push(["github", validateGithubCursor(parseLegacyJson(gh.file, gh.text), gh.file)]);
 
-	const seed = readLegacyFile(store, "cursors/github-prs.since");
+	const seed = readLegacyFile(store, LEGACY_CURSOR_FILES["github-prs-seed"]);
 	if (seed) {
 		const trimmed = seed.text.trim();
 		if (trimmed !== "") entries.push(["github-prs-seed", trimmed]);
 	}
-	const push = readLegacyFile(store, "cursors/session-push.id");
+	const push = readLegacyFile(store, LEGACY_CURSOR_FILES["session-push"]);
 	if (push) {
 		const raw = push.text.trim();
 		const n = raw === "" ? Number.NaN : Number(raw);
@@ -72,14 +53,7 @@ function readLegacyCursors(store: InboxStore): CursorEntry[] {
 export const CURSORS_KIND: KindSpec<CursorEntry[]> = {
 	kind: "cursors",
 	locks: ["cursors/agents.json.lock", "cursors/agent-said.json.lock"],
-	sources: [
-		"cursors/agents.json",
-		"cursors/agent-events.json",
-		"cursors/agent-said.json",
-		"cursors/github.json",
-		"cursors/github-prs.since",
-		"cursors/session-push.id",
-	],
+	sources: Object.values(LEGACY_CURSOR_FILES),
 	read: readLegacyCursors,
 	insert: (db, store, payload) => {
 		const now = stamp(new Date(), true);
@@ -91,19 +65,11 @@ export const CURSORS_KIND: KindSpec<CursorEntry[]> = {
 
 registerKind(CURSORS_KIND);
 
-function nothingToRead(store: InboxStore): boolean {
-	if (CURSORS_KIND.sources.some((name) => existsSync(store.file(name)))) return false;
-	return !isImported(store, "cursors");
-}
-
 /** Reads one cursor for this bot, or `undefined` when absent. Runs the one-time import first when needed. */
 export function getCursor<T>(store: InboxStore, name: CursorName): T | undefined {
-	return mapped(() => {
-		if (nothingToRead(store)) return undefined;
-		return withBotRead(store, undefined, (db) => {
-			const row = db.prepare("SELECT value FROM cursors WHERE bot_slug = ? AND name = ?").get(store.slug, name);
-			return row === undefined ? undefined : (JSON.parse(String(row.value)) as T);
-		});
+	return readKind(store, CURSORS_KIND, undefined, (db) => {
+		const row = db.prepare("SELECT value FROM cursors WHERE bot_slug = ? AND name = ?").get(store.slug, name);
+		return row === undefined ? undefined : (JSON.parse(String(row.value)) as T);
 	});
 }
 
@@ -111,7 +77,7 @@ export function getCursor<T>(store: InboxStore, name: CursorName): T | undefined
 export function putCursor<T>(store: InboxStore, name: CursorName, value: T): void {
 	const json = JSON.stringify(value);
 	const now = stamp(new Date(), true);
-	mapped(() =>
+	inboxErrors(() =>
 		withBotWrite(store, (db) => {
 			db.prepare(
 				"INSERT INTO cursors (bot_slug, name, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(bot_slug, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",

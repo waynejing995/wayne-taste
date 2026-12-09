@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { botsRoot } from "../bots/registry.ts";
-import { withLock } from "../inbox/cli/ledger.ts";
+import { InboxError, withLock } from "../inbox/cli/ledger.ts";
 import { openSqlite, type SqlValue, type SqliteDb, type SqliteStatement } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 
@@ -180,6 +180,16 @@ export function stateDbPath(root = botsRoot()): string {
 	return join(root, "wayne-bot.sqlite");
 }
 
+/** Maps a driver failure on the state database (a StateError with the driver's message) to an InboxError. */
+export function inboxErrors<T>(f: () => T): T {
+	try {
+		return f();
+	} catch (e) {
+		if (e instanceof InboxError) throw e;
+		throw new InboxError(e instanceof Error ? e.message : String(e));
+	}
+}
+
 /** Maps every driver error to a StateError with the driver's message; a StateError passes through. */
 function mapped<T>(f: () => T): T {
 	try {
@@ -342,11 +352,9 @@ const BOT_SCOPED_TABLES = [
 /** Moves every bot-scoped row from `from` to `to` in one transaction over every bot-scoped table. */
 export function rekeyPartition(root: string, from: string, to: string): void {
 	if (from === to || !existsSync(stateDbPath(root))) return;
-	mapped(() =>
-		withWrite(root, (db) => {
-			for (const table of BOT_SCOPED_TABLES) db.prepare(`UPDATE ${table} SET bot_slug = ? WHERE bot_slug = ?`).run(to, from);
-		}),
-	);
+	withWrite(root, (db) => {
+		for (const table of BOT_SCOPED_TABLES) db.prepare(`UPDATE ${table} SET bot_slug = ? WHERE bot_slug = ?`).run(to, from);
+	});
 	afterRekey?.(root, from, to);
 }
 
