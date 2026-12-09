@@ -142,6 +142,33 @@ try {
 		strictEqual(active[0].everyMinutes, undefined);
 	});
 
+	await check("U26: re-adding an existing key mints a fresh id so old ack pairs do not close it", () => {
+		const store = fresh("readd-bot");
+		const sameDueAt = "2020-01-01 00:00";
+		putHint(store, { key: "k", text: "first text", dueAt: sameDueAt });
+
+		const [due1] = dueHints(store, new Date(2026, 11, 10, 9, 0));
+		ok(due1);
+		const oldPair = { id: due1.id, dueAt: due1.dueAt };
+		strictEqual(ackHints(store, [oldPair], new Date(2026, 11, 10, 9, 1)), 1);
+		strictEqual(dueHints(store, new Date(2026, 11, 10, 9, 2)).length, 0);
+
+		putHint(store, { key: "k", text: "second text", dueAt: sameDueAt });
+
+		// Replaying the old (id, dueAt) receipt from the session branch must be a no-op.
+		strictEqual(ackHints(store, [oldPair], new Date(2026, 11, 10, 9, 3)), 0);
+
+		const active = listHints(store);
+		strictEqual(active.length, 1);
+		strictEqual(active[0].doneAt, undefined);
+
+		const due2 = dueHints(store, new Date(2026, 11, 10, 9, 3));
+		strictEqual(due2.length, 1);
+		ok(due2[0].id !== due1.id, `expected fresh id after re-add, got ${due2[0].id}`);
+		strictEqual(due2[0].text, "second text");
+		strictEqual(due2[0].dueAt, sameDueAt);
+	});
+
 	await check("U26: CLI hint add|ls|done round trip and bot isolation", () => {
 		fresh("cli-a");
 		fresh("cli-b");

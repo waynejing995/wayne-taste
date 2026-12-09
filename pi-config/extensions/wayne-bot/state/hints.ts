@@ -60,7 +60,7 @@ function toHint(r: Record<string, unknown>): Hint {
 	};
 }
 
-/** Upserts one scheduled hint by `(bot_slug, key)`; clears `injected_at` and `done_at` so a re-added key is active again. */
+/** Replaces or inserts one scheduled hint by `(bot_slug, key)` with a fresh row `id` so old branch ack pairs match nothing. */
 export function putHint(store: InboxStore, h: { key: string; text: string; dueAt: string; everyMinutes?: number }): Hint {
 	const key = clean(h.key);
 	if (!key) throw new InboxError("hint key must not be empty");
@@ -74,15 +74,10 @@ export function putHint(store: InboxStore, h: { key: string; text: string; dueAt
 	const createdAt = stamp(new Date(), true);
 	return inboxErrors(() =>
 		withBotWrite(store, (db) => {
+			db.prepare("DELETE FROM hints WHERE bot_slug = ? AND key = ?").run(store.slug, key);
 			db.prepare(
 				`INSERT INTO hints (bot_slug, key, text, due_at, every_minutes, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(bot_slug, key) DO UPDATE SET
-				   text = excluded.text,
-				   due_at = excluded.due_at,
-				   every_minutes = excluded.every_minutes,
-				   injected_at = NULL,
-				   done_at = NULL`,
+				 VALUES (?, ?, ?, ?, ?, ?)`,
 			).run(store.slug, key, text, dueAt, everyMinutes, createdAt);
 			const row = db.prepare(`SELECT ${COLS} FROM hints WHERE bot_slug = ? AND key = ?`).get(store.slug, key);
 			return toHint(row!);

@@ -209,8 +209,8 @@ function applyOp(store, model, op) {
 				const h = putHint(store, upsert);
 				strictEqual(h.dueAt, op.due, "putHint stored another due time");
 			});
-			const had = model.hints.get(op.key);
-			model.hints.set(op.key, { ...upsert, done: false, seq: had ? had.seq : ++model.hintSeq });
+			// A re-add replaces the row and takes a fresh id, so it sorts after hints added before it.
+			model.hints.set(op.key, { ...upsert, done: false, seq: ++model.hintSeq });
 			return;
 		}
 		case "hintDone": {
