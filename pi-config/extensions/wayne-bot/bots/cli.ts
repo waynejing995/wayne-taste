@@ -6,6 +6,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import YAML from "yaml";
+import { StateError } from "../state/db.ts";
+import { exportBot, importAll, resolveImportTargets, status as dbStatus } from "../state/legacy-import.ts";
 import { readLive } from "../state/rows.ts";
 import { InboxError, parseYaml } from "../inbox/cli/ledger.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
@@ -16,7 +18,7 @@ type Opt = { help?: string; required?: boolean; flag?: boolean };
 type Parsed = { args: string[]; opts: Record<string, string | undefined> };
 interface Command {
 	help: string;
-	/** Positional names; a trailing `...` takes the rest (at least one). */
+	/** Positional names; a trailing `...` takes at least one, `...?` zero or more. */
 	args?: string[];
 	opts?: Record<string, Opt>;
 	run: (p: Parsed) => string | Promise<string>;
@@ -51,20 +53,23 @@ function parse(name: string, cmd: Command, argv: string[]): Parsed {
 	}
 	for (const [key, spec] of Object.entries(specs)) if (p.opts[key] === undefined && spec.required) throw new InboxError(`Missing option '--${key}'.`);
 	const names = cmd.args ?? [];
-	const variadic = names.at(-1)?.endsWith("...");
-	if (p.args.length < names.length || (!variadic && p.args.length > names.length))
-		throw new InboxError(`${name} takes ${variadic ? `at least ${names.length}` : names.length} argument(s): ${names.join(" ") || "none"}, got ${p.args.length}`);
+	const last = names.at(-1);
+	const optionalVariadic = last?.endsWith("...?") ?? false;
+	const variadic = optionalVariadic || (last?.endsWith("...") ?? false);
+	const min = optionalVariadic ? names.length - 1 : names.length;
+	if (p.args.length < min || (!variadic && p.args.length > names.length))
+		throw new InboxError(`${name} takes ${variadic ? `at least ${min}` : names.length} argument(s): ${names.join(" ") || "none"}, got ${p.args.length}`);
 	return p;
 }
 
 function usage(name: string, cmd: Command): string {
-	const args = (cmd.args ?? []).map((a) => a.toUpperCase()).join(" ");
+	const args = (cmd.args ?? []).map((a) => (a.endsWith("...?") ? `[${a.slice(0, -4).toUpperCase()}...]` : a.toUpperCase())).join(" ");
 	const opts = Object.entries(cmd.opts ?? {}).map(([k, o]) => `  --${k}${o.flag ? "" : " TEXT"}  ${[o.help, o.required && "required"].filter(Boolean).join("; ")}`);
 	return [`Usage: bot ${name}${args ? ` ${args}` : ""}${opts.length ? " [OPTIONS]" : ""}`, "", cmd.help, ...(opts.length ? ["", ...opts] : [])].join("\n");
 }
 
 function overview(): string {
-	return ["Usage: bot COMMAND [ARGS]... [OPTIONS]", "", "Commands:", ...Object.entries(COMMANDS).map(([n, c]) => `  ${n.padEnd(10)} ${c.help.split(". ")[0]}`)].join("\n");
+	return ["Usage: bot COMMAND [ARGS]... [OPTIONS]", "", "Commands:", ...Object.entries(COMMANDS).map(([n, c]) => `  ${n.padEnd(14)} ${c.help.split(". ")[0]}`)].join("\n");
 }
 
 function colleagueLines(): string[] {
@@ -140,6 +145,31 @@ function setEnabled(slug: string, enabled: boolean): string {
 	return [`${enabled ? "enabled" : "disabled"} ${slug}`, ...colleagueLines()].join("\n");
 }
 
+async function assertNoHeldLeases(root: string, slugs?: string[]): Promise<void> {
+	const stores = resolveImportTargets(root, slugs);
+	let describe: (o: { pid: number; sessionId: string; cwd: string; since: string }) => string;
+	let owners: Array<{ chatId: string; pid: number; sessionId: string; cwd: string; since: string }>;
+	try {
+		// Loaded lazily so the ledger-only verbs never need m365's node_modules.
+		const lease = await import("pi-ext-m365/lease");
+		describe = lease.describeOwner;
+		owners = await lease.listOwners();
+	} catch (e) {
+		if (e instanceof InboxError || e instanceof BotConfigError || e instanceof BotNotFound) throw e;
+		throw new InboxError(`bot db import needs the pi-ext-m365 dependency (its lease module lists hosts): ${e instanceof Error ? e.message : String(e)}`);
+	}
+	const held: string[] = [];
+	for (const store of stores) {
+		const homeId = `wayne-inbox:${store.dir}`;
+		const hostId = `wayne-inbox-schedule:${store.dir}`;
+		for (const owner of owners) {
+			if (owner.pid === process.pid) continue;
+			if (owner.chatId === homeId || owner.chatId === hostId) held.push(`${store.slug}: lease ${owner.chatId} held by ${describe(owner)}`);
+		}
+	}
+	if (held.length > 0) throw new InboxError(`refuses to import while another process holds a lease:\n${held.map((h) => `- ${h}`).join("\n")}`);
+}
+
 const COMMANDS: Record<string, Command> = {
 	new: {
 		help: "Create a bot profile: bot.yaml, SOUL.md, MEMORY.md and a seeded inbox dir. Never overwrites an existing file.",
@@ -157,6 +187,29 @@ const COMMANDS: Record<string, Command> = {
 	},
 	enable: { help: "Turn a bot on; the heartbeat hosts it again on its next tick.", args: ["slug"], run: (p) => setEnabled(p.args[0], true) },
 	disable: { help: "Turn a bot off; its host closes on the heartbeat's next tick.", args: ["slug"], run: (p) => setEnabled(p.args[0], false) },
+	"db import": {
+		help: "Import the board and bots' legacy files into wayne-bot.sqlite. --dry-run prints counts and writes nothing.",
+		args: ["slug...?"],
+		opts: {
+			"dry-run": { help: "read sources and print counts without writing", flag: true },
+		},
+		run: async (p) => {
+			const root = botsRoot();
+			const dryRun = p.opts["dry-run"] === "true";
+			const slugs = p.args.length > 0 ? p.args : undefined;
+			if (!dryRun) await assertNoHeldLeases(root, slugs);
+			return importAll(root, { dryRun, slugs });
+		},
+	},
+	"db status": {
+		help: "Print the schema version, board import status, and each bot's imported kinds and unfenced legacy files.",
+		run: () => dbStatus(botsRoot()),
+	},
+	"db export": {
+		help: "Export a bot's partition into an empty directory in the previous build's formats.",
+		args: ["slug", "dir"],
+		run: (p) => exportBot(storeForBot(findBot(p.args[0])), path.resolve(p.args[1])),
+	},
 	"migrate-inbox": {
 		help: "Move a bot's shared inbox onto its own dir, leaving m365 and host files in the old dir. --dry-run prints the plan. --rollback undoes the latest migration.",
 		args: ["slug"],
@@ -179,13 +232,14 @@ const COMMANDS: Record<string, Command> = {
 
 /** Run one command line; the stdout text, or an error. */
 export async function bot(argv: string[]): Promise<string> {
-	const name = argv[0];
+	const two = argv.slice(0, 2).join(" ");
+	const name = COMMANDS[two] ? two : argv[0];
 	const cmd = name ? COMMANDS[name] : undefined;
 	if (!cmd) {
 		if (!name || name === "--help" || name === "-h") return overview();
-		throw new InboxError(`No such command '${name}'.\n\n${overview()}`);
+		throw new InboxError(`No such command '${two || name}'.\n\n${overview()}`);
 	}
-	const rest = argv.slice(1);
+	const rest = argv.slice(name.split(" ").length);
 	if (rest.includes("--help") || rest.includes("-h")) return usage(name, cmd);
 	return cmd.run(parse(name, cmd, rest));
 }
@@ -196,7 +250,7 @@ export async function main(argv: string[]): Promise<number> {
 		if (out) process.stdout.write(out.endsWith("\n") ? out : `${out}\n`);
 		return 0;
 	} catch (e) {
-		if (e instanceof InboxError || e instanceof BotConfigError || e instanceof BotNotFound) {
+		if (e instanceof InboxError || e instanceof BotConfigError || e instanceof BotNotFound || e instanceof StateError) {
 			process.stderr.write(`Error: ${e.message}\n`);
 			return 1;
 		}

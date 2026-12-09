@@ -15,7 +15,9 @@ import * as path from "node:path";
 import { claim, describeOwner, listOwners, type WatchLease } from "pi-ext-m365/lease";
 import { replaceBlock } from "pi-ext-m365/rules-block";
 import { InboxError, ledgerLockWaitMs, parseYaml, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
-import { inboxOwner, openStore } from "../inbox/cli/store.ts";
+import { inboxOwner, openStore, type InboxStore } from "../inbox/cli/store.ts";
+import { rekeyPartition } from "../state/db.ts";
+import { ensureBotImported } from "../state/legacy-import.ts";
 import { BotConfigError, type BotProfile, botsRoot, expandHome, findBot, leaseIds, listBots } from "./registry.ts";
 
 export type EntryClass = "move" | "split" | "copy" | "keep" | "skip";
@@ -67,6 +69,7 @@ interface Manifest {
 	profiles: ManifestProfile[];
 	entries: ManifestEntry[];
 	rules_split?: RulesSplit;
+	rekey?: { from: string; to: string };
 	at: string;
 	rolled_back_at?: string;
 }
@@ -81,6 +84,8 @@ const MOVE_FILES: Record<string, true> = {
 	"ledger.tsv.migrated": true,
 	"archive.tsv.migrated": true,
 	"thens.json": true,
+	"thens.json.migrated": true,
+	"rules.yaml.migrated": true,
 	"facts.md": true,
 	"facts-archive.md": true,
 };
@@ -117,7 +122,8 @@ function classifyTop(name: string, teamsInRules: boolean): PlanEntry | undefined
 		return teamsInRules
 			? { path: name, cls: "split", why: "the target keeps every section but teams_watch; the legacy dir keeps the block for m365" }
 			: { path: name, cls: "move", why: "the bot's rules (no teams_watch block)" };
-	if (MOVE_FILES[name]) return { path: name, cls: "move", why: "the bot's own state" };
+	if (MOVE_FILES[name] || (name.endsWith(".migrated") && MOVE_FILES[name.slice(0, -".migrated".length)]))
+		return { path: name, cls: "move", why: "the bot's own state" };
 	if (name === "card-note.md") return { path: name, cls: "copy", why: "read by both m365 and wayne-bot; both keep a copy" };
 	if (name === "personal-channel-note.md") return { path: name, cls: "keep", why: "m365 reads it from the legacy dir" };
 	if (KEEP_FILES[name] || KEEP_DIRS[name] || name.startsWith("retro-queue-archived-") || name.startsWith("rules.yaml.pre-"))
@@ -130,7 +136,8 @@ function classifyTop(name: string, teamsInRules: boolean): PlanEntry | undefined
 
 /** One child of `cursors/`, classified on its own. */
 function classifyCursor(name: string): PlanEntry {
-	if (name.startsWith("teams-") && name.endsWith(".json")) return { path: `cursors/${name}`, cls: "keep", why: "m365's Teams cursor" };
+	if (name.startsWith("teams-") && (name.endsWith(".json") || name.endsWith(".json.migrated")))
+		return { path: `cursors/${name}`, cls: "keep", why: "m365's Teams cursor" };
 	if (name.startsWith("trace-monitor.") || name === "srdc-w2-tracker.json") return { path: `cursors/${name}`, cls: "keep", why: "host-wide cursor" };
 	if (name.endsWith(".lock") || name.endsWith(".claim")) return { path: `cursors/${name}`, cls: "skip", why: "transient lock or claim" };
 	return { path: `cursors/${name}`, cls: "move", why: "the bot's own cursor" };
@@ -335,7 +342,7 @@ export async function migrateInbox(slug: string, o: { to?: string; root?: string
 		const root = o.root ?? botsRoot();
 		const store = openStore(plan.source, inboxOwner(plan.source, root), root);
 		return withLock(store.file("ledger.tsv.lock"), ledgerLockWaitMs(), () =>
-			withRulesLock(store, () => runMigration(root, bot, plan, now, o.afterDetach)),
+			withRulesLock(store, () => runMigration(root, bot, store, plan, now, o.afterDetach)),
 		).join("\n");
 	} finally {
 		for (const l of leases) l.close();
@@ -343,16 +350,25 @@ export async function migrateInbox(slug: string, o: { to?: string; root?: string
 }
 
 /** The whole move, already under the source's ledger and rules locks and both of its leases. */
-function runMigration(root: string, bot: BotProfile, plan: MigrationPlan, now: Date, afterDetach?: () => void): string[] {
+function runMigration(root: string, bot: BotProfile, store: InboxStore, initialPlan: MigrationPlan, now: Date, afterDetach?: () => void): string[] {
+	const rulesFile = path.join(initialPlan.source, "rules.yaml");
+	const preRulesText = fs.readFileSync(rulesFile, "utf8");
+	const preSplit = hasTeamsWatch(preRulesText) ? planSplit(preRulesText) : undefined;
+	if (preSplit) checkSplitYaml(preRulesText, preSplit.half, preSplit.targetText);
+	const { bots: preBots, errors: preErrors } = splitListedBots(root);
+	if (preErrors.length) throw new InboxError(`refuses to migrate ${bot.slug}:\n${preErrors.map((e) => `- ${e.message}`).join("\n")}`);
+
+	const oldOwner = store.slug;
+	ensureBotImported(store);
+	const plan = planMigration(bot.slug, { to: initialPlan.target, root });
+	if (plan.refusals.length) throw new InboxError(`refuses to migrate ${bot.slug}:\n${plan.refusals.map((r) => `- ${r}`).join("\n")}`);
+
 	const { source, target } = plan;
 	const out = [`migrated ${bot.slug}: ${source} -> ${target}`];
-	const rulesFile = path.join(source, "rules.yaml");
 	const rulesText = fs.readFileSync(rulesFile, "utf8");
 	const split = hasTeamsWatch(rulesText) ? planSplit(rulesText) : undefined;
 	if (split) checkSplitYaml(rulesText, split.half, split.targetText);
-	const { bots, errors } = splitListedBots(root);
-	if (errors.length) throw new InboxError(`refuses to migrate ${bot.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
-	const profiles = bots.filter((p) => resolveDir(p.inbox) === source).sort((a, b) => a.slug.localeCompare(b.slug));
+	const profiles = preBots.filter((p) => resolveDir(p.inbox) === source).sort((a, b) => a.slug.localeCompare(b.slug));
 	afterDetach?.();
 	// Snapshot every file the run changes, with its sha256, and the manifest that reverses it.
 	const backup = path.join(bot.home, "migration-backups", backupStamp(now));
@@ -418,6 +434,13 @@ function runMigration(root: string, bot: BotProfile, plan: MigrationPlan, now: D
 		const file = path.join(p.home, "bot.yaml");
 		writeFileAtomic(file, setInboxLine(fs.readFileSync(file, "utf8"), `inbox: ${JSON.stringify(target)}`));
 		out.push(`repointed ${p.slug}: inbox -> ${target}`);
+	}
+	const newOwner = inboxOwner(target, root);
+	if (newOwner !== oldOwner) {
+		rekeyPartition(root, oldOwner, newOwner);
+		manifest.rekey = { from: oldOwner, to: newOwner };
+		writeFileAtomic(path.join(backup, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+		out.push(`rekeyed ${oldOwner} -> ${newOwner}`);
 	}
 	return out;
 }
@@ -562,6 +585,10 @@ function runRollback(root: string, manifest: Manifest, backupDir: string): strin
 		const file = path.join(p.home, "bot.yaml");
 		writeFileAtomic(file, setInboxLine(fs.readFileSync(file, "utf8"), prof.inbox_line));
 		out.push(`restored the inbox line of ${prof.slug}`);
+	}
+	if (manifest.rekey) {
+		rekeyPartition(root, manifest.rekey.to, manifest.rekey.from);
+		out.push(`rekeyed ${manifest.rekey.to} -> ${manifest.rekey.from}`);
 	}
 	for (const e of manifest.entries) {
 		if (e.cls !== "copy") continue;

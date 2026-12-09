@@ -7,14 +7,20 @@
  * imported nor linked. A crash after the commit leaves the sources intact, and the next open finishes the fence.
  */
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import YAML, { type Document as YAMLDocument } from "yaml";
-import { botsRoot } from "../bots/registry.ts";
+import YAML, { isMap, isSeq, YAMLMap, YAMLSeq, type Document as YAMLDocument } from "yaml";
+import { BotConfigError, type BotProfile, botsRoot, findBot, listBots } from "../bots/registry.ts";
 import { InboxError, ledgerLockWaitMs, parseYaml, stamp, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
 import { openSqlite, type SqliteDb } from "../inbox/cli/sqlite.ts";
-import type { InboxStore } from "../inbox/cli/store.ts";
-import { openState, setBotImportHook, withRead, withWrite } from "./db.ts";
+import { inboxOwner, openStore, storeForBot, type InboxStore } from "../inbox/cli/store.ts";
+import { getCursor, type CursorName } from "./cursors.ts";
+import { openState, SCHEMA_VERSION, setBotImportHook, setRekeyHook, stateDbPath, withRead, withWrite } from "./db.ts";
+import { exportTsv } from "./rows.ts";
+import { RUN_FIELDS as SCHED_RUN_FIELDS, runStates } from "./schedule.ts";
+import { listThens } from "./thens.ts";
+import { listAgentWatches, listPrWatches, PR_RULES } from "./watches.ts";
 
 export type ImportKind = "rows" | "thens" | "cursors" | "agents" | "schedule" | "prs";
 
@@ -71,10 +77,15 @@ const SQLITE_MAGIC = "SQLite format 3\0";
 /** Run fields an older build writes onto a schedule job. */
 const RUN_FIELDS = ["next_fire", "last", "last_ok", "fires", "streak", "backoff_until", "incident_row", "turn_fire", "backfill_since"];
 
-/** Registered kinds, in the order `ensureBotImported` runs them. */
-export const KINDS: KindSpec[] = [];
+/**
+ * Registered kinds, in the order `ensureBotImported` runs them.
+ * `var` + `??=`: state/rows.ts et al. call `registerKind` while circular ESM evaluation may still be walking back here.
+ */
+export var KINDS: KindSpec[];
+KINDS ??= [];
 
-const memo = new Set<string>();
+var memo: Set<string>;
+memo ??= new Set<string>();
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
@@ -322,6 +333,7 @@ function importLocked(store: InboxStore, spec: KindSpec, opts?: ImportOpts): Imp
 
 /** Register a kind. A kind registered twice keeps its first spec: later units register once, at module load. */
 export function registerKind(spec: KindSpec): void {
+	KINDS ??= [];
 	if (KINDS.some((k) => k.kind === spec.kind)) return;
 	KINDS.push(spec);
 }
@@ -364,6 +376,7 @@ export function assertFencedSources(store: InboxStore): void {
  */
 export function ensureBotImported(store: InboxStore, opts?: ImportOpts): void {
 	assertFencedSources(store);
+	memo ??= new Set<string>();
 	const key = `${store.root}\0${store.slug}`;
 	if (memo.has(key)) return;
 	const ordered = [...KINDS].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
@@ -529,4 +542,367 @@ export function importLegacyBoard(
 	});
 }
 
+function copySqliteForDryRead(file: string, tmpDir: string): string {
+	const dst = join(tmpDir, basename(file));
+	copyFileSync(file, dst);
+	for (const ext of ["-wal", "-shm"]) if (existsSync(`${file}${ext}`)) copyFileSync(`${file}${ext}`, `${dst}${ext}`);
+	return dst;
+}
+
+function isObj(v: unknown): v is Record<string, unknown> {
+	return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isCanonicalPrTriple(rules: unknown[], n: number, owner: string): boolean {
+	if (!owner || rules.length !== PR_RULES.length) return false;
+	return rules.every((rule, i) => {
+		if (!isObj(rule)) return false;
+		const pr = PR_RULES[i];
+		const wantOwner = pr.action === "do" ? owner : undefined;
+		const wantKeys = pr.action === "do" ? 4 : 3;
+		if (Object.keys(rule).length !== wantKeys) return false;
+		if (rule.action !== pr.action || rule.tag !== pr.tag || rule.owner !== wantOwner) return false;
+		if (!isObj(rule.when)) return false;
+		const when = rule.when;
+		const wantWhen: Record<string, unknown> = { number: n, ...pr.when };
+		if (Object.keys(when).length !== Object.keys(wantWhen).length) return false;
+		return Object.entries(wantWhen).every(([k, v]) =>
+			Array.isArray(v)
+				? Array.isArray(when[k]) && v.length === (when[k] as unknown[]).length && v.every((x, idx) => String((when[k] as unknown[])[idx]) === String(x))
+				: String(when[k]) === String(v),
+		);
+	});
+}
+
+function scanPlaceUnlifted(items: unknown[], beforeLift: boolean): Array<{ number: number; reason: string }> {
+	const numberAt = (item: unknown): number | undefined => {
+		if (!isObj(item) || !isObj(item.when)) return undefined;
+		const n = item.when.number;
+		return n === undefined || n === null || n === "" ? undefined : Number(n);
+	};
+	let end = 0;
+	while (end < items.length && numberAt(items[end]) !== undefined) end++;
+	const left: Array<{ number: number; reason: string }> = [];
+	if (beforeLift) {
+		const groups = new Map<number, unknown[]>();
+		for (let i = 0; i < end; i++) {
+			const n = numberAt(items[i]) as number;
+			(groups.get(n) ?? groups.set(n, []).get(n)!).push(items[i]);
+		}
+		for (const [n, group] of groups) {
+			const owner = isObj(group[0]) ? String(group[0].owner ?? "") : "";
+			if (!isCanonicalPrTriple(group, n, owner)) left.push({ number: n, reason: "not the canonical watch rules" });
+		}
+	} else {
+		for (let i = 0; i < end; i++) {
+			const n = numberAt(items[i]) as number;
+			if (!left.some((l) => l.number === n)) left.push({ number: n, reason: "not the canonical watch rules" });
+		}
+	}
+	for (let i = end; i < items.length; i++) {
+		const n = numberAt(items[i]);
+		if (n !== undefined && !left.some((l) => l.number === n)) left.push({ number: n, reason: "a rule without `number` sits above it" });
+	}
+	return left;
+}
+
+function unliftedPrRules(store: InboxStore, beforeLift: boolean): Array<{ place: string; number: number; reason: string }> {
+	const file = store.file("rules.yaml");
+	if (!existsSync(file)) return [];
+	const data = parseYaml(readFileSync(file, "utf8")) ?? {};
+	if (!isObj(data) || !isObj(data.github)) return [];
+	const out: Array<{ place: string; number: number; reason: string }> = [];
+	for (const [place, list] of Object.entries(data.github)) {
+		if (!Array.isArray(list)) continue;
+		for (const l of scanPlaceUnlifted(list, beforeLift)) out.push({ place, ...l });
+	}
+	return out;
+}
+
+function dryReadCounts(store: InboxStore, spec: KindSpec): Counts {
+	let payload: unknown;
+	if (spec.kind === "rows" && isSqliteFile(store.file("inbox.sqlite"))) {
+		const tmpDir = mkdtempSync(join(tmpdir(), "wb-dry-rows-"));
+		try {
+			copySqliteForDryRead(store.file("inbox.sqlite"), tmpDir);
+			payload = spec.read(openStore(tmpDir, store.slug, store.root));
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true });
+		}
+	} else {
+		payload = spec.read(store);
+	}
+	if (spec.kind === "rows") {
+		const p = payload as { live: unknown[]; archive: unknown[] };
+		return { live: p.live.length, archive: p.archive.length };
+	}
+	return { [spec.kind]: Array.isArray(payload) ? payload.length : 0 };
+}
+
+function dryReadBoardCounts(legacy: string): { cards: number; comments: number; events: number; wakes: number } {
+	const tmpDir = mkdtempSync(join(tmpdir(), "wb-dry-board-"));
+	try {
+		const tmpFile = copySqliteForDryRead(legacy, tmpDir);
+		detachLegacySqlite(tmpFile);
+		const db = openSqlite(tmpFile);
+		try {
+			const count = (t: string) => Number(db.prepare(`SELECT count(*) AS n FROM ${t}`).get()?.n ?? 0);
+			return { cards: count("cards"), comments: count("comments"), events: count("board_events"), wakes: count("wakes") };
+		} finally {
+			db.close();
+		}
+	} finally {
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+}
+
+/** Unique owner stores for all (enabled or disabled) profiles under `root`, or the named `slugs`. */
+export function resolveImportTargets(root = botsRoot(), slugs?: string[]): InboxStore[] {
+	let profiles: BotProfile[];
+	if (slugs && slugs.length > 0) {
+		profiles = slugs.map((s) => findBot(s, root));
+	} else {
+		const listed = listBots(root);
+		for (const entry of listed) if (entry instanceof BotConfigError) throw entry;
+		profiles = listed as BotProfile[];
+	}
+	const seen = new Set<string>();
+	const stores: InboxStore[] = [];
+	for (const bot of profiles) {
+		const store = storeForBot(bot);
+		if (seen.has(store.slug)) continue;
+		seen.add(store.slug);
+		stores.push(store);
+	}
+	return stores;
+}
+
+/**
+ * Import the board and every bot's legacy state under `root` (owner-deduped across enabled and disabled
+ * profiles), in kind order. `--dry-run` reads sources and reports counts without writing anything.
+ */
+export function importAll(root = botsRoot(), opts: { dryRun?: boolean; slugs?: string[] } = {}): string {
+	const stores = resolveImportTargets(root, opts.slugs);
+	const ordered = [...KINDS].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+	const lines: string[] = [];
+	const unlifted: string[] = [];
+	const legacyBoard = join(root, "board.sqlite");
+	if (opts.dryRun) {
+		if (!sourceMoved(legacyBoard)) {
+			const rec = boardImportRecord(root);
+			if (rec) lines.push(`board: already imported (${countsText(rec.counts)})`);
+			else if (isSqliteFile(legacyBoard)) lines.push(`board: would import (${countsText(dryReadBoardCounts(legacyBoard))})`);
+		}
+	} else if (boardImportRecord(root) || (!sourceMoved(legacyBoard) && isSqliteFile(legacyBoard))) {
+		const rep = importLegacyBoard(root);
+		if (rep) lines.push(`board: ${rep.inserted ? "imported" : "already imported"} (${countsText(rep.counts)})`);
+	}
+	for (const store of stores) {
+		if (opts.dryRun) {
+			for (const spec of ordered) {
+				if (fenced(store, spec)) {
+					const row = importRow(store, spec.kind);
+					const rec = JSON.parse(row?.record ?? "{}") as ImportRecord;
+					lines.push(`${store.slug} ${spec.kind}: already imported (${countsText(rec.counts ?? {})})`);
+				} else {
+					const counts = dryReadCounts(store, spec);
+					lines.push(`${store.slug} ${spec.kind}: would import (${countsText(counts)})`);
+				}
+			}
+			for (const l of unliftedPrRules(store, !isImported(store, "prs")))
+				unlifted.push(`unlifted ${store.slug} ${l.place}#${l.number}: ${l.reason}`);
+		} else {
+			assertFencedSources(store);
+			for (const spec of ordered) {
+				const rep = importKind(store, spec);
+				lines.push(`${store.slug} ${spec.kind}: ${rep.inserted ? "imported" : "already imported"} (${countsText(rep.counts)})`);
+			}
+			for (const l of unliftedPrRules(store, false))
+				unlifted.push(`unlifted ${store.slug} ${l.place}#${l.number}: ${l.reason}`);
+		}
+	}
+	lines.push(...unlifted);
+	return lines.length > 0 ? lines.join("\n") : `no bots under ${root}`;
+}
+
+function rulesRuntimeFlags(store: InboxStore): string[] {
+	const file = store.file("rules.yaml");
+	if (!existsSync(file)) return [];
+	const data = parseYaml(readFileSync(file, "utf8")) ?? {};
+	if (!isObj(data)) return [];
+	const out: string[] = [];
+	if (!isImported(store, "agents") && Array.isArray(data.agent_watch) && data.agent_watch.length > 0) out.push("rules.yaml:agent_watch");
+	if (!isImported(store, "schedule") && Array.isArray(data.schedule)) {
+		const hasRun = data.schedule.some((j) => isObj(j) && RUN_FIELDS.some((f) => f in j));
+		if (hasRun) out.push("rules.yaml:schedule");
+	}
+	if (!isImported(store, "prs") && isObj(data.github)) {
+		const hasTriples = Object.values(data.github).some((list) => {
+			if (!Array.isArray(list)) return false;
+			let end = 0;
+			while (end < list.length && isObj(list[end]) && isObj((list[end] as Record<string, unknown>).when) && ((list[end] as Record<string, unknown>).when as Record<string, unknown>).number !== undefined) end++;
+			if (end === 0) return false;
+			const groups = new Map<number, unknown[]>();
+			for (let i = 0; i < end; i++) {
+				const n = Number(((list[i] as Record<string, unknown>).when as Record<string, unknown>).number);
+				(groups.get(n) ?? groups.set(n, []).get(n)!).push(list[i]);
+			}
+			return [...groups.entries()].some(([n, g]) => isCanonicalPrTriple(g, n, isObj(g[0]) ? String(g[0].owner ?? "") : ""));
+		});
+		if (hasTriples) out.push("rules.yaml:prs");
+	}
+	return out;
+}
+
+/** Schema version, board import status, and per-bot imported kinds with counts and unfenced legacy files. */
+export function status(root = botsRoot()): string {
+	const version = withRead(root, undefined, (db) => Number(db.prepare("PRAGMA user_version").get()?.user_version));
+	const expected = String(SCHEMA_VERSION);
+	const lines = [
+		version === undefined
+			? `schema version: none (${stateDbPath(root)})`
+			: `schema version: ${version} (${stateDbPath(root)}; expected ${expected})`,
+	];
+	const boardRec = boardImportRecord(root);
+	const legacyBoard = join(root, "board.sqlite");
+	const boardUnfenced = existsSync(legacyBoard) && !sourceMoved(legacyBoard);
+	if (boardRec) lines.push(`board: imported (${countsText(boardRec.counts)})${boardUnfenced ? " [unfenced: board.sqlite]" : ""}`);
+	else lines.push(`board: not imported${boardUnfenced ? " [unfenced: board.sqlite]" : ""}`);
+
+	const ordered = [...KINDS].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+	for (const entry of listBots(root)) {
+		if (entry instanceof BotConfigError) {
+			lines.push(`broken: ${entry.message}`);
+			continue;
+		}
+		let owner: string;
+		try {
+			owner = inboxOwner(entry.inbox, root);
+		} catch (e) {
+			lines.push(`bot ${entry.slug}: ${e instanceof Error ? e.message : String(e)}`);
+			continue;
+		}
+		if (owner !== entry.slug) {
+			lines.push(`bot ${entry.slug} (${entry.enabled ? "enabled" : "disabled"}): shares ${owner}'s inbox (${entry.inbox})`);
+			continue;
+		}
+		const store = openStore(entry.inbox, owner, root);
+		lines.push(`bot ${entry.slug} (${entry.enabled ? "enabled" : "disabled"}, inbox ${entry.inbox}):`);
+		const unfenced: string[] = [];
+		for (const spec of ordered) {
+			const row = importRow(store, spec.kind);
+			if (row) {
+				const rec = JSON.parse(row.record) as ImportRecord;
+				lines.push(`  ${spec.kind}: imported (${countsText(rec.counts ?? {})})${row.fenced_at ? "" : " (unfenced)"}`);
+			} else {
+				lines.push(`  ${spec.kind}: not imported`);
+			}
+			for (const name of spec.sources) {
+				if (rulesSource(name)) continue;
+				const file = store.file(name);
+				if (existsSync(file) && !sourceMoved(file)) unfenced.push(name);
+			}
+		}
+		unfenced.push(...rulesRuntimeFlags(store));
+		lines.push(`  unfenced: ${unfenced.length > 0 ? unfenced.join(", ") : "none"}`);
+	}
+	return lines.join("\n");
+}
+
+/**
+ * Export one bot's current partition into an empty directory `dir` in the previous build's formats:
+ * `ledger.tsv`, `archive.tsv`, `thens.json` (indent `null, 1`), `cursors/*`, and `rules.yaml` with
+ * `agent_watch`, job run fields, and canonical triples for open PR watches merged back.
+ */
+export function exportBot(store: InboxStore, dir: string): string {
+	if (existsSync(dir)) {
+		if (!statSync(dir).isDirectory()) throw new InboxError(`${dir} is not a directory`);
+		if (readdirSync(dir).length > 0) throw new InboxError(`${dir} exists and is not empty`);
+	}
+	const tsv = exportTsv(store, dir);
+	const thens = listThens(store);
+	writeFileSync(join(dir, "thens.json"), `${JSON.stringify(thens, null, 1)}\n`);
+
+	const cursorsDir = join(dir, "cursors");
+	mkdirSync(cursorsDir, { recursive: true });
+	let cursorCount = 0;
+	const jsonCursors: Array<[CursorName, string]> = [
+		["observed", "agents.json"],
+		["agent-events", "agent-events.json"],
+		["agent-said", "agent-said.json"],
+		["github", "github.json"],
+	];
+	for (const [name, file] of jsonCursors) {
+		const val = getCursor(store, name);
+		if (val !== undefined) {
+			writeFileSync(join(cursorsDir, file), `${JSON.stringify(val, null, 2)}\n`);
+			cursorCount++;
+		}
+	}
+	const seed = getCursor<string>(store, "github-prs-seed");
+	if (seed !== undefined) {
+		writeFileSync(join(cursorsDir, "github-prs.since"), `${seed}\n`);
+		cursorCount++;
+	}
+	const push = getCursor<number>(store, "session-push");
+	if (push !== undefined) {
+		writeFileSync(join(cursorsDir, "session-push.id"), `${push}\n`);
+		cursorCount++;
+	}
+
+	const rulesFile = store.file("rules.yaml");
+	const doc = existsSync(rulesFile) ? YAML.parseDocument(readFileSync(rulesFile, "utf8")) : new YAML.Document({});
+	const openPrs = listPrWatches(store, false);
+	if (openPrs.length > 0) {
+		let gh = doc.get("github", true);
+		if (!(gh instanceof YAMLMap)) {
+			gh = new YAMLMap();
+			doc.set("github", gh);
+		}
+		const byRepo = new Map<string, typeof openPrs>();
+		for (const w of openPrs) (byRepo.get(w.repo) ?? byRepo.set(w.repo, []).get(w.repo)!).push(w);
+		for (const [repo, watches] of byRepo) {
+			const triples = watches.flatMap((w) =>
+				PR_RULES.map((r) => ({
+					when: { number: w.number, ...r.when },
+					action: r.action,
+					tag: r.tag,
+					...(r.action === "do" ? { owner: w.owner } : {}),
+				})),
+			);
+			let seq = gh.get(repo, true);
+			if (!(seq instanceof YAMLSeq)) {
+				seq = new YAMLSeq();
+				gh.set(repo, seq);
+			}
+			seq.items = [...triples.map((t) => doc.createNode(t)), ...seq.items];
+		}
+	}
+	const states = runStates(store);
+	if (states.size > 0) {
+		const sched = doc.get("schedule", true);
+		if (isSeq(sched)) {
+			for (const item of sched.items) {
+				if (!isMap(item)) continue;
+				const name = item.get("name");
+				if (typeof name !== "string") continue;
+				const st = states.get(name);
+				if (!st) continue;
+				for (const field of SCHED_RUN_FIELDS) {
+					const val = (st as Record<string, unknown>)[field];
+					if (val !== undefined) item.set(field, doc.createNode(val));
+				}
+			}
+		}
+	}
+	const agents = listAgentWatches(store);
+	if (agents.length > 0) doc.set("agent_watch", doc.createNode(agents));
+	writeFileSync(join(dir, "rules.yaml"), doc.toString());
+	return `exported ${store.slug} to ${dir}: ${tsv.ledger} live, ${tsv.archive} archive, ${thens.length} thens, ${cursorCount} cursors, ${agents.length} agents, ${states.size} schedule, ${openPrs.length} prs`;
+}
+
 setBotImportHook(ensureBotImported);
+setRekeyHook((root, from, to) => {
+	memo?.delete(`${root}\0${from}`);
+	memo?.delete(`${root}\0${to}`);
+});

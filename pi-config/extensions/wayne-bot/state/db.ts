@@ -293,9 +293,37 @@ export function withWrite<T>(root: string, fn: (db: SqliteDb) => T, opts: { busy
  * and a `let` would still be in its temporal dead zone then. A `var` is hoisted, so the call lands on the slot.
  */
 var beforeBotAccess: ((store: InboxStore) => void) | undefined;
+var afterRekey: ((root: string, from: string, to: string) => void) | undefined;
 
 export function setBotImportHook(hook: (store: InboxStore) => void): void {
 	beforeBotAccess = hook;
+}
+
+export function setRekeyHook(hook: (root: string, from: string, to: string) => void): void {
+	afterRekey = hook;
+}
+
+const BOT_SCOPED_TABLES = [
+	"bot_imports",
+	"inbox_rows",
+	"thens",
+	"cursors",
+	"agent_watches",
+	"pr_watches",
+	"schedule_state",
+	"schedule_claims",
+	"hints",
+] as const;
+
+/** Moves every bot-scoped row from `from` to `to` in one transaction over every bot-scoped table. */
+export function rekeyPartition(root: string, from: string, to: string): void {
+	if (from === to || !existsSync(stateDbPath(root))) return;
+	mapped(() =>
+		withWrite(root, (db) => {
+			for (const table of BOT_SCOPED_TABLES) db.prepare(`UPDATE ${table} SET bot_slug = ? WHERE bot_slug = ?`).run(to, from);
+		}),
+	);
+	afterRekey?.(root, from, to);
 }
 
 /** A read of one bot's partition: the bot's legacy import runs first. */

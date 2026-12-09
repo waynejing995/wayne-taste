@@ -115,7 +115,7 @@ Report one short message in the request channel: session, machine, mux, pane, cw
 
 When every PR a watched session owns is merged (or a read-only / no-PR session writes its retro RESULT and its candidates are queued in `~/.wayne/inbox/retro-queue.md`), close and clean up the session without waiting for the 17:00 digest pick:
 
-1. **No remaining work:** check `rules.yaml` for any other open PRs that session still owns, and confirm its retro round has run (or was skipped per above).
+1. **No remaining work:** check `$I pr ls` for any other open PRs that session still owns, and confirm its retro round has run (or was skipped per above).
 2. **Teardown before killing the pane** (ask the session to run its own teardown while still live, or run it on the session's host after confirming nothing else uses it):
    - Stop and remove any isolated Docker containers, demo stacks, dev servers, or background services this session started (`docker rm -f <prefix>-*`, stop supervised services, verify `ss -ltn` no longer listens on its ports).
    - Remove its scratch `/tmp/<prefix>-*` dirs, env files (which may hold secrets), and any throwaway DBs/schemas it created. Never touch shared DBs or another session's containers.

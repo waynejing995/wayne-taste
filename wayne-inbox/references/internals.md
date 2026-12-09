@@ -4,23 +4,35 @@ How the watchers, files and jobs work. Read this only to change or debug the inb
 
 The inbox itself (bot profiles, CLI, heartbeat scheduler, PR watch, agent probe, Teams digest job, card delivery) is the `wayne-bot` plugin (`pi-config/extensions/wayne-bot/`, see its README). `m365` (`pi-config/extensions/m365/`) keeps Teams and Outlook. This skill keeps what is Wayne's: the role, his `rules.yaml`, his card note, and `trace-monitor`.
 
-## Files (all under `~/.wayne/inbox/`, never in a repo)
+## Runtime state (`wayne-bot.sqlite` + inbox files, never in a repo)
+
+All bot runtime state lives in one WAL SQLite database, `$WAYNE_BOTS_DIR/wayne-bot.sqlite` (default `~/.wayne/bots/wayne-bot.sqlite`), partitioned by `bot_slug` (except the shared `board_*` tables):
+
+| Table | Owner | What |
+| --- | --- | --- |
+| `inbox_rows`, `inbox_rows_fts` | `inbox` CLI / `inbox done` | live rows (`open` or `claimed`), archived rows (`state` = `done`, preserving keys so an event is never recorded twice), and trigram FTS5 index |
+| `thens` | `inbox then` / `then-done`; scheduler marks `fired` / `reminded` | deferred actions: row, trigger, action, when added, newest row id at arm time (`agent-result` only counts a later RESULT row) |
+| `cursors` | `wayne-bot` extension, `inbox`, `watch-prs.sh` | per-bot cursors: `observed` (was `cursors/agents.json`), `agent-events` (byte offset + inode of `agent-events.jsonl`), `agent-said` (no-result output hashes), `github` (per-scope poll positions), `github-prs-seed` (legacy `github-prs.since` seed), `session-push` (highest pushed row id) |
+| `agent_watches` | `inbox agent add|close` / probe | watched agent sessions (`name`, `mux`, `host`, `pane`, `result`, `thread`, `goal`, `since`, `closing`) |
+| `pr_watches` | `inbox pr watch|unwatch`, `addEvent` | per-PR watches (`repo`, `number`, `owner`, `note`, `added_at`, `closed_at`, `close_reason`); auto-reviews and failed checks become `do` rows for `owner`, merges log and close the watch |
+| `schedule_state`, `schedule_claims` | scheduler (`heartbeat` / `schedule run`) | per-job run state (`next_fire`, `last`, `last_ok`, `fires`, `streak`, `backoff_until`, `incident_row`, `turn_fire`, `backfill_since`) and fire claims (`pid`, `claimed_at_ms`; stale after 15 min or job timeout + 1 min) |
+| `hints` | `inbox hint add|done`, home context injection | timed reminders (`key`, `text`, `due_at`, `every_minutes`, `injected_at`, `done_at`) delivered into the bound home session (`wayne-bot-context`) |
+| `bot_imports`, `meta` | `state/legacy-import` (`bot db import` / first bot access) | one-time per-bot import records (`rows`, `thens`, `cursors`, `agents`, `schedule`, `prs`) and root `board_import` |
+| `board_cards`, `board_comments`, `board_events`, `board_wakes` | `board` CLI / tools / bridge / `home` drain | shared local task board across all bots |
+
+Plain files under `~/.wayne/inbox/` (or each bot's `<home>/inbox/`):
 
 | File | Owner | What |
 | --- | --- | --- |
-| `rules.yaml` | Wayne (hand-written; `bot new` / `inbox setup` creates it from the plugin's `inbox/templates/rules.yaml` when missing); `teams_watch` by the m365 extension; `agent_watch` by `inbox agent`; `schedule` by `inbox schedule` and the scheduler (`next_fire`, `last`, `last_ok`) | classification rules per source/place, the Teams watches to resume, the agent sessions to watch, the scheduled jobs |
-| `inbox.sqlite` | `inbox` CLI / `inbox done` | WAL SQLite store (live rows: `open` or `claimed`; archive: finished rows with `state` = `done`, preserving keys so an event is never recorded twice; FTS5 search index). First use imports `ledger.tsv`/`archive.tsv`, keeps `*.migrated`, and leaves tombstones |
-| `cursors/github-prs.since` | plugin `bin/watch-prs.sh` (job `github-prs`) | last PR scan time |
-| `cursors/schedule-<job>-<fire>.claim` | scheduler | one fire claimed, so two runners never run it twice; stale after 15 min (or the job's timeout + 1 min) |
-| `thens.json` | `inbox then` / `then-done`; the scheduler marks `fired` / `reminded` | deferred actions: row, trigger, action, when added, which ledger id was newest then (an `agent-result` trigger only counts a later RESULT row) |
-| `card-note.md` | Wayne (copy of `templates/card-note.md` in this skill) | the standing note said on every inbox and Teams watch card; no file, no note |
-| `cursors/session-push.id` | wayne-bot extension | highest ledger id already pushed to the home session |
-| `cursors/agents.json` | `inbox agent probe` (job `agent-probe`) and the wayne-bot extension's event tailer, under one lock | one record per watch: phase, last observation (`at`, only forward), the agent's pid/session/session file/cwd, a pending ask, last activity, last digest entry; `digest.at`: when the last progress digest was sent |
-| `cursors/agent-said.json` | `inbox` CLI | per watch: the session and last-output hash of its last no-result row, so a repeat makes no row |
-| `agent-events.jsonl` | `wayne-agent-report` extension in every root omp session in a mux pane (on the host it runs on) | one JSON line per state change: `started`, `working` (`prompted`: whether a submitted prompt started the turn), `ask`, `ask-resolved`, `idle`, `result` (only for a new RESULT version), `ended`; older reporters also wrote `hb`; append-only, the durable queue |
-| `cursors/agent-events.json` | wayne-bot extension | per host: byte offset and inode already read from `agent-events.jsonl` |
-| `cursors/trace-monitor.posted.json` | `scripts/trace-monitor.py` | finding keys already posted to Teams; written only after a successful `--post` |
-| `cursors/trace-monitor.verdicts.json` | `scripts/trace-monitor.py` | magpie verdict cache (finding key + hash of the judged text), so reruns do not call the model again |
+| `rules.yaml` | Wayne (static at runtime; `bot new` / `inbox setup` creates it from `inbox/templates/rules.yaml` when missing); `teams_watch` in m365's dir by the m365 extension; `schedule` definitions by `inbox schedule add|set|rm|enable|disable` | classification rules per source/place, Teams watches (`m365` dir), and scheduled job definitions (never written at runtime by probes, tailers, or job fires) |
+| `facts.md`, `facts-archive.md` | `inbox fact` / `facts prune` / `fact-drop` | standing facts by kind/key; expired and superseded lines archive to `facts-archive.md` |
+| `card-note.md` | Wayne (copy of `templates/card-note.md` in this skill) | standing note said on every inbox and Teams watch card |
+| `inbox.changed` | `state/rows` | wake marker rewritten atomically after committed row writes |
+| `agent-events.jsonl` | `wayne-agent-report` extension in each root omp session in a mux pane (on its host) | append-only JSON lines (`started`, `working`, `ask`, `ask-resolved`, `idle`, `result`, `ended`) |
+| `cursors/teams-*.json` | `m365` extension | Teams chat/channel watch cursors (in `~/.wayne/inbox/cursors/`) |
+| `cursors/trace-monitor.*.json` | `scripts/trace-monitor.py` | posted finding keys and magpie verdict cache |
+
+On first access (or `bin/bot db import`), legacy files (`inbox.sqlite`, `ledger.tsv`, `archive.tsv`, `thens.json`, bot `cursors/*`) are hard-linked to `*.migrated` and replaced by `# moved to wayne-bot.sqlite` tombstones, and `agent_watch`, job run fields, and canonical per-PR rule triples are lifted out of `rules.yaml`.
 
 The plugin's `inbox/templates/rules.yaml` is a mock example. Never copy real chat ids, PR numbers or people into it.
 
@@ -29,7 +41,7 @@ The plugin's `inbox/templates/rules.yaml` is a mock example. Never copy real cha
 ```mermaid
 flowchart LR
   T[wayne-bot heartbeat: every 15 s while a main omp session is open, one host per enabled bot] --> W[job github-prs: bin/watch-prs.sh]
-  W -->|inbox add| L[("inbox.sqlite (live rows)")]
+  W -->|inbox add| L[("wayne-bot.sqlite: inbox_rows (live)")]
   T --> G[job agent-probe: inbox agent probe, sessions without push]
   G -->|inbox add| L
   R[wayne-agent-report in each pushed omp] -->|append| E[(agent-events.jsonl, per host)]
@@ -40,7 +52,7 @@ flowchart LR
   T --> J[other schedule jobs: shell / prompt / turn, optional judge]
   J -->|schedule row or turn| L
   L -->|new notify / do rows| S[home session in ~/.wayne/bots/<slug>]
-  S -->|inbox done| A[("inbox.sqlite (archive)")]
+  S -->|inbox done| A[("wayne-bot.sqlite: inbox_rows (archive)")]
 ```
 
 `wayne-inbox-trace-monitor` (systemd user timer, 30 min) runs `scripts/trace-monitor.py --post` outside the ledger: it reads TRACE prod Postgres read-only through `TRACE_MONITOR_PROD_CMD` (window: the last `--days`, default 2), has a small magpie model (`--model`, `TRACE_MONITOR_MODEL`) judge Captain replies and needs_attention texts, adds TRACE-side failures from `run_reviews` and personal Captain chats silent for 7 days, and posts one digest of findings not posted before (one line per TRACE task) to the TRACE group (`TRACE_MONITOR_GROUP_CHAT`) through headless omp `teams_send`. A run counts as sent only on a `teams_send` receipt in omp's `--mode json` output; only then are the keys added to `trace-monitor.posted.json`. Without `--post` it is a dry run that prints the digest; `--target self` sends to the self-chat; `--calibrate` checks the judge on the three calibration cases. To stop posting, drop `--post` from the unit's ExecStart and `systemctl --user daemon-reload`. Tests: `cd scripts && uv run --with pytest --with click --with loguru --with httpx pytest -q test_trace_monitor.py`.
@@ -58,7 +70,7 @@ Site values are not in the repo; the unit sets them as environment variables (a 
 `watch-prs.sh` with no arguments watches the repos listed under `github:` in `rules.yaml` (`inbox places github`); none listed is an error. The `github-prs` job runs it (needs `gh` and `jq`). It records new reviews, completed checks and merges of your PRs. A review or PR comment whose body contains `Multi-source auto-review` (the TRACE auto-review, posted from your own login) is recorded as `event=review actor=auto-review`, keyed `…:review:<id>` or `…:comment:<id>`; other PR comments are not read.
 
 - `rules.yaml`: `source -> place -> [rules]`, first match wins. `when` is exact match (list = any, `"!x"` = not x). `action`: `do` (card starts a turn), `notify` (card shown, waits for Wayne), `log` (recorded as done in the archive, not pushed), `ignore` (not recorded). A place with no rules is not recorded. `inbox compact` previews legacy live log rows by tag; `--apply` archives them.
-- GitHub fields: `number`, `event` (`review | check | merged`), `state`, `actor` (reviewer login, or `auto-review`; review only), `verdict` (`clean` when the body says "no critical", up to two words between, e.g. "No new CRITICAL issues", has no CRITICAL heading or item, and no line says findings are still open, present or unresolved; else `critical`; the rule is in the plugin's `bin/auto-review.sh`) and `commit` (the reviewed sha, up to 9 characters, when the body names one) on auto-reviews. Put the `actor: auto-review` rule above an `actor: <your login>` ignore rule. To watch a PR, add its number to the `number` lists of that repo; to stop, remove it.
+- GitHub fields: `number`, `event` (`review | check | merged`), `state`, `actor` (reviewer login, or `auto-review`; review only), `verdict` (`clean` when the body says "no critical", up to two words between, e.g. "No new CRITICAL issues", has no CRITICAL heading or item, and no line says findings are still open, present or unresolved; else `critical`; the rule is in the plugin's `bin/auto-review.sh`) and `commit` (the reviewed sha, up to 9 characters, when the body names one) on auto-reviews. Put the `actor: auto-review` rule above an `actor: <your login>` ignore rule. To watch a PR, run `$I pr watch <owner/repo>#<n> --owner <session>` (or `inbox_pr_watch`); to stop early, `$I pr unwatch <owner/repo>#<n>` (`pr_watches` classifies auto-reviews and failed checks as `do` for `owner`, and merges as `log` + watch close).
 - A place may be `"*"`: the source's rules for any place with none of its own (agent sessions are named at run time).
 - One session delivers at a time (abstract-socket lease per inbox directory). It ends with the session.
 
@@ -69,10 +81,13 @@ I="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/inbox"   # plain node >=
 B="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/bot"
 $B new <slug> [--name <Name>] [--inbox <abs-dir>]               # seed bot.yaml, SOUL.md, MEMORY.md, AGENTS.md, rules.yaml
 $B ls | enable <slug> | disable <slug>
+$B db import [--dry-run] [<slug>...]                             # import board + legacy bot files into wayne-bot.sqlite
+$B db status                                                     # schema version, per-bot kinds + counts, unfenced files
+$B db export <slug> <dir>                                        # export one bot partition to an empty dir in legacy formats
 $I setup                                # rules.yaml from the template if missing, cursors, first fires; fails naming a missing tool
 $I ls                                   # live rows (open + claimed)
 $I search [<term>...] [--month YYYY-MM] [--state live|done|all] [--limit N]   # search live and archived rows
-$I export-tsv <dir>                     # the live rows and the archive as the previous build's TSV files (rollback)
+$I export-tsv <dir>                     # the live rows and the archive as the previous build's TSV files
 $I set <id> --state claimed --owner <who>
 $I done <id>... --note <outcome>        # finished: out of the live ledger, into the archive
 $I add --source github --place <repo> --key <k> --subject <s> --field k=v ...   # what the watchers call
@@ -84,6 +99,12 @@ $I schedule ls | rm | enable | disable | run --due | run --job <name>
 $I then <id> --when <trigger> -- <action>   # deferred action on a live row (see Then-actions)
 $I then-done <id> <n> [--note <why>]
 $I done <id> --force --note <why>       # also closes the row's fired, open then-actions
+$I pr watch <owner/repo>#<n> --owner <session> [--note <why>]
+$I pr unwatch <owner/repo>#<n>
+$I pr ls [--all]
+$I hint add <key> --at "YYYY-MM-DD HH:MM" [--every <minutes>] -- <text>
+$I hint ls [--all]
+$I hint done <key>
 ```
 
 In omp: start in `~/.wayne/bots/<slug>` (`omp --cwd ~/.wayne/bots/<slug>` or `/move`) so `HomeBinding` delivers cards and `turn` jobs here; `/bot` (home binding, hosted bots, open rows), `/bot ls` (all profiles), `/bot run <job>` (trigger a job now). From a shell: `bin/bot new` and `bin/inbox setup`.
@@ -98,7 +119,7 @@ The scheduler runs in the `wayne-bot` plugin heartbeat (15 s timer, not in syste
 
 ## Agent sessions
 
-To start one, use [delegate.md](delegate.md): it writes the brief, launches omp in tern, herdr or tmux (local or an ssh host), and registers the session here. Every agent session Wayne or an agent wants followed goes on the `agent_watch` list:
+To start one, use [delegate.md](delegate.md): it writes the brief, launches omp in tern, herdr or tmux (local or an ssh host), and registers the session here. Every agent session Wayne or an agent wants followed lives in the `agent_watches` table of `wayne-bot.sqlite`:
 
 ```bash
 $I agent add <name> --mux tern|herdr|tmux --pane <tern block id | herdr agent | tmux target> \
@@ -108,15 +129,15 @@ $I agent ls                              # last column: phase (working, asking, 
 $I agent close <name> [--ack <version|none> --note "<what you verified>"]
 ```
 
-A watch is the omp session (host + session id); the pane is only where it runs now. `agent add` probes the pane first: it refuses a pane that does not exist or holds only shells, and prints what it attached to (agent pid, omp session id, phase, RESULT file/status/version, how many reporter events that session has on its host, the armed then). herdr and hc do not name the agent process: there the add says `agent process unknown`, and the session's first event binds it by name. `--row`/`--then` go together and are optional: they arm an `agent-result:<name>` then on that row, which fires on the next RESULT version (not the one that exists at arm time), and `done` of the row refuses until the then is closed. Adding the same name again replaces the entry and, with `--then`, closes the name's previous unfired `agent-result` thens. Entries that still carry `generation`, `stamped`, `instance`, `migratedGeneration` or `push` from older builds are read as before; those fields are ignored and never rewritten.
+A watch is the omp session (host + session id); the pane is only where it runs now. `agent add` probes the pane first: it refuses a pane that does not exist or holds only shells, and prints what it attached to (agent pid, omp session id, phase, RESULT file/status/version, how many reporter events that session has on its host, the armed then). herdr and hc do not name the agent process: there the add says `agent process unknown`, and the session's first event binds it by name. `--row`/`--then` go together and are optional: they arm an `agent-result:<name>` then on that row, which fires on the next RESULT version (not the one that exists at arm time), and `done` of the row refuses until the then is closed. Adding the same name again replaces the entry and, with `--then`, closes the name's previous unfired `agent-result` thens. Entries that still carry `generation`, `stamped`, `instance`, `migratedGeneration` or `push` from older builds are preserved as JSON fields and never written back to `rules.yaml`.
 
 The watch lives as long as the session: closing its thens never removes it. Only `agent close` does. Without `--ack` it probes the pane and prints liveness, phase, idle minutes, the RESULT file and version, its `status:`/`open:`/`verified:` lines and the open thens, and refuses. With `--ack <version> --note` it refuses while the RESULT version differs from `--ack`, the session is working or asking, or a fired then is open; otherwise it closes the name's unfired thens, removes a gone session's entry, and marks a live idle one `closing` (the probe removes it once its pane is gone). In omp and pi, a `bash` call with `tern kill|close`, `tmux kill-*` or `herdr pane close` on a watched pane is blocked until its close is acknowledged, and names the close command.
 
 ### One record per watch, two sensors
 
-`cursors/agents.json` holds one record per watch: `phase`, `at` (only moves forward; an older observation is dropped), `by` (`event` or `probe`), `agent{pid, session, sessionFile, cwd}` (kept after `gone`), `ask{id, sightings}`, `active`, `digested`. Both sensors write it under its lock; a row is made when the record changes, by whichever sensor sees the change first, so one turn end seen by both is one row.
+The `observed` cursor in `wayne-bot.sqlite` (`cursors` table) holds one record per watch: `phase`, `at` (only moves forward; an older observation is dropped), `by` (`event` or `probe`), `agent{pid, session, sessionFile, cwd}` (kept after `gone`), `ask{id, sightings}`, `active`, `digested`. Both sensors read-modify-write it under `cursors/agents.json.lock`; a row is made when the record changes, by whichever sensor sees the change first, so one turn end seen by both is one row.
 
-- Event sensor. Every root omp session in a mux pane (`TERN_PANE`, `TMUX_PANE` or `HERDR_PANE_ID` set), or launched with `WAYNE_AGENT_WATCH`, runs the `wayne-agent-report` extension (`omp-config/extensions/wayne-agent-report.ts`, linked into `~/.omp/agent/extensions/`) and appends one line per state change to `agent-events.jsonl` on its own host, carrying `session`, `sessionFile`, `cwd`, `mux`, `pane` and, on a turn end, `result{path,status,open,version}`. It sends `result` only when the RESULT version changed since its last `result`; any other turn end is `idle`. Nested `omp -p` runs and subagents do not report. The `wayne-bot` host running the bot tails that file: the local one on every inbox-directory change; each remote `--host` one through a long-lived `ssh -o ServerAliveInterval=30 <host> tail -c +<offset+1> -F agent-events.jsonl`, reconnected after it exits (5 s doubling to 60 s) from the stored byte offset (`cursors/agent-events.json` keeps only `{ hosts }`). No timer is involved in delivery.
+- Event sensor. Every root omp session in a mux pane (`TERN_PANE`, `TMUX_PANE` or `HERDR_PANE_ID` set), or launched with `WAYNE_AGENT_WATCH`, runs the `wayne-agent-report` extension (`omp-config/extensions/wayne-agent-report.ts`, linked into `~/.omp/agent/extensions/`) and appends one line per state change to `agent-events.jsonl` on its own host, carrying `session`, `sessionFile`, `cwd`, `mux`, `pane` and, on a turn end, `result{path,status,open,version}`. It sends `result` only when the RESULT version changed since its last `result`; any other turn end is `idle`. Nested `omp -p` runs and subagents do not report. The `wayne-bot` host running the bot tails that file: the local one on every inbox-directory change; each remote `--host` one through a long-lived `ssh -o ServerAliveInterval=30 <host> tail -c +<offset+1> -F agent-events.jsonl`, reconnected after it exits (5 s doubling to 60 s) from the stored byte offset (`agent-events` cursor keeps `{ hosts }`). No timer is involved in delivery.
 - Matching. An event goes to the watch on its host whose record holds its session; else to the live watch whose record holds its pid (the same omp switched session); else to the watch of its name whose record holds no agent yet or is gone. An event from an older reporter (no `pane`) matches by name that way. Every match binds the record to the event's session. When a matched event names another pane of the same mux, the entry's pane follows it, so `omp --resume <session>` in another pane keeps the watch (tmux only for a `%N` pane id; an entry typed as a tmux target stays as typed). A move to another mux is not followed: the probe reports `gone`, and `agent add` on the new pane re-attaches. Any other event is dropped.
 - Probe. The `agent-probe` job (`inbox agent probe`) looks at every watch every 2 minutes, where it lives (one ssh call per host): the agent process in the pane (`gone` = none, only a shell left), the session jsonl (its mtime is the activity signal; `tern capture` gives nothing for omp panes), the newest `RESULT*.md` beside `--result` (its version is the first 16 hex of its sha256), and for herdr/hc the mux's own agent state. A turn ending while its async jobs are still pending does not produce a probe no-result row (pending jobs are counted from the newest 2 MB of the session jsonl: a spawn pushed out of that window by newer activity is treated as delivered); the next turn end after delivery is judged normally. If `inbox agent probe` times out on a host, check that host's zombie or process count first (e.g., containers without `--init` can accumulate hundreds of thousands of zombies; `probe.sh` walks `/proc/<pid>/task/*/children` to avoid full-table scans).
 
@@ -139,7 +160,7 @@ The default rules make `result`, `idle`, `ask` and `ended` rows `do`: the card s
 
 ## Resume after a restart
 
-1. Ensure the session starts or `/move`s into the bot folder (`omp --cwd ~/.wayne/bots/<slug>`) so `HomeBinding` attaches and resumes delivery from `cursors/session-push.id` and `cursors/agent-events.json`. Check `/bot` for home binding, hosted bots, and open rows. Agent sessions need nothing more: the `agent-probe` job runs in whichever session holds the bot's heartbeat lease, the tailer resumes from `cursors/agent-events.json`, and every event written while no session delivered arrives once in the first batch.
+1. Ensure the session starts or `/move`s into the bot folder (`omp --cwd ~/.wayne/bots/<slug>`) so `HomeBinding` attaches and resumes delivery from the `session-push` and `agent-events` database cursors in `wayne-bot.sqlite`. Check `/bot` for home binding, hosted bots, and open rows. Agent sessions need nothing more: the `agent-probe` job runs in whichever session holds the bot's heartbeat lease, the tailer resumes from the `agent-events` database cursor, and every event written while no session delivered arrives once in the first batch.
 2. Read the `teams_watch` section of `~/.wayne/inbox/rules.yaml`. For each chat call `teams_watch` with `action: start`, its `chat_id` and `policy`; pass `interval_sec` on the first call.
 3. Report what is watched. Do not invent chats or policies that are not in the file.
 
