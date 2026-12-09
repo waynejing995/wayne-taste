@@ -315,11 +315,42 @@ export function registerKind(spec: KindSpec): void {
 
 const KIND_ORDER: ImportKind[] = ["rows", "thens", "cursors", "agents", "schedule", "prs"];
 
+/** The kinds this build imported and fenced for the bot: their `bot_imports.fenced_at` is set. */
+function fencedKinds(store: InboxStore): Set<string> {
+	return withRead(store.root, new Set<string>(), (db) => {
+		const rows = db.prepare("SELECT kind FROM bot_imports WHERE bot_slug = ? AND fenced_at IS NOT NULL").all(store.slug);
+		return new Set(rows.map((row) => String(row.kind)));
+	}, { busyTimeoutMs: store.busyTimeoutMs });
+}
+
+/**
+ * A fenced source that exists again with other bytes was rebuilt by an older build that had read it before the
+ * import and never saw the tombstone: its atomic rename landed over it after the fence. Every bot-scoped access
+ * fails naming the file until that build's sessions are stopped and the file deleted; the database keeps the
+ * imported value, and events the older build already polled are deduplicated by key when they come around again.
+ */
+export function assertFencedSources(store: InboxStore): void {
+	if (KINDS.length === 0) return;
+	const done = fencedKinds(store);
+	for (const spec of KINDS) {
+		if (!done.has(spec.kind)) continue;
+		for (const name of spec.sources) {
+			// rules.yaml is the operator's policy file: rewritten in place, never fenced.
+			if (rulesSource(name)) continue;
+			const file = store.file(name);
+			if (existsSync(file) && !sourceMoved(file))
+				throw new InboxError(`${file} was rewritten by an older wayne-bot build after the import into wayne-bot.sqlite; stop that build's sessions, delete ${file} (the database keeps the imported value; later events are polled again and deduplicated by key), and retry`);
+		}
+	}
+}
+
 /**
  * Import every registered kind for this bot, in kind order, and remember the bot once all of them are imported
- * and fenced. A memo hit returns without taking a lock.
+ * and fenced. A memo hit skips the imports but still checks the fenced sources: an older build that rebuilt one
+ * fails the access, and the check also runs before the sha fence can misread the rebuilt bytes as a change.
  */
 export function ensureBotImported(store: InboxStore, opts?: ImportOpts): void {
+	assertFencedSources(store);
 	const key = `${store.root}\0${store.slug}`;
 	if (memo.has(key)) return;
 	const ordered = [...KINDS].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
