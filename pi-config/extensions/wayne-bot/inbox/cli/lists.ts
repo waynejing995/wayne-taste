@@ -37,16 +37,21 @@ export function readList(store: InboxStore, list: ListSection): Item[] {
 	return items as Item[];
 }
 
-/** Rewrite only this list's block, where it is (appended when missing); every other byte stays. */
-export function writeList(store: InboxStore, list: ListSection, items: Item[]): void {
-	const file = store.file("rules.yaml");
-	const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+/** The rules.yaml text with this list's block rewritten, where it is (appended when missing); every other byte stays. */
+export function listText(text: string, list: ListSection, items: Item[]): string {
 	const dump = YAML.stringify(items, { version: "1.1", singleQuote: true, indentSeq: false, lineWidth: 80 });
 	const body = items.length ? `${list.key}:\n${dump.replace(/\n$/, "").split("\n").map((line) => `  ${line}`).join("\n")}\n` : `${list.key}: []\n`;
 	// The header's first words find an older wording of it (e.g. "… Written by `inbox.py agent add|rm` …") to replace.
 	const lead = list.header.split(" ").slice(0, 4).join(" ");
+	return replaceBlock(text, list.key, lead, list.header + body);
+}
+
+/** Rewrite only this list's block of the store's rules.yaml. */
+export function writeList(store: InboxStore, list: ListSection, items: Item[]): void {
+	const file = store.file("rules.yaml");
+	const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
 	const tmp = `${file}.${process.pid}.tmp`;
 	fs.mkdirSync(store.dir, { recursive: true });
-	fs.writeFileSync(tmp, replaceBlock(text, list.key, lead, list.header + body));
+	fs.writeFileSync(tmp, listText(text, list, items));
 	fs.renameSync(tmp, file);
 }

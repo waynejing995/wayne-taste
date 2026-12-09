@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createJiti } from "../../tests/host.mjs";
+import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../cli/main.ts");
@@ -14,8 +15,9 @@ const { openStore } = await jiti.import("../cli/store.ts");
 const { live, archived, reseed } = await import("./rows.mjs");
 const inboxBin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../bin/inbox");
 
+/** The CLI on `dir`: its owner is the one profile under `<dir>/../bots` that names it (check() writes that profile). */
 function runCli(dir, args) {
-	const env = { ...process.env, WAYNE_BOT_INBOX: dir };
+	const env = { ...process.env, WAYNE_BOT_INBOX: dir, WAYNE_BOTS_DIR: path.join(path.dirname(dir), "bots") };
 	delete env.WAYNE_INBOX_DIR;
 	delete env.WAYNE_BOT;
 	return spawnSync(inboxBin, args, { encoding: "utf8", env });
@@ -23,7 +25,8 @@ function runCli(dir, args) {
 let failed = 0;
 async function check(label, fn) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-ledger-log-"));
-	const store = openStore(dir);
+	const store = openStore(dir, "alfred", path.join(path.dirname(dir), "bots"));
+	makeBot(path.join(path.dirname(dir), "bots"), "alfred", { inbox: dir });
 	try {
 		await fn(dir, store);
 		console.log(`PASS ${label}`);

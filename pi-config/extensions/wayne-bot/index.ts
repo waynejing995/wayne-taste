@@ -25,7 +25,7 @@ import type { ToolContext } from "./core/tool.ts";
 import { KILL_VERB, killGuard, type AgentEntry } from "./inbox/cli/agents.ts";
 import { AGENT_LIST, readList } from "./inbox/cli/lists.ts";
 import { isSetUp } from "./inbox/cli/setup.ts";
-import { openStore, type InboxStore } from "./inbox/cli/store.ts";
+import { storeForBot, type InboxStore } from "./inbox/cli/store.ts";
 import { dispatchPrompt } from "./inbox/dispatch-prompt.ts";
 import { makeBoardTools } from "./mcp/board.ts";
 import { makeInboxTools } from "./mcp/inbox.ts";
@@ -35,7 +35,7 @@ let defaultBotError: string | undefined;
 
 function tryDefaultStore(): InboxStore | undefined {
 	try {
-		const store = openStore(findBot(defaultBotSlug()).inbox);
+		const store = storeForBot(findBot(defaultBotSlug()));
 		defaultBotError = undefined;
 		return store;
 	} catch (e) {

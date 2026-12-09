@@ -59,7 +59,7 @@ const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts"
 const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
-const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { writeJobs, readJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { readCursor, LAUNCHER } = await jiti.import("../inbox/delivery.ts");
 const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
@@ -261,7 +261,7 @@ try {
 		strictEqual(homeBot(), undefined, "no home session bound");
 		const aa = createBot("aa");
 		const bb = createBot("bb");
-		const storeA = openStore(aa.inbox);
+		const storeA = storeForBot(aa);
 
 		// aa's own rules.yaml watches r1; the event file is the host-wide one under $HOME (K3)
 		appendFileSync(join(aa.inbox, "rules.yaml"), '\nagent_watch:\n  - name: r1\n    host: local\n    mux: tern\n    pane: "1"\n');
@@ -311,7 +311,7 @@ try {
 		const ask = tools.get("inbox_ask");
 		await ask.execute("t", { text: "Route to the home bot", key: "u40home" }, undefined, undefined, ctx);
 		strictEqual(routes.at(-1), "two", "the child argv gets --bot two");
-		const storeTwo = openStore(two.inbox);
+		const storeTwo = storeForBot(two);
 		ok(live(storeTwo.dir).some((r) => r.key === "ask-wayne:u40home"), "the row landed in two's ledger");
 
 		// out of every bot folder: no --bot flag, the default bot
@@ -320,13 +320,13 @@ try {
 		strictEqual(homeBot(), undefined);
 		await ask.execute("t", { text: "Route to the default bot", key: "u40default" }, undefined, undefined, ctx);
 		strictEqual(routes.at(-1), undefined, "outside every bot folder the argv has no --bot flag");
-		const storeWayne = openStore(findBot("wayne").inbox);
+		const storeWayne = storeForBot(findBot("wayne"));
 		ok(live(storeWayne.dir).some((r) => r.key === "ask-wayne:u40default"), "the row landed in the default bot's ledger");
 	});
 
 	await check("U40: the standalone MCP server writes into the default bot ($WAYNE_BOT, else wayne)", async () => {
-		const storeTwo = openStore(findBot("two").inbox);
-		const storeWayne = openStore(findBot("wayne").inbox);
+		const storeTwo = storeForBot(findBot("two"));
+		const storeWayne = storeForBot(findBot("wayne"));
 
 		const withTwo = await mcpServerCall({ WAYNE_BOT: "two" }, "inbox_ask", { text: "MCP default bot", key: "u40mcp1" });
 		ok(!withTwo.error, JSON.stringify(withTwo));
@@ -342,8 +342,8 @@ try {
 	await check("U43: a session that moved A→B before the next tick uses B only — A's watcher, rows and cursor untouched", async () => {
 		const botA = createBot("ma");
 		const botB = createBot("mb");
-		const storeA = openStore(botA.inbox);
-		const storeB = openStore(botB.inbox);
+		const storeA = storeForBot(botA);
+		const storeB = storeForBot(botB);
 		const ctx = makeCtx({ cwd: join(root, "ma"), id: "m43" });
 		deepStrictEqual(await syncHome(ctx), { bound: botA });
 		ctx.cwd = join(root, "mb");
@@ -386,7 +386,7 @@ try {
 	await check("U26/K4: busy and compacting sessions defer card flush until idle and session_compact", async () => {
 		const { setCompacting, onAgentEnd } = await jiti.import("../bots/home.ts");
 		const cc = createBot("cc");
-		const storeC = openStore(cc.inbox);
+		const storeC = storeForBot(cc);
 		let idle = false;
 		const ctx = {
 			...makeCtx({ cwd: join(root, "cc"), id: "c4" }),
@@ -416,7 +416,7 @@ try {
 
 	await check("I7: a card delivered to a non-default bot's home names that bot, so its `inbox done <id>` edits that bot's ledger", async () => {
 		const two = createBot("i7two");
-		const storeT = openStore(two.inbox);
+		const storeT = storeForBot(two);
 		const ctx = makeCtx({ cwd: join(root, "i7two"), id: "i7" });
 		cards.length = 0;
 		deepStrictEqual(await syncHome(ctx), { bound: two });
@@ -492,7 +492,7 @@ try {
 
 	await check("regression: main factory -> sub factory -> main ledger notify sends card only to main pi", async () => {
 		const reg = createBot("reg");
-		const storeReg = openStore(reg.inbox);
+		const storeReg = storeForBot(reg);
 		const ext = await jiti.import("../index.ts", { default: true });
 
 		const makeHost = () => {
@@ -566,7 +566,7 @@ try {
 
 	await check("E16 regression: /move into bot folder binds home and delivers cards on one tick even with stale ctx.cwd", async () => {
 		const bot = createBot("e16bot");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		let liveDir = tmp;
 		const cachedCtx = {
 			agent: { kind: "main" },
@@ -598,7 +598,7 @@ try {
 
 	await check("E17 regression: /move out of bot folder releases home on one tick and blocks old cards and turns", async () => {
 		const bot = createBot("e17bot");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		let liveDir = join(root, "e17bot");
 		const cachedCtx = {
 			agent: { kind: "main" },

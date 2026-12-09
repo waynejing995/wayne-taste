@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createJiti, PI } from "../../tests/host.mjs";
+import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 import { archived, live } from "./rows.mjs";
 import YAML from "yaml";
 
@@ -27,6 +28,7 @@ const { stamp } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { receiptInstructions } = await jiti.import("../cli/digest.ts");
 const { createHost } = await jiti.import("../../bots/host.ts");
+const { findBot } = await jiti.import("../../bots/registry.ts");
 
 // A prompt job's agent: prints its prompt, so the job's output is the prompt text.
 const bin = mkdtempSync(join(tmpdir(), "inbox-agent-"));
@@ -38,10 +40,16 @@ process.env.INBOX_AGENT = agent;
 let failed = 0;
 let home;
 let store;
+/** A fresh inbox dir owned by bot alfred: its profile sits under `<dir>/bots`, the root the CLI and the children read. */
+function ownedHome(prefix) {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	process.env.WAYNE_INBOX_DIR = dir;
+	process.env.WAYNE_BOTS_DIR = join(dir, "bots");
+	makeBot(process.env.WAYNE_BOTS_DIR, "alfred", { inbox: dir });
+	return { dir, store: openStore(dir, "alfred", process.env.WAYNE_BOTS_DIR) };
+}
 async function check(label, fn) {
-	home = mkdtempSync(join(tmpdir(), "inbox-jobs-"));
-	process.env.WAYNE_INBOX_DIR = home;
-	store = openStore(home);
+	({ dir: home, store } = ownedHome("inbox-jobs-"));
 	writeFileSync(join(home, "rules.yaml"), "github:\n  acme:\n    - when: {review: requested}\n      action: notify\n      tag: pr\n");
 	try {
 		await fn();
@@ -644,9 +652,7 @@ await check("setup fills an empty inbox from the template and keeps an existing 
 	const before = readFileSync(join(home, "rules.yaml"), "utf8");
 	await run("setup");
 	strictEqual(readFileSync(join(home, "rules.yaml"), "utf8"), before);
-	home = mkdtempSync(join(tmpdir(), "inbox-fresh-"));
-	process.env.WAYNE_INBOX_DIR = home;
-	store = openStore(home);
+	({ dir: home, store } = ownedHome("inbox-fresh-"));
 	const out = await run("setup");
 	ok(out.includes("created") && out.includes("tools: ok"), out);
 	const names = jobs.readJobs(store).map((j) => `${j.name}:${j.enabled === false ? "off" : j.next_fire ? "due" : "?"}`);
@@ -683,12 +689,12 @@ await check("U30: BotHost.tick and concurrent bin/inbox schedule run --due claim
 	]);
 
 	const host = createHost(
-		{ id: "u30", slug: "u30", name: "U30", home, inbox: home, enabled: true },
+		findBot("alfred", process.env.WAYNE_BOTS_DIR),
 		{ getCtx: () => undefined },
 	);
 	try {
 		const child = spawn(join(jobs.BIN_DIR, "inbox"), ["schedule", "run", "--due"], {
-			env: { ...process.env, WAYNE_INBOX_DIR: home },
+			env: { ...process.env, WAYNE_INBOX_DIR: home, WAYNE_BOTS_DIR: process.env.WAYNE_BOTS_DIR },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		const childExit = new Promise((resolveExit, rejectExit) => {

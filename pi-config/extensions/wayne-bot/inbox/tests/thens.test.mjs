@@ -10,6 +10,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti } from "../../tests/host.mjs";
+import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 import { fakePanes } from "./pane.mjs";
 import { archived, live } from "./rows.mjs";
 
@@ -43,7 +44,9 @@ let store;
 async function check(label, fn) {
 	home = mkdtempSync(join(tmpdir(), "inbox-thens-"));
 	process.env.WAYNE_INBOX_DIR = home;
-	store = openStore(home);
+	process.env.WAYNE_BOTS_DIR = join(home, "bots");
+	makeBot(join(home, "bots"), "alfred", { inbox: home });
+	store = openStore(home, "alfred", join(home, "bots"));
 	writeFileSync(join(home, "rules.yaml"), RULES);
 	try {
 		await fn();
@@ -511,7 +514,7 @@ await check("concurrent agent add and then-done in two processes: neither times 
 	await inbox(["agent", "add", "fixer", "--mux", "tmux", "--pane", "s:1", "--row", id, "--then", "plan"], store);
 	const bin = join(import.meta.dirname, "..", "..", "bin", "inbox");
 	const run = (args) => new Promise((resolve) => {
-		const child = spawn(bin, args, { env: { ...process.env, WAYNE_INBOX_DIR: home }, stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(bin, args, { env: { ...process.env, WAYNE_INBOX_DIR: home, WAYNE_BOTS_DIR: join(home, "bots") }, stdio: ["ignore", "pipe", "pipe"] });
 		let out = "";
 		child.stdout.on("data", (d) => (out += d));
 		child.stderr.on("data", (d) => (out += d));

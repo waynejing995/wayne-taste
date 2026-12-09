@@ -87,7 +87,7 @@ if (process.argv[2] === "--worker") {
 const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { createBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { claim, listOwners } = await jiti.import("pi-ext-m365/lease");
-const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { fireId, parseStamp, readJobs, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { stamp } = await jiti.import("../inbox/cli/ledger.ts");
 
@@ -225,8 +225,8 @@ await check("U9: two real Heartbeat processes under unshare -rn isolate sockets,
 		const beta = createBot("beta", { name: "Beta" }, botsDir);
 		const legacy = createBot("legacy", { name: "Legacy" }, botsDir);
 
-		const storeA = openStore(alpha.inbox);
-		const storeB = openStore(beta.inbox);
+		const storeA = storeForBot(alpha);
+		const storeB = storeForBot(beta);
 		const logA = join(alpha.inbox, "runs.log");
 		const logB = join(beta.inbox, "runs.log");
 		const dueNow = stamp(new Date());

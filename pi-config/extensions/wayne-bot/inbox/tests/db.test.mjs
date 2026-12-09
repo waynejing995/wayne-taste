@@ -11,6 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createJiti } from "../../tests/host.mjs";
+import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const db = await jiti.import("../cli/db.ts");
@@ -47,8 +48,11 @@ const row = (o) => ({
 let failed = 0;
 async function check(label, fn) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-db-"));
+	// The inbox's owner is the one profile under <dir>/bots; a child CLI reads the same root through WAYNE_BOTS_DIR.
+	const botsDir = path.join(dir, "bots");
+	makeBot(botsDir, "alfred", { inbox: dir });
 	try {
-		await fn(dir, openStore(dir));
+		await fn(dir, openStore(dir, "alfred", botsDir));
 		console.log(`PASS ${label}`);
 	} catch (e) {
 		failed++;
@@ -252,7 +256,7 @@ await check("U8: FTS and instr terms with syntax characters match literally, wit
 await check("U9: 8 concurrent processes record 205 distinct keys with ids 1..205 and no error", async (dir, store) => {
 	const code = `const { withRows } = await import(${JSON.stringify(DB_URL)});
 const { openStore } = await import(${JSON.stringify(STORE_URL)});
-const store = openStore(process.argv[1]);
+const store = openStore(process.argv[1], "alfred");
 const i = process.argv[2];
 const keys = [...Array.from({ length: 25 }, (_, k) => \`w\${i}-\${k}\`), ...Array.from({ length: 5 }, (_, k) => \`shared-\${k}\`)];
 for (const key of keys)
@@ -304,7 +308,7 @@ await check("U11: import happens once across repeated opens; empty inbox reads n
 
 	const empty = path.join(dir, "empty");
 	fs.mkdirSync(empty);
-	const emptyStore = openStore(empty);
+	const emptyStore = openStore(empty, "alfred");
 	deepStrictEqual(db.readLive(emptyStore), []);
 	deepStrictEqual(db.readArchive(emptyStore), []);
 	deepStrictEqual(fs.readdirSync(empty), []);
@@ -362,7 +366,7 @@ await check("U13: a truncated row or a row with extra cells fails with file and 
 	const checkCase = (sub, seedLedger, seedArchive, badFile, line, expectedCells) => {
 		const subDir = path.join(dir, sub);
 		fs.mkdirSync(subDir);
-		const store = openStore(subDir);
+		const store = openStore(subDir, "alfred");
 		const ledgerPath = path.join(subDir, "ledger.tsv");
 		const archivePath = path.join(subDir, "archive.tsv");
 		fs.writeFileSync(ledgerPath, seedLedger);
@@ -407,7 +411,7 @@ await check("U14: two processes opening one unimported 2,000-row inbox at once i
 	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv(rows));
 	const code = `const { readLive } = await import(${JSON.stringify(DB_URL)});
 const { openStore } = await import(${JSON.stringify(STORE_URL)});
-console.log(readLive(openStore(process.argv[1])).length);`;
+console.log(readLive(openStore(process.argv[1], "alfred")).length);`;
 	const [a, b] = await Promise.all([runChild(code, [dir]), runChild(code, [dir])]);
 	strictEqual(a.status, 0, a.stderr);
 	strictEqual(b.status, 0, b.stderr);
@@ -439,7 +443,7 @@ await check("U31: bin/inbox exits 1 with Error: database is locked and no stack 
 	fs.writeFileSync(path.join(dir, "ledger.tsv"), formatTsv([row({ id: "1", key: "seed" })]));
 	db.readLive(store);
 	const holder = await holdWriteLock(path.join(dir, "inbox.sqlite"));
-	const env = { ...process.env, WAYNE_BOT_INBOX: dir, INBOX_LOCK_WAIT_MS: "200" };
+	const env = { ...process.env, WAYNE_BOT_INBOX: dir, WAYNE_BOTS_DIR: path.join(dir, "bots"), INBOX_LOCK_WAIT_MS: "200" };
 	try {
 		const res = spawnSync(path.join(INBOX, "..", "bin", "inbox"), ["ask", "--key", "k", "x"], { env });
 		strictEqual(res.status, 1, res.stderr.toString());

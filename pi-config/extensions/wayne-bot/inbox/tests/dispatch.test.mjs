@@ -10,6 +10,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync, existsSync, mkdi
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 import fc from "fast-check";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -20,13 +21,16 @@ const TEMPLATE = join(repo, "_shared", "task-prompt.md");
 const dir = mkdtempSync(join(tmpdir(), "dispatch-test-"));
 process.env.WAYNE_INBOX_DIR = join(dir, "inbox");
 mkdirSync(process.env.WAYNE_INBOX_DIR, { recursive: true });
+// The CLI resolves the inbox's owner from the bots root: one profile names it.
+process.env.WAYNE_BOTS_DIR = join(dir, "bots");
+makeBot(process.env.WAYNE_BOTS_DIR, "alfred", { inbox: process.env.WAYNE_INBOX_DIR });
 
 const { dispatch, launchPlan, parsePane, remote, shq, templateRules, validateBrief, UI_REPORT, UI_SCREENSHOT, RETRO, MAX_BYTES } = await import("../cli/dispatch.ts");
 const { inbox } = await import("../cli/main.ts");
 const { InboxError } = await import("../cli/ledger.ts");
 const { openStore } = await import("../cli/store.ts");
 const { live } = await import("./rows.mjs");
-const store = openStore(process.env.WAYNE_INBOX_DIR);
+const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred", process.env.WAYNE_BOTS_DIR);
 
 let failed = 0;
 function check(label, fn) {
@@ -845,14 +849,14 @@ await checkAsync("a remote host is wrapped in ssh on every exec", async () => {
 const fixtureArgs = (mux) => ["--brief", FIXTURE_BRIEF, "--name", "smoke-" + mux, "--mux", mux, "--cwd", "/tmp/smoke-work", "--result", RESULT, "--row", "5", "--then", "smoke", "--dry-run"];
 for (const mux of ["tern", "hc", "tmux"]) {
 	check(`smoke: bin/dispatch --dry-run --mux ${mux} with the fixture brief exits 0`, () => {
-		const r = spawnSync(join(pkg, "bin", "dispatch"), fixtureArgs(mux), { encoding: "utf8", env: { ...process.env, WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR } });
+		const r = spawnSync(join(pkg, "bin", "dispatch"), fixtureArgs(mux), { encoding: "utf8", env: { ...process.env, WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR, WAYNE_BOTS_DIR: process.env.WAYNE_BOTS_DIR } });
 		strictEqual(r.status, 0, r.stderr);
 		ok(r.stdout.includes("launch:"), r.stdout);
 	});
 }
 
 check("smoke: bin/dispatch with an invalid brief exits 1 with Error: on stderr", () => {
-	const r = spawnSync(join(pkg, "bin", "dispatch"), ["--brief", BAD, "--name", "w-1", "--mux", "tern", "--cwd", "/tmp/x", "--result", RESULT, "--row", "5", "--then", "t", "--template", TEMPLATE, "--dry-run"], { encoding: "utf8", env: { ...process.env, WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR } });
+	const r = spawnSync(join(pkg, "bin", "dispatch"), ["--brief", BAD, "--name", "w-1", "--mux", "tern", "--cwd", "/tmp/x", "--result", RESULT, "--row", "5", "--then", "t", "--template", TEMPLATE, "--dry-run"], { encoding: "utf8", env: { ...process.env, WAYNE_INBOX_DIR: process.env.WAYNE_INBOX_DIR, WAYNE_BOTS_DIR: process.env.WAYNE_BOTS_DIR } });
 	strictEqual(r.status, 1);
 	ok(r.stderr.startsWith("Error:"), r.stderr);
 });

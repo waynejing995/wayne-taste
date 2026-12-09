@@ -6,7 +6,7 @@
 import * as fs from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readLive } from "../inbox/cli/db.ts";
-import { openStore } from "../inbox/cli/store.ts";
+import { storeForBot } from "../inbox/cli/store.ts";
 import { isInboxSignal } from "../inbox/delivery.ts";
 import { classifyGap, GAP_MS, type ClockGap, type ClockReading } from "./clock.ts";
 import type { BotHost } from "./host.ts";
@@ -203,7 +203,7 @@ export class Heartbeat {
 		for (const [slug, rec] of this.hosts) {
 			let inc = 0;
 			try {
-				inc = readLive(openStore(rec.bot.inbox)).filter((r) => (r.key ?? "").startsWith("incident:")).length;
+				inc = readLive(storeForBot(rec.bot)).filter((r) => (r.key ?? "").startsWith("incident:")).length;
 			} catch (e) {
 				errs.push(`${slug}: ${e instanceof Error ? e.message : String(e)}`);
 			}

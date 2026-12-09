@@ -9,8 +9,8 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { readLive, readArchive } = await jiti.import("../cli/db.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 
-export const live = (dir) => readLive(openStore(dir));
-export const archived = (dir) => readArchive(openStore(dir));
+export const live = (dir) => readLive(openStore(dir, "alfred"));
+export const archived = (dir) => readArchive(openStore(dir, "alfred"));
 
 /** Drop the imported database and its backups, then write the given TSV text so the next open imports it. */
 export function reseed(dir, { ledger, archive } = {}) {

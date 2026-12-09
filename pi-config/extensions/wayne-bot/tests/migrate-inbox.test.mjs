@@ -267,7 +267,7 @@ await check("U32: rollback brings a row written after the cutover back and resto
 		const archiveBefore = sha(join(legacy, "archive.tsv"));
 		const preOther = tree(legacy).filter(([p]) => p !== "ledger.tsv" && p !== "archive.tsv");
 		await migrateInbox("alfred", { root });
-		recordDirect(openStore(target), "pr-review", "notify", "k9", "s9", "github", "n9");
+		recordDirect(openStore(target, "alfred"), "pr-review", "notify", "k9", "s9", "github", "n9");
 		const out = await rollbackInbox("alfred", { root });
 		ok(out.includes("rolled back"), out);
 		deepStrictEqual(live(legacy).map((r) => r.key), ["k1", "pr-review:k9"]);
@@ -322,9 +322,9 @@ process.kill(process.pid, "SIGKILL");`;
 			ok(!existsSync(join(legacy, f)), `${f} must be gone from legacy`);
 		}
 		ok(!existsSync(join(legacy, "inbox.sqlite-wal")) && !existsSync(join(legacy, "inbox.sqlite-shm")), "sidecars must not remain in legacy");
-		deepStrictEqual(readLive(openStore(target)).map((r) => r.key), ["k1", "k2"]);
+		deepStrictEqual(readLive(openStore(target, "alfred")).map((r) => r.key), ["k1", "k2"]);
 
-		recordDirect(openStore(target), "pr-review", "do", "k3", "post-cutover", "github");
+		recordDirect(openStore(target, "alfred"), "pr-review", "do", "k3", "post-cutover", "github");
 		await rollbackInbox("alfred", { root });
 		ok(!existsSync(target), "target dir must be gone after rollback");
 		deepStrictEqual(live(legacy).map((r) => r.key), ["k1", "k2", "pr-review:k3"]);
@@ -361,7 +361,7 @@ await check("U34: while migration holds source ledger.tsv.lock after detachWal, 
 	let childResult;
 	try {
 		live(legacy);
-		recordDirect(openStore(legacy), "pr-review", "do", "k2", "before move", "github");
+		recordDirect(openStore(legacy, "alfred"), "pr-review", "do", "k2", "before move", "github");
 		await migrateInbox("alfred", {
 			root,
 			afterDetach: () => {
@@ -369,7 +369,7 @@ await check("U34: while migration holds source ledger.tsv.lock after detachWal, 
 				const code = `const { openStore } = await import(${JSON.stringify(STORE_URL)});
 const { recordDirect } = await import(${JSON.stringify(LEDGER_URL)});
 try {
-	console.log("OK:" + recordDirect(openStore(process.argv[1]), "pr-review", "do", "k-during", "during move", "github"));
+	console.log("OK:" + recordDirect(openStore(process.argv[1], "alfred"), "pr-review", "do", "k-during", "during move", "github"));
 } catch (e) {
 	console.log("ERR:" + e.message);
 }`;

@@ -27,7 +27,7 @@ const { Heartbeat, TICK_MS } = await jiti.import("../bots/heartbeat.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
 const { createBot, leaseIds, listBots } = await jiti.import("../bots/registry.ts");
-const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { makeDue, parseStamp, readJobs, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 
@@ -219,7 +219,7 @@ await check("U4: fs.watch dir-change ticks within debounce and BotHost.tick does
 	try {
 		const botsDir = join(tmp, "bots");
 		const bot = createBot("alpha", { name: "Alpha" }, botsDir);
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		const pidFile = join(tmp, "sleeper.pid");
 		writeJobs(store, [
 			{
@@ -309,7 +309,7 @@ await check("U29: BotHost ignores top-level outlook: section (zero fetch calls) 
 	try {
 		const botsDir = join(tmp, "bots");
 		const bot = createBot("mailcheck", { name: "MailCheck" }, botsDir);
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		writeFileSync(
 			store.file("rules.yaml"),
 			[
@@ -371,7 +371,7 @@ await check("/bot, /bot ls, /bot run <job> surface hosted bots, incidents, broke
 		const broken = join(process.env.WAYNE_BOTS_DIR, "broken", "bot.yaml");
 		mkdirSync(dirname(broken), { recursive: true });
 		writeFileSync(broken, "name: [bad\n");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		const mark = join(tmp, "ran.txt");
 		writeJobs(store, [
 			{

@@ -6,7 +6,7 @@ import { statusCard } from "../inbox/card.ts";
 import { makeDue, readJobs, widgetLines } from "../inbox/cli/jobs.ts";
 import { readLive } from "../inbox/cli/db.ts";
 import type { Row } from "../inbox/cli/ledger.ts";
-import { openStore } from "../inbox/cli/store.ts";
+import { storeForBot } from "../inbox/cli/store.ts";
 import { openThenLines } from "../inbox/cli/thens.ts";
 import { bot as botCli } from "./cli.ts";
 import type { Heartbeat } from "./heartbeat.ts";
@@ -61,7 +61,7 @@ function formatBotStatus(heartbeat: Heartbeat, home: HomeCommandSeam | undefined
 	} else {
 		lines.push(`Hosted bots (${hosted.length}):`);
 		for (const { bot, host, since } of hosted) {
-			const store = host.store ?? openStore(bot.inbox);
+			const store = host.store ?? storeForBot(bot);
 			const jobs = readJobs(store);
 			const jobLines = widgetLines(store, jobs);
 			const open = readLive(store);
@@ -99,7 +99,7 @@ function formatBotStatus(heartbeat: Heartbeat, home: HomeCommandSeam | undefined
 	let defaultOpen: Row[] = [];
 	try {
 		const target = currentHome ?? findBot(defaultBotSlug());
-		defaultOpen = readLive(openStore(target.inbox)).filter((r) => r.state === "open" || r.state === "claimed");
+		defaultOpen = readLive(storeForBot(target)).filter((r) => r.state === "open" || r.state === "claimed");
 		if (currentHome) findBot(defaultBotSlug());
 	} catch (e) {
 		lines.push(`Default bot (${defaultBotSlug()}): ${e instanceof Error ? e.message : String(e)}`);
@@ -116,7 +116,7 @@ export function registerBotCommand(pi: ExtensionAPI, heartbeat: Heartbeat, home?
 				const jobPrefix = prefix.slice(4);
 				try {
 					const bot = home?.homeBot?.() ?? findBot(defaultBotSlug());
-					const jobs = readJobs(openStore(bot.inbox))
+					const jobs = readJobs(storeForBot(bot))
 						.filter((j) => j.name.startsWith(jobPrefix))
 						.map((j) => ({ value: `run ${j.name}`, label: `run ${j.name}` }));
 					return jobs.length > 0 ? jobs : null;
@@ -150,7 +150,7 @@ export function registerBotCommand(pi: ExtensionAPI, heartbeat: Heartbeat, home?
 						return;
 					}
 					const target = home?.homeBot?.() ?? findBot(defaultBotSlug());
-					const store = openStore(target.inbox);
+					const store = storeForBot(target);
 					makeDue(store, jobName);
 					heartbeat.tick("command");
 					ctx.ui.notify(`Triggered ${jobName} on ${target.slug}.`, "info");

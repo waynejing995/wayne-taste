@@ -458,8 +458,8 @@ await check("U26 + U27: fast-check differential against frozen 8eda00a oracle, m
 						}
 					}
 
-					const storeOld = openStore(dirOld);
-					const storeNew = openStore(dirNew);
+					const storeOld = openStore(dirOld, "alfred");
+					const storeNew = openStore(dirNew, "alfred");
 					const baseMs = Date.parse("2026-12-09T10:00:00Z");
 
 					const initialMax = seeded ? 5 : 0;
@@ -595,7 +595,7 @@ await check("U28: fast-check search equals substring scan over 7 columns for ASC
 			({ rows, mutations, subQueries, noiseQueries }) => {
 				const dir = mkdtempSync(join(tmpdir(), "inbox-search-fc-"));
 				try {
-					const store = openStore(dir);
+					const store = openStore(dir, "alfred");
 					db.withRows(store, (tx) => {
 						for (const r of rows) {
 							tx.insert(
@@ -686,7 +686,7 @@ await check("U29: fast-check exportTsv round-trips into oracle with identical li
 						writeFileSync(join(dirNew, "ledger.tsv"), SEED_LEDGER);
 						writeFileSync(join(dirNew, "archive.tsv"), SEED_ARCHIVE);
 					}
-					const storeNew = openStore(dirNew);
+					const storeNew = openStore(dirNew, "alfred");
 					const baseMs = Date.parse("2026-12-09T11:00:00Z");
 
 					const model = {
@@ -703,7 +703,7 @@ await check("U29: fast-check exportTsv round-trips into oracle with identical li
 					fc.modelRun(() => ({ model, real }), cmds);
 
 					db.exportTsv(storeNew, dirExp);
-					const storeExp = openStore(dirExp);
+					const storeExp = openStore(dirExp, "alfred");
 
 					strictEqual(oracle.listRows(storeExp), ledger.listRows(storeNew), "exported listRows mismatch");
 					deepStrictEqual(
@@ -737,7 +737,7 @@ await check("U30: oracle on imported inbox throws 'header is' and leaves tombsto
 		writeFileSync(join(dir, "ledger.tsv"), SEED_LEDGER);
 		writeFileSync(join(dir, "archive.tsv"), SEED_ARCHIVE);
 
-		const store = openStore(dir);
+		const store = openStore(dir, "alfred");
 		// Trigger import and tombstone creation.
 		const liveBefore = ledger.listRows(store);
 		ok(liveBefore.includes("seed:open:1"));

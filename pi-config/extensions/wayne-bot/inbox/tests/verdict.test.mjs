@@ -42,7 +42,7 @@ let store;
 async function check(label, fn) {
 	home = mkdtempSync(join(tmpdir(), "inbox-verdict-"));
 	process.env.WAYNE_INBOX_DIR = home;
-	store = openStore(home);
+	store = openStore(home, "alfred");
 	writeFileSync(join(home, "rules.yaml"), RULES);
 	try {
 		await fn();

@@ -74,11 +74,11 @@ function inbox(home, args, env = {}) {
 }
 
 function digestJob(home) {
-	return jobs.readJobs(openStore(home)).find((j) => j.name === "teams-digest");
+	return jobs.readJobs(openStore(home, "alfred")).find((j) => j.name === "teams-digest");
 }
 
 function editDigest(home, fn) {
-	const store = openStore(home);
+	const store = openStore(home, "alfred");
 	const all = jobs.readJobs(store);
 	fn(all.find((j) => j.name === "teams-digest"), all);
 	jobs.writeJobs(store, all);
@@ -96,7 +96,7 @@ function step(box, home, name, act) {
 	writeFileSync(join(dir, "run.out"), `${result.out}\nexit ${result.code} after ${Math.round((Date.now() - t0) / 1000)}s\n`);
 	copyFileSync(join(home, "rules.yaml"), join(dir, "rules.after.yaml"));
 	if (existsSync(join(home, "facts.md"))) copyFileSync(join(home, "facts.md"), join(dir, "facts.md"));
-	const store = openStore(home);
+	const store = openStore(home, "alfred");
 	if (existsSync(join(home, "inbox.sqlite"))) copyFileSync(join(home, "inbox.sqlite"), join(dir, "inbox.sqlite"));
 	for (const f of ["ledger.tsv", "archive.tsv"]) rmSync(join(dir, f), { force: true });
 	exportTsv(store, dir);

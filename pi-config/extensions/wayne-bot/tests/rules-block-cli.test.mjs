@@ -25,7 +25,7 @@ await check("inbox schedule add keeps the comment and section that follow the sc
 	const homeDir = mkdtempSync(join(tmpdir(), "rules-block-home-"));
 	process.env.WAYNE_INBOX_DIR = dir;
 	process.env.HOME = homeDir;
-	const store = openStore(dir);
+	const store = openStore(dir, "alfred");
 	try {
 		fakePanes(process.env.HOME);
 		const tail = "# Keep agents header\nagents:\n  \"*\": []\n";

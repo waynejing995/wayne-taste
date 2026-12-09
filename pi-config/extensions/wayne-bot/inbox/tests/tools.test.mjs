@@ -54,7 +54,7 @@ const fails = (name, params) => call(name, params).then((t) => `succeeded: ${t}`
 const { readAgents } = await jiti.import("../cli/agents.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const { LAUNCHER } = await jiti.import("../delivery.ts");
-const store = openStore(process.env.WAYNE_INBOX_DIR);
+const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred");
 const ledger = () => live(process.env.WAYNE_INBOX_DIR).map((r) => [r.id, r.state, r.owner]);
 const names = () => readAgents(store).map((a) => a.name).sort();
 

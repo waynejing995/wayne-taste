@@ -48,7 +48,11 @@ export function parseYaml(text: string): unknown {
 
 /** The whole of rules.yaml; {} when it does not exist yet. */
 export function readRulesFile(store: InboxStore): Record<string, unknown> {
-	const file = store.file("rules.yaml");
+	return readRulesPath(store.file("rules.yaml"));
+}
+
+/** The rules file at `file`, parsed as a mapping; {} when it does not exist. */
+export function readRulesPath(file: string): Record<string, unknown> {
 	if (!fs.existsSync(file)) return {};
 	const data = parseYaml(fs.readFileSync(file, "utf8")) ?? {};
 	if (typeof data !== "object" || Array.isArray(data)) throw new InboxError(`${file}: top level must be a mapping`);

@@ -18,7 +18,7 @@ import { drainWakes, wakeIdsInBranch } from "../board/wake.ts";
 import { setStatusPart } from "../core/status-row.ts";
 import { card, type Row } from "../inbox/card.ts";
 import { markTurnRunning, readJobs, settleTurnFire, type Job } from "../inbox/cli/jobs.ts";
-import { openStore, type InboxStore } from "../inbox/cli/store.ts";
+import { storeForBot, type InboxStore } from "../inbox/cli/store.ts";
 import { isInboxSignal, LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
 import { DIR_DEBOUNCE_MS } from "./heartbeat.ts";
 import { syncColleagues } from "./colleagues.ts";
@@ -332,7 +332,7 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 		return { none: true };
 	}
 
-	const store = openStore(bot.inbox);
+	const store = storeForBot(bot);
 	heldOwner = undefined;
 	lastHomeError = undefined;
 	binding = { bot, store, lease: res.lease, sessionId, watcher: undefined, debounce: undefined, bell, wakesSent: new Set() };

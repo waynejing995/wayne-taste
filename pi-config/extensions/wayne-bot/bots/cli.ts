@@ -8,7 +8,7 @@ import * as path from "node:path";
 import YAML from "yaml";
 import { readLive } from "../inbox/cli/db.ts";
 import { InboxError, parseYaml } from "../inbox/cli/ledger.ts";
-import { openStore } from "../inbox/cli/store.ts";
+import { storeForBot } from "../inbox/cli/store.ts";
 import { syncColleagues } from "./colleagues.ts";
 import { BotConfigError, BotNotFound, botsRoot, createBot, expandHome, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
 
@@ -95,7 +95,7 @@ function botNew(slug: string, name: string | undefined, inbox: string | undefine
 
 /** Open ledger rows with an incident key: one per failing job while it stays broken. */
 function incidents(bot: BotProfile): number {
-	return readLive(openStore(bot.inbox)).filter((r) => (r.key ?? "").startsWith("incident:")).length;
+	return readLive(storeForBot(bot)).filter((r) => (r.key ?? "").startsWith("incident:")).length;
 }
 
 /** `bot ls`: one line per bot; a broken profile is listed with its error. */

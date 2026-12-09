@@ -25,7 +25,7 @@ function fileLines(text) {
 }
 async function check(label, fn) {
 	process.env.WAYNE_INBOX_DIR = mkdtempSync(join(tmpdir(), "inbox-facts-"));
-	store = openStore(process.env.WAYNE_INBOX_DIR);
+	store = openStore(process.env.WAYNE_INBOX_DIR, "alfred");
 	try {
 		await fn();
 		console.log(`PASS ${label}`);
@@ -82,9 +82,9 @@ await check("migration is idempotent and keeps the newest repeated key", async (
 	const script = join(process.env.WAYNE_INBOX_DIR, "..", "migrate.mjs");
 	const { spawnSync } = await import("node:child_process");
 	const root = new URL("../cli/migrate-facts.ts", import.meta.url);
-	const once = spawnSync(process.execPath, ["--experimental-strip-types", root.pathname, "--dir", process.env.WAYNE_INBOX_DIR], { encoding: "utf8" });
+	const once = spawnSync(process.execPath, ["--experimental-strip-types", root.pathname, "--bot", "alfred", "--dir", process.env.WAYNE_INBOX_DIR], { encoding: "utf8" });
 	strictEqual(once.status, 0, once.stderr);
-	const twice = spawnSync(process.execPath, ["--experimental-strip-types", root.pathname, "--dir", process.env.WAYNE_INBOX_DIR], { encoding: "utf8" });
+	const twice = spawnSync(process.execPath, ["--experimental-strip-types", root.pathname, "--bot", "alfred", "--dir", process.env.WAYNE_INBOX_DIR], { encoding: "utf8" });
 	strictEqual(twice.status, 0, twice.stderr);
 	const facts = readFacts(store);
 	strictEqual(facts.length, 1);
@@ -151,7 +151,7 @@ await check("migrate-facts --dry-run reports the refusals and counts a real run 
 	const header = "id\tkey\tsubject\tfirst_seen\tsource\ttag\taction\tstate\towner\tnote\tlink";
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "facts.md"), "");
 	writeFileSync(join(process.env.WAYNE_INBOX_DIR, "ledger.tsv"), `${header}\n1\tteams-fact:host\trelease host is build-01\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\t\tOps Ada\t\n2\tteams-fact:db\tsource: the vendor docs\t2026-11-13 09:00\tdigest\tteams-fact\tlog\topen\t\tOps Ada\t\n3\tteams-fact:old\tgone\t2026-11-13 09:00\tdigest\tteams-fact\tlog\tdone\t\tOps Ada\t\n`);
-	const run = (...extra) => spawnSync(process.execPath, ["--no-warnings", "--experimental-strip-types", script.pathname, "--dir", process.env.WAYNE_INBOX_DIR, ...extra], { encoding: "utf8" });
+	const run = (...extra) => spawnSync(process.execPath, ["--no-warnings", "--experimental-strip-types", script.pathname, "--bot", "alfred", "--dir", process.env.WAYNE_INBOX_DIR, ...extra], { encoding: "utf8" });
 	const dry = run("--dry-run");
 	strictEqual(dry.stdout.trim(), "would write 1 facts and close 1 rows");
 	ok(dry.status === 1 && /would refuse row 2, left open: its text would read back as facts.md metadata/.test(dry.stderr), dry.stderr);

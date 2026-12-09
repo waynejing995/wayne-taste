@@ -109,7 +109,7 @@ function fakeTeams(f) {
 const ENV_KEYS = ["PATH", "HOME", "WAYNE_INBOX_DIR"];
 
 function makeFixture(dir) {
-	const store = openStore(dir);
+	const store = openStore(dir, "alfred");
 	const rulesFile = path.join(dir, "rules.yaml");
 	const stateFile = path.join(dir, "cursors", "agents.json");
 	const f = {

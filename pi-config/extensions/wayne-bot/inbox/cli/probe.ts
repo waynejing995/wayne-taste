@@ -56,9 +56,9 @@ async function loadDigestSurface() {
 }
 import { runProcess } from "./jobs.ts";
 import { rowsWithKeyPrefix } from "./db.ts";
-import { InboxError, readRulesFile } from "./ledger.ts";
+import { InboxError, readRulesPath } from "./ledger.ts";
 import { readObserved, updateObserved, type Observed, type Phase } from "./observed.ts";
-import { m365Dir, openStore, type InboxStore } from "./store.ts";
+import { m365Dir, type InboxStore } from "./store.ts";
 import { checkThens } from "./thens.ts";
 
 export interface Probe {
@@ -314,7 +314,7 @@ export function teamsSender(send: TeamsSend): DigestSender {
  * not in the bot's own rules.yaml, so a bot store without the section still routes.
  */
 export function personalChannel(_store: InboxStore): { teamId: string; channelId: string } | undefined {
-	const watch = readRulesFile(openStore(m365Dir())).teams_watch as { channels?: { channel?: string; team_id?: string; channel_id?: string; mode?: string }[] } | undefined;
+	const watch = readRulesPath(path.join(m365Dir(), "rules.yaml")).teams_watch as { channels?: { channel?: string; team_id?: string; channel_id?: string; mode?: string }[] } | undefined;
 	const c = watch?.channels?.find((w) => w.mode === "personal");
 	if (!c) return undefined;
 	if (!c.team_id || !c.channel_id) throw new InboxError(`rules.yaml teams_watch: the personal channel "${c.channel}" needs team_id and channel_id`);

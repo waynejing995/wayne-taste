@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import fc from "fast-check";
 import { createJiti } from "../../tests/host.mjs";
+import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { pollGithub, REPO_EVENT_KINDS } = await jiti.import("../cli/github/poll.ts");
@@ -25,13 +26,20 @@ let failed = 0;
 
 async function check(label, fn) {
 	const dir = mkdtempSync(join(tmpdir(), "inbox-poll-"));
+	// The inbox's owner is the one profile under the bots root; the child jobs inherit WAYNE_BOTS_DIR.
+	const botsDir = join(dir, "bots");
+	const savedBots = process.env.WAYNE_BOTS_DIR;
+	process.env.WAYNE_BOTS_DIR = botsDir;
+	makeBot(botsDir, "alfred", { inbox: dir });
 	try {
-		await fn(dir, openStore(dir));
+		await fn(dir, openStore(dir, "alfred", botsDir));
 		console.log(`PASS ${label}`);
 	} catch (e) {
 		failed++;
 		console.log(`FAIL ${label}\n${e.stack ?? e.message}`);
 	} finally {
+		if (savedBots === undefined) delete process.env.WAYNE_BOTS_DIR;
+		else process.env.WAYNE_BOTS_DIR = savedBots;
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
@@ -414,7 +422,9 @@ await check("U14: fast-check random scope failures never duplicate a key across 
 			async (runs) => {
 				const dir = mkdtempSync(join(tmpdir(), "inbox-fc-"));
 				try {
-					const store = openStore(dir);
+					const botsDir = join(dir, "bots");
+					makeBot(botsDir, "alfred", { inbox: dir });
+					const store = openStore(dir, "alfred", botsDir);
 					writeRules(
 						dir,
 						`github:

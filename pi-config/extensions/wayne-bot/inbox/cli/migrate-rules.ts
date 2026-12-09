@@ -8,12 +8,11 @@
  * `inbox rules-migrate` is the way to run this; it honours WAYNE_BOT_INBOX (WAYNE_INBOX_DIR as fallback).
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
 import { stamp, parseYaml, withRulesLock } from "./ledger.ts";
-import { readJobs, writeJobs, type Job } from "./jobs.ts";
+import { listText, readList, SCHEDULE_LIST, writeList, type Item } from "./lists.ts";
 import { TEMPLATE } from "./setup.ts";
-import { openStore, type InboxStore } from "./store.ts";
+import type { InboxStore } from "./store.ts";
+import type { Job } from "./jobs.ts";
 
 /** Seven days back, as the local `YYYY-MM-DD HH:MM` stamp rules.yaml holds. */
 export function defaultBackfill(now = new Date()): string {
@@ -32,36 +31,45 @@ function watchedChats(text: string): boolean {
 	return text.includes("teams_watch.chats") || text.includes("watched chats") || text.includes("watched Teams chats");
 }
 
+/**
+ * The teams-digest job of `jobs` rewritten from the template, or undefined when it is current. `now` dates the
+ * backfill of a watched-chats prompt that predates the receipt placeholder.
+ */
+function migratedJob(jobs: Job[], now: Date): (Job & { backfill_since?: string }) | undefined {
+	const job = jobs.find((item) => item.name === "teams-digest");
+	const fresh = templateDigest();
+	const text = job?.action.kind === "prompt" || job?.action.kind === "digest" ? job.action.text : "";
+	const freshText = fresh.action.kind === "digest" ? fresh.action.text : "";
+	const sameTools = JSON.stringify(job?.tools ?? []) === JSON.stringify(fresh.tools ?? []);
+	if (!job || freshText === "" || (job.action.kind === "digest" && text === freshText && sameTools)) return undefined;
+	const stamped = { ...job, action: fresh.action, tools: fresh.tools } as Job & { backfill_since?: string };
+	if (watchedChats(text) && !text.includes("{{receipt}}")) stamped.backfill_since ??= defaultBackfill(now);
+	return stamped;
+}
+
+/** The schedule list with the teams-digest job replaced by its migrated form; undefined when that job is current. */
+function migratedSchedule(jobs: Job[], now: Date): { items: Item[]; stamped: Job & { backfill_since?: string } } | undefined {
+	const stamped = migratedJob(jobs, now);
+	if (!stamped) return undefined;
+	return { items: jobs.map((item) => (item.name === "teams-digest" ? (stamped as Item) : item)), stamped };
+}
+
 export function migrateRules(store: InboxStore, now = new Date()): string {
 	return withRulesLock(store, () => {
 		const file = store.file("rules.yaml");
 		if (!fs.existsSync(file)) return "no rules.yaml";
-		const jobs = readJobs(store);
-		const job = jobs.find((item) => item.name === "teams-digest");
-		const fresh = templateDigest();
-		const text = job?.action.kind === "prompt" || job?.action.kind === "digest" ? job.action.text : "";
-		const freshText = fresh.action.kind === "digest" ? fresh.action.text : "";
-		const sameTools = JSON.stringify(job?.tools ?? []) === JSON.stringify(fresh.tools ?? []);
-		if (!job || freshText === "" || (job.action.kind === "digest" && text === freshText && sameTools)) return "rules.yaml already current";
-		job.action = fresh.action;
-		job.tools = fresh.tools;
-		const stamped = job as Job & { backfill_since?: string };
-		if (watchedChats(text) && !text.includes("{{receipt}}")) stamped.backfill_since ??= defaultBackfill(now);
-		writeJobs(store, jobs);
-		return stamped.backfill_since ? `migrated teams-digest; backfill_since ${stamped.backfill_since}` : "migrated teams-digest";
+		const jobs = readList(store, SCHEDULE_LIST) as unknown as Job[];
+		const next = migratedSchedule(jobs, now);
+		if (!next) return "rules.yaml already current";
+		writeList(store, SCHEDULE_LIST, next.items);
+		return next.stamped.backfill_since ? `migrated teams-digest; backfill_since ${next.stamped.backfill_since}` : "migrated teams-digest";
 	});
 }
 
-/** What `rules-migrate --dry-run` prints: the file as `migrateRules` would write it, without writing. */
+/** What `rules-migrate --dry-run` prints: the rules.yaml text as `migrateRules` would write it, without writing. */
 export function migrateRulesText(text: string, now = new Date()): { text: string; changed: boolean } {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-migrate-"));
-	const rules = path.join(dir, "rules.yaml");
-	fs.writeFileSync(rules, text);
-	try {
-		const result = migrateRules(openStore(dir), now);
-		return { text: fs.readFileSync(rules, "utf8"), changed: result !== "rules.yaml already current" && result !== "no rules.yaml" };
-	} finally {
-		fs.rmSync(dir, { recursive: true, force: true });
-	}
+	const jobs = (parseYaml(text) as { schedule?: Job[] } | null)?.schedule ?? [];
+	const next = migratedSchedule(jobs, now);
+	if (!next) return { text, changed: false };
+	return { text: listText(text, SCHEDULE_LIST, next.items), changed: true };
 }
-

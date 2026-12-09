@@ -23,7 +23,7 @@ async function check(label, fn) {
 
 function fixture(home, extra = {}) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-agents-"));
-	const store = openStore(dir);
+	const store = openStore(dir, "alfred");
 	const rules = path.join(dir, "rules.yaml");
 	const file = path.join(home, ".wayne", "inbox", "agent-events.jsonl");
 	fs.mkdirSync(path.dirname(file), { recursive: true });

@@ -14,9 +14,11 @@
     ]
   },
   "scripts": {
-    "test": "node tests/run.mjs"
+    "test": "node tests/run.mjs",
+    "coverage": "c8 --reporter=text --reporter=json-summary --all --include=state/** --include=inbox/context-inject.ts --include=inbox/cli/store.ts node tests/run.mjs"
   },
   "devDependencies": {
+    "c8": "^12.0.0",
     "fast-check": "^3.23.2"
   }
 }

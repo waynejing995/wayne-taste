@@ -16,7 +16,7 @@ import { claim, describeOwner, listOwners, type WatchLease } from "pi-ext-m365/l
 import { replaceBlock } from "pi-ext-m365/rules-block";
 import { detachWal } from "../inbox/cli/db.ts";
 import { InboxError, ledgerLockWaitMs, parseYaml, withLock, withRulesLock } from "../inbox/cli/ledger.ts";
-import { openStore } from "../inbox/cli/store.ts";
+import { inboxOwner, openStore } from "../inbox/cli/store.ts";
 import { BotConfigError, type BotProfile, botsRoot, expandHome, findBot, leaseIds, listBots } from "./registry.ts";
 
 export type EntryClass = "move" | "split" | "copy" | "keep" | "skip";
@@ -332,9 +332,10 @@ export async function migrateInbox(slug: string, o: { to?: string; root?: string
 	if (plan.refusals.length) throw new InboxError(`refuses to migrate ${slug}:\n${plan.refusals.map((r) => `- ${r}`).join("\n")}`);
 	const leases = await claimBoth(bot, now);
 	try {
-		const store = openStore(plan.source);
+		const root = o.root ?? botsRoot();
+		const store = openStore(plan.source, inboxOwner(plan.source, root), root);
 		return withLock(store.file("ledger.tsv.lock"), ledgerLockWaitMs(), () =>
-			withRulesLock(store, () => runMigration(o.root ?? botsRoot(), bot, plan, now, o.afterDetach)),
+			withRulesLock(store, () => runMigration(root, bot, plan, now, o.afterDetach)),
 		).join("\n");
 	} finally {
 		for (const l of leases) l.close();
@@ -352,7 +353,7 @@ function runMigration(root: string, bot: BotProfile, plan: MigrationPlan, now: D
 	const { bots, errors } = splitListedBots(root);
 	if (errors.length) throw new InboxError(`refuses to migrate ${bot.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
 	const profiles = bots.filter((p) => resolveDir(p.inbox) === source).sort((a, b) => a.slug.localeCompare(b.slug));
-	if (fs.existsSync(path.join(source, "inbox.sqlite"))) detachWal(openStore(source));
+	if (fs.existsSync(path.join(source, "inbox.sqlite"))) detachWal(openStore(source, bot.slug, root));
 	afterDetach?.();
 	// Snapshot every file the run changes, with its sha256, and the manifest that reverses it.
 	const backup = path.join(bot.home, "migration-backups", backupStamp(now));
@@ -467,8 +468,9 @@ export async function rollbackInbox(slug: string, o: { root?: string } = {}): Pr
 	const leases = await claimBoth(bot, new Date());
 	let runOut: string[];
 	try {
-		const legacy = openStore(source);
-		const tgt = openStore(target);
+		// Both dirs belong to the bot the manifest names: the profiles already point back at the source by now, so the owner is recorded, not looked up.
+		const legacy = openStore(source, manifest.slug, root);
+		const tgt = openStore(target, manifest.slug, root);
 		runOut = withLock(legacy.file("ledger.tsv.lock"), ledgerLockWaitMs(), () =>
 			withRulesLock(legacy, () => withLock(tgt.file("ledger.tsv.lock"), ledgerLockWaitMs(), () => withRulesLock(tgt, () => runRollback(root, manifest, backupDir)))),
 		);
@@ -503,7 +505,7 @@ function runRollback(root: string, manifest: Manifest, backupDir: string): strin
 	}
 	const { bots: profiles, errors } = splitListedBots(root);
 	if (errors.length) throw new InboxError(`refuses to roll back ${manifest.slug}:\n${errors.map((e) => `- ${e.message}`).join("\n")}`);
-	if (fs.existsSync(path.join(target, "inbox.sqlite"))) detachWal(openStore(target));
+	if (fs.existsSync(path.join(target, "inbox.sqlite"))) detachWal(openStore(target, manifest.slug, root));
 	fs.rmSync(path.join(target, "inbox.changed"), { force: true });
 	const back = (rel: string) => {
 		const from = path.join(target, rel);

@@ -69,7 +69,7 @@ const jiti = createJiti(import.meta.url, {
 	interopDefault: true,
 });
 
-const { cliStore, openStore } = await jiti.import("../inbox/cli/store.ts");
+const { cliStore, openStore, storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { readJobs, runDue, settle, writeJobs, parseStamp } = await jiti.import("../inbox/cli/jobs.ts");
 const { InboxError, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 import { archived, live } from "../inbox/tests/rows.mjs";
@@ -121,11 +121,11 @@ const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-store-"));
 try {
 	await check("U32: openStore resolves under dir, exposes env(), and rejects relative paths", () => {
 		const dir = join(tmp, "s1");
-		const store = openStore(dir);
+		const store = openStore(dir, "alfred");
 		strictEqual(store.dir, dir);
 		strictEqual(store.file("cursors", "session-push.id"), join(dir, "cursors", "session-push.id"));
 		deepStrictEqual(store.env(), { WAYNE_BOT_INBOX: dir });
-		throws(() => openStore("rel/dir"), (e) => e instanceof InboxError && /absolute/.test(e.message));
+		throws(() => openStore("rel/dir", "alfred"), (e) => e instanceof InboxError && /absolute/.test(e.message));
 	});
 
 	await check("U32: cliStore precedence (--bot > WAYNE_BOT_INBOX > WAYNE_INBOX_DIR > default bot) and missing default BotNotFound", () => {
@@ -146,12 +146,15 @@ try {
 		const wayne = createBot("wayne", { name: "Wayne" }, botsDir);
 		const two = createBot("two", { name: "Two" }, botsDir);
 		const envInbox = join(tmp, "env-inbox");
+		// Each env dir names its own profile: an unowned dir fails the owner check (U3), which is not this test's subject.
+		const envBot = createBot("env-bot", { name: "Env", inbox: envInbox }, botsDir);
+		const firstBot = createBot("first-bot", { name: "First", inbox: join(tmp, "bot-inbox-first") }, botsDir);
 
 		process.env.WAYNE_INBOX_DIR = envInbox;
 		strictEqual(cliStore({ bot: "two" }).dir, two.inbox, "--bot overrides WAYNE_INBOX_DIR");
-		strictEqual(cliStore({}).dir, envInbox, "WAYNE_INBOX_DIR overrides default bot");
-		process.env.WAYNE_BOT_INBOX = join(tmp, "bot-inbox-first");
-		strictEqual(cliStore({}).dir, process.env.WAYNE_BOT_INBOX, "WAYNE_BOT_INBOX overrides WAYNE_INBOX_DIR");
+		strictEqual(cliStore({}).dir, envBot.inbox, "WAYNE_INBOX_DIR overrides default bot");
+		process.env.WAYNE_BOT_INBOX = firstBot.inbox;
+		strictEqual(cliStore({}).dir, firstBot.inbox, "WAYNE_BOT_INBOX overrides WAYNE_INBOX_DIR");
 
 		delete process.env.WAYNE_INBOX_DIR;
 		delete process.env.WAYNE_BOT_INBOX;
@@ -163,8 +166,8 @@ try {
 		const dirB = join(tmp, "run-b");
 		mkdirSync(dirA, { recursive: true });
 		mkdirSync(dirB, { recursive: true });
-		const storeA = openStore(dirA);
-		const storeB = openStore(dirB);
+		const storeA = openStore(dirA, "alfred");
+		const storeB = openStore(dirB, "beta");
 		const dueAt = "2026-11-10 12:00";
 		const at = parseStamp(dueAt);
 
@@ -206,7 +209,7 @@ try {
 		mkdirSync(dirB, { recursive: true });
 		mkdirSync(fakeBin, { recursive: true });
 		mkdirSync(decoyBin, { recursive: true });
-		const storeB = openStore(dirB);
+		const storeB = openStore(dirB, "alfred");
 
 		const fakeOmp = join(fakeBin, "omp");
 		writeFileSync(fakeOmp, '#!/usr/bin/env node\nconsole.log(JSON.stringify({ dir: process.env.WAYNE_BOT_INBOX, m365: process.env.WAYNE_INBOX_DIR, path0: (process.env.PATH || "").split(":")[0] }));\n');
@@ -319,8 +322,8 @@ try {
 		mkdirSync(dirname(eventsFile), { recursive: true });
 
 		process.env.HOME = homeDir;
-		const storeA = openStore(dirA);
-		const storeB = openStore(dirB);
+		const storeA = openStore(dirA, "alfred");
+		const storeB = openStore(dirB, "beta");
 		const rulesBase = 'agents:\n  "*":\n    - when: { event: ask }\n      tag: agent-ask\n      action: do\nagent_watch:\n';
 		writeFileSync(storeA.file("rules.yaml"), `${rulesBase}  - name: alpha\n    host: local\n    mux: tern\n    pane: "1"\n`);
 		writeFileSync(storeB.file("rules.yaml"), `${rulesBase}  - name: beta\n    host: local\n    mux: tern\n    pane: "2"\n`);
@@ -365,7 +368,7 @@ try {
 		mkdirSync(envDir, { recursive: true });
 		mkdirSync(storeDir, { recursive: true });
 		process.env.WAYNE_INBOX_DIR = envDir;
-		const store = openStore(storeDir);
+		const store = openStore(storeDir, "alfred");
 
 		// Without a store, inbox() must not read WAYNE_INBOX_DIR: it refuses rather than writing into the env dir.
 		await rejects(() => inbox(["ask", "no store", "--key", "k0"]), (e) => e instanceof TypeError || e instanceof InboxError);
@@ -405,8 +408,8 @@ try {
 		const dir2 = join(tmp, "rec-2");
 		mkdirSync(dir1, { recursive: true });
 		mkdirSync(dir2, { recursive: true });
-		const s1 = openStore(dir1);
-		const s2 = openStore(dir2);
+		const s1 = openStore(dir1, "alfred");
+		const s2 = openStore(dir2, "beta");
 
 		strictEqual(recordDirect(s1, "ask-wayne", "notify", "same-key", "One", "test"), "notify 1 ask-wayne");
 		strictEqual(recordDirect(s2, "ask-wayne", "notify", "same-key", "Two", "test"), "notify 1 ask-wayne");
@@ -416,7 +419,7 @@ try {
 		// bin/ scripts resolve from wayne-bot/bin/ in job children, and pr-ready.sh exits 2 on 1 arg
 		const binCheck = join(tmp, "bin-check");
 		mkdirSync(binCheck, { recursive: true });
-		const storeBin = openStore(binCheck);
+		const storeBin = openStore(binCheck, "alfred");
 		const dueAt = "2026-11-10 12:00";
 		writeJobs(storeBin, [{
 			name: "which-bins",
@@ -473,8 +476,8 @@ try {
 					const botsDir = join(tmp, `u31-${seq}`);
 					const botA = createBot("alpha", { name: "Alpha" }, botsDir);
 					const botB = createBot("beta", { name: "Beta" }, botsDir);
-					const storeA = openStore(botA.inbox);
-					const storeB = openStore(botB.inbox);
+					const storeA = storeForBot(botA);
+					const storeB = storeForBot(botB);
 
 					const min0 = parseStamp("2026-11-10 12:00");
 					const min1 = parseStamp("2026-11-10 12:01");

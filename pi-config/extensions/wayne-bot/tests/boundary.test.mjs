@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { createJiti, PI } from "./host.mjs";
+import { makeBot } from "./helpers/bot-fixture.mjs";
 
 const WAYNE_BOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const M365 = resolve(WAYNE_BOT, "..", "m365");
@@ -85,13 +86,24 @@ await check("U21 (board): no file under board/ imports bots/home or pi-ext-m365"
 	}
 });
 
-await check("U33: inbox SQL lives only in inbox/cli/db.ts across extension production code; no static node:sqlite import under inbox/ or mcp/ production code", () => {
+await check("U33: inbox SQL lives only in inbox/cli/db.ts (Wave 1 rows) and state/db.ts (v1 inbox_rows) across extension production code; no static node:sqlite import under inbox/ or mcp/ production code", () => {
 	const production = (f) => !f.split("/").includes("tests") && !f.includes("/node_modules/");
 	const all = walkCodeFiles(WAYNE_BOT).filter(production);
 	const scoped = [...walkCodeFiles(join(WAYNE_BOT, "inbox")), ...walkCodeFiles(join(WAYNE_BOT, "mcp"))].filter(production);
-	for (const needle of ["rows_fts", "INSERT INTO rows", "UPDATE rows", "CREATE TABLE IF NOT EXISTS rows"]) {
-		const holders = all.filter((f) => readFileSync(f, "utf8").includes(needle));
-		deepStrictEqual(holders, [join(WAYNE_BOT, "inbox", "cli", "db.ts")], `inbox SQL needle '${needle}' lives outside inbox/cli/db.ts`);
+	// The Wave 1 rows SQL lives in inbox/cli/db.ts; the v1 state schema's inbox_rows table and its FTS index live in state/db.ts.
+	const wave1 = join(WAYNE_BOT, "inbox", "cli", "db.ts");
+	const v1 = join(WAYNE_BOT, "state", "db.ts");
+	// `\b` keeps `rows_fts` from matching inside `inbox_rows_fts`: each needle names one table's SQL.
+	const holderOf = [
+		[/\brows_fts\b/, wave1],
+		[/INSERT INTO rows\b/, wave1],
+		[/UPDATE rows\b/, wave1],
+		[/CREATE TABLE IF NOT EXISTS rows\b/, wave1],
+		[/\binbox_rows_fts\b/, v1],
+	];
+	for (const [needle, holder] of holderOf) {
+		const holders = all.filter((f) => needle.test(readFileSync(f, "utf8")));
+		deepStrictEqual(holders, [holder], `inbox SQL needle '${needle.source}' lives outside ${holder}`);
 	}
 	for (const f of scoped) {
 		const text = readFileSync(f, "utf8");
@@ -171,6 +183,8 @@ await check("U22: ledger verbs succeed without m365/node_modules, while agent pr
 		}
 		symlinkSync(m365Copy, join(wbNm, "pi-ext-m365"));
 		writeFileSync(join(inboxDir, "rules.yaml"), "test:\n  p:\n    - action: notify\n      tag: test\nschedule: []\n");
+		// The CLI resolves the inbox's owner from the bots root under HOME: a profile must name the inbox.
+		makeBot(join(tmp, ".wayne", "bots"), "wayne", { inbox: inboxDir });
 
 		const env = { ...process.env, WAYNE_INBOX_DIR: inboxDir, HOME: tmp };
 		const bin = join(wbCopy, "bin", "inbox");
@@ -233,6 +247,8 @@ await check("U19: bin/ files parity, m365/bin absent, template github-prs runs w
 			mkdirSync(dir, { recursive: true });
 			mkdirSync(homeDir, { recursive: true });
 			writeFileSync(join(dir, "rules.yaml"), "test:\n  p:\n    - action: notify\n      tag: test\nschedule: []\n");
+			// The CLI resolves the inbox's owner from the bots root under HOME: a profile must name the inbox.
+			makeBot(join(homeDir, ".wayne", "bots"), "wayne", { inbox: dir });
 			const env = { ...process.env, WAYNE_INBOX_DIR: dir, HOME: homeDir };
 			return script.map((args) => {
 				const r = spawnSync(bin, args, { encoding: "utf8", env });

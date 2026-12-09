@@ -10,7 +10,7 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { defaultBotSlug, findBot } from "../bots/registry.ts";
 import type { ToolContent, ToolContext, ToolDef, ToolResult } from "../core/tool.ts";
-import { openStore, type InboxStore } from "../inbox/cli/store.ts";
+import { storeForBot, type InboxStore } from "../inbox/cli/store.ts";
 import { CHANNEL_INSTRUCTIONS, type ChannelEvent, type InboxChannel, type Push, startInboxChannel } from "./channel.ts";
 import { makeInboxTools } from "./inbox.ts";
 
@@ -34,7 +34,7 @@ function mcpContent(content: ToolContent[]): { type: "text"; text: string }[] {
 	return content.flatMap((part) => (part.type === "text" ? [{ type: "text" as const, text: part.text }] : []));
 }
 
-export function createServer(store: InboxStore = openStore(findBot(defaultBotSlug()).inbox)): Server {
+export function createServer(store: InboxStore = storeForBot(findBot(defaultBotSlug()))): Server {
 	const tools: ToolDef[] = [...makeInboxTools(() => undefined)];
 	let channel: InboxChannel | undefined;
 

@@ -20,7 +20,7 @@ import { archived, live } from "../inbox/tests/rows.mjs";
 let failed = 0;
 async function check(label, fn) {
 	const dir = mkdtempSync(join(tmpdir(), "inbox-incident-"));
-	const store = openStore(dir);
+	const store = openStore(dir, "alfred");
 	writeFileSync(join(dir, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 	try {
 		await fn(dir, store);
@@ -164,7 +164,7 @@ await check("U13 property: N>=1 failures then 1 success produces exact 2 rows (o
 			(useEvery, quiet, everyMin, cronExpr, failCount) => {
 				const d = mkdtempSync(join(tmpdir(), "inbox-u13-"));
 				try {
-					const s = openStore(d);
+					const s = openStore(d, "alfred");
 					writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 					const base = at("2026-11-10 10:00");
 					const job = {
@@ -252,7 +252,7 @@ await check("U14 property: backoffUntil - fire <= 60 min for any period P>=1 and
 	// Real 20-failure sequence never disables the job and keeps backoff <= 60 min
 	const d = mkdtempSync(join(tmpdir(), "inbox-u14-seq-"));
 	try {
-		const s = openStore(d);
+		const s = openStore(d, "alfred");
 		writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 		jobs.writeJobs(s, [{ name: "stay-on", enabled: true, every: 1, next_fire: "2026-11-10 12:00", action: { kind: "shell", argv: ["true"] } }]);
 		for (let i = 0; i < 20; i++) {

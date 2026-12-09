@@ -1,0 +1,300 @@
+/**
+ * The bot state database, `<root>/wayne-bot.sqlite`: every bot's inbox, then-actions, cursors, watches, schedule run
+ * state, hints and the board, partitioned by `bot_slug` except the board, which belongs to everyone.
+ *
+ * This module owns the file, the pragmas, the v1 schema and the transaction helpers. Connections are opened per
+ * operation and closed after it, so no process holds a snapshot. Driver errors surface as StateError with the
+ * driver's message; callers re-map them to their own error class.
+ */
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { botsRoot } from "../bots/registry.ts";
+import { openSqlite, type SqlValue, type SqliteDb, type SqliteStatement } from "../inbox/cli/sqlite.ts";
+import type { InboxStore } from "../inbox/cli/store.ts";
+
+/** A driver failure against the state database. The message is the driver's. */
+export class StateError extends Error {}
+
+/** The bot a data-access call acts for: its slug, and the bots root that holds the database. */
+export interface BotScope {
+	readonly slug: string;
+	readonly root: string;
+}
+
+export const SCHEMA_VERSION = 1;
+
+/** Schema v1. Additive changes bump the version; a newer `user_version` is read, never downgraded. */
+const SCHEMA_V1 = `
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS bot_imports (
+	bot_slug TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	record TEXT NOT NULL,
+	fenced_at TEXT,
+	PRIMARY KEY (bot_slug, kind)
+);
+CREATE TABLE IF NOT EXISTS inbox_rows (
+	seq INTEGER PRIMARY KEY AUTOINCREMENT,
+	bot_slug TEXT NOT NULL,
+	id INTEGER NOT NULL,
+	key TEXT NOT NULL,
+	subject TEXT NOT NULL,
+	first_seen TEXT NOT NULL,
+	source TEXT NOT NULL,
+	tag TEXT NOT NULL,
+	action TEXT NOT NULL,
+	state TEXT NOT NULL,
+	owner TEXT NOT NULL,
+	note TEXT NOT NULL,
+	link TEXT NOT NULL,
+	archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+	archive_seq INTEGER,
+	month TEXT GENERATED ALWAYS AS (substr(first_seen, 1, 7)) VIRTUAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS inbox_rows_live_id ON inbox_rows(bot_slug, id) WHERE archived = 0;
+CREATE INDEX IF NOT EXISTS inbox_rows_key ON inbox_rows(bot_slug, key);
+CREATE INDEX IF NOT EXISTS inbox_rows_id ON inbox_rows(bot_slug, id);
+CREATE INDEX IF NOT EXISTS inbox_rows_live_seq ON inbox_rows(bot_slug, seq) WHERE archived = 0;
+CREATE INDEX IF NOT EXISTS inbox_rows_archive_seq ON inbox_rows(bot_slug, archive_seq) WHERE archived = 1;
+CREATE INDEX IF NOT EXISTS inbox_rows_month ON inbox_rows(bot_slug, month, archived, seq);
+CREATE VIRTUAL TABLE IF NOT EXISTS inbox_rows_fts USING fts5(key, subject, note, link, owner, tag, source, content='inbox_rows', content_rowid='seq', tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS inbox_rows_fts_ai AFTER INSERT ON inbox_rows BEGIN
+	INSERT INTO inbox_rows_fts (rowid, key, subject, note, link, owner, tag, source) VALUES (new.seq, new.key, new.subject, new.note, new.link, new.owner, new.tag, new.source);
+END;
+CREATE TRIGGER IF NOT EXISTS inbox_rows_fts_ad AFTER DELETE ON inbox_rows BEGIN
+	INSERT INTO inbox_rows_fts (inbox_rows_fts, rowid, key, subject, note, link, owner, tag, source) VALUES ('delete', old.seq, old.key, old.subject, old.note, old.link, old.owner, old.tag, old.source);
+END;
+CREATE TRIGGER IF NOT EXISTS inbox_rows_fts_au AFTER UPDATE ON inbox_rows BEGIN
+	INSERT INTO inbox_rows_fts (inbox_rows_fts, rowid, key, subject, note, link, owner, tag, source) VALUES ('delete', old.seq, old.key, old.subject, old.note, old.link, old.owner, old.tag, old.source);
+	INSERT INTO inbox_rows_fts (rowid, key, subject, note, link, owner, tag, source) VALUES (new.seq, new.key, new.subject, new.note, new.link, new.owner, new.tag, new.source);
+END;
+CREATE TABLE IF NOT EXISTS thens (
+	bot_slug TEXT NOT NULL,
+	row_id INTEGER NOT NULL,
+	n INTEGER NOT NULL,
+	body TEXT NOT NULL,
+	done INTEGER GENERATED ALWAYS AS (json_extract(body, '$.done') IS NOT NULL) VIRTUAL,
+	PRIMARY KEY (bot_slug, row_id, n)
+);
+CREATE TABLE IF NOT EXISTS cursors (
+	bot_slug TEXT NOT NULL,
+	name TEXT NOT NULL,
+	value TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (bot_slug, name)
+);
+CREATE TABLE IF NOT EXISTS agent_watches (
+	bot_slug TEXT NOT NULL,
+	name TEXT NOT NULL,
+	ord INTEGER NOT NULL,
+	body TEXT NOT NULL,
+	PRIMARY KEY (bot_slug, name)
+);
+CREATE TABLE IF NOT EXISTS pr_watches (
+	bot_slug TEXT NOT NULL,
+	repo TEXT NOT NULL,
+	number INTEGER NOT NULL,
+	owner TEXT NOT NULL,
+	note TEXT NOT NULL,
+	added_at TEXT NOT NULL,
+	closed_at TEXT,
+	close_reason TEXT,
+	PRIMARY KEY (bot_slug, repo, number)
+);
+CREATE TABLE IF NOT EXISTS schedule_state (
+	bot_slug TEXT NOT NULL,
+	job TEXT NOT NULL,
+	body TEXT NOT NULL,
+	PRIMARY KEY (bot_slug, job)
+);
+CREATE TABLE IF NOT EXISTS schedule_claims (
+	bot_slug TEXT NOT NULL,
+	job TEXT NOT NULL,
+	fire TEXT NOT NULL,
+	pid INTEGER NOT NULL,
+	claimed_at_ms INTEGER NOT NULL,
+	PRIMARY KEY (bot_slug, job, fire)
+);
+CREATE TABLE IF NOT EXISTS hints (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	bot_slug TEXT NOT NULL,
+	key TEXT NOT NULL,
+	text TEXT NOT NULL,
+	due_at TEXT NOT NULL,
+	every_minutes INTEGER,
+	created_at TEXT NOT NULL,
+	injected_at TEXT,
+	done_at TEXT,
+	UNIQUE (bot_slug, key)
+);
+CREATE INDEX IF NOT EXISTS hints_due ON hints(bot_slug, due_at) WHERE done_at IS NULL;
+CREATE TABLE IF NOT EXISTS board_cards (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	title TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'working', 'waiting', 'done')),
+	owner TEXT,
+	watchers TEXT NOT NULL DEFAULT '[]',
+	links TEXT NOT NULL DEFAULT '[]',
+	summary TEXT NOT NULL DEFAULT '',
+	created_by TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS board_comments (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	card_id INTEGER NOT NULL REFERENCES board_cards(id),
+	author TEXT NOT NULL,
+	body TEXT NOT NULL,
+	mentions TEXT NOT NULL DEFAULT '[]',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS board_comments_card ON board_comments(card_id, id);
+CREATE TRIGGER IF NOT EXISTS board_comments_append_only_update BEFORE UPDATE ON board_comments
+	BEGIN SELECT RAISE(ABORT, 'comments are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS board_comments_append_only_delete BEFORE DELETE ON board_comments
+	BEGIN SELECT RAISE(ABORT, 'comments are append-only'); END;
+CREATE TABLE IF NOT EXISTS board_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	card_id INTEGER NOT NULL REFERENCES board_cards(id),
+	kind TEXT NOT NULL,
+	actor TEXT NOT NULL,
+	comment_id INTEGER REFERENCES board_comments(id),
+	payload TEXT NOT NULL DEFAULT '{}',
+	created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS board_wakes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	event_id INTEGER NOT NULL REFERENCES board_events(id),
+	target_bot TEXT NOT NULL,
+	card_id INTEGER NOT NULL REFERENCES board_cards(id),
+	created_at TEXT NOT NULL,
+	delivered_at TEXT,
+	UNIQUE (event_id, target_bot)
+);
+CREATE INDEX IF NOT EXISTS board_wakes_pending ON board_wakes(target_bot, id) WHERE delivered_at IS NULL;
+`;
+
+/** The database file under `root`, the bots root by default. */
+export function stateDbPath(root = botsRoot()): string {
+	return join(root, "wayne-bot.sqlite");
+}
+
+/** Maps every driver error to a StateError with the driver's message; a StateError passes through. */
+function mapped<T>(f: () => T): T {
+	try {
+		return f();
+	} catch (e) {
+		if (e instanceof StateError) throw e;
+		throw new StateError(e instanceof Error ? e.message : String(e));
+	}
+}
+
+function guardStatement(st: SqliteStatement): SqliteStatement {
+	return {
+		run: (...params: SqlValue[]) => mapped(() => st.run(...params)),
+		get: (...params: SqlValue[]) => mapped(() => st.get(...params)),
+		all: (...params: SqlValue[]) => mapped(() => st.all(...params)),
+	};
+}
+
+function guard(raw: SqliteDb): SqliteDb {
+	return {
+		exec: (sql) => mapped(() => raw.exec(sql)),
+		prepare: (sql) => guardStatement(mapped(() => raw.prepare(sql))),
+		close: () => mapped(() => raw.close()),
+	};
+}
+
+/** Bring the file to the schema this build knows. Re-reads inside the write lock: another process may have migrated first. */
+function migrate(db: SqliteDb): void {
+	if (Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION) return;
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < SCHEMA_VERSION) {
+			db.exec(SCHEMA_V1);
+			db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+		}
+		db.exec("COMMIT");
+	} catch (e) {
+		db.exec("ROLLBACK");
+		throw e;
+	}
+}
+
+/**
+ * A connection to the state database. A writer creates the root and the file, switches to WAL and migrates; a read
+ * of a missing file gets `undefined`, so no read creates anything.
+ */
+export function openState(root: string, opts: { write: boolean; busyTimeoutMs?: number }): SqliteDb | undefined {
+	const file = stateDbPath(root);
+	if (!opts.write && !existsSync(file)) return undefined;
+	if (opts.write) mkdirSync(root, { recursive: true });
+	const db = guard(mapped(() => openSqlite(file)));
+	try {
+		// INBOX_LOCK_WAIT_MS is the lock wait every inbox connection uses; 12 s unless the env or the caller says otherwise.
+		const busy = opts.busyTimeoutMs ?? Number(process.env.INBOX_LOCK_WAIT_MS ?? 12_000);
+		db.exec(`PRAGMA busy_timeout=${busy}`);
+		db.exec("PRAGMA synchronous=NORMAL");
+		db.exec("PRAGMA foreign_keys=ON");
+		if (opts.write) {
+			db.exec("PRAGMA journal_mode=WAL");
+			migrate(db);
+		}
+		return db;
+	} catch (e) {
+		db.close();
+		throw e;
+	}
+}
+
+/** Runs `fn` on a read connection; `empty` when the database file does not exist. */
+export function withRead<T>(root: string, empty: T, fn: (db: SqliteDb) => T, opts: { busyTimeoutMs?: number } = {}): T {
+	const db = openState(root, { write: false, busyTimeoutMs: opts.busyTimeoutMs });
+	if (!db) return empty;
+	try {
+		return fn(db);
+	} finally {
+		db.close();
+	}
+}
+
+/** Runs `fn` in one `BEGIN IMMEDIATE … COMMIT`; a throw rolls back and rethrows. */
+export function withWrite<T>(root: string, fn: (db: SqliteDb) => T, opts: { busyTimeoutMs?: number } = {}): T {
+	const db = openState(root, { write: true, busyTimeoutMs: opts.busyTimeoutMs }) as SqliteDb;
+	try {
+		db.exec("BEGIN IMMEDIATE");
+		let out: T;
+		try {
+			out = fn(db);
+			db.exec("COMMIT");
+		} catch (e) {
+			db.exec("ROLLBACK");
+			throw e;
+		}
+		return out;
+	} finally {
+		db.close();
+	}
+}
+
+/**
+ * Runs before every bot-scoped access. state/legacy-import registers the one-time import here; until one does,
+ * nothing runs before the access.
+ */
+let beforeBotAccess: (store: InboxStore) => void = () => {};
+
+export function setBotImportHook(hook: (store: InboxStore) => void): void {
+	beforeBotAccess = hook;
+}
+
+/** A read of one bot's partition: the bot's legacy import runs first. */
+export function withBotRead<T>(store: InboxStore, empty: T, fn: (db: SqliteDb) => T): T {
+	beforeBotAccess(store);
+	return withRead(store.root, empty, fn, { busyTimeoutMs: store.busyTimeoutMs });
+}
+
+/** A write to one bot's partition: the bot's legacy import runs first. */
+export function withBotWrite<T>(store: InboxStore, fn: (db: SqliteDb) => T): T {
+	beforeBotAccess(store);
+	return withWrite(store.root, fn, { busyTimeoutMs: store.busyTimeoutMs });
+}

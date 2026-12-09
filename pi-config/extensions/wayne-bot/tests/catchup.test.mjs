@@ -23,7 +23,7 @@ import { archived } from "../inbox/tests/rows.mjs";
 let failed = 0;
 async function check(label, fn) {
 	const dir = mkdtempSync(join(tmpdir(), "inbox-catchup-"));
-	const store = openStore(dir);
+	const store = openStore(dir, "alfred");
 	writeFileSync(join(dir, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 	try {
 		await fn(dir, store);
@@ -71,7 +71,7 @@ await check("U17 property: every: P fires at most once per gap and next_fire > a
 			(everyMin, deltas) => {
 				const d = mkdtempSync(join(tmpdir(), "inbox-u17-"));
 				try {
-					const s = openStore(d);
+					const s = openStore(d, "alfred");
 					writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 					const baseMs = at("2026-11-10 08:00").getTime();
 					jobs.writeJobs(s, [
@@ -226,7 +226,7 @@ await check("U18 property: Invariant 5 over arbitrary cron, gap, catch_up, and c
 			(cronExpr, startOffsetMin, gapMin, catchUp, catchUpWindow) => {
 				const d = mkdtempSync(join(tmpdir(), "inbox-u18-"));
 				try {
-					const s = openStore(d);
+					const s = openStore(d, "alfred");
 					writeFileSync(join(d, "rules.yaml"), "github:\n  acme:\n    - action: ignore\n");
 					const seed = new Date(at("2026-11-10 00:00").getTime() + startOffsetMin * 60_000);
 					const baseJob = {

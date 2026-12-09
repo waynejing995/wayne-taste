@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import YAML from "yaml";
 import { createJiti } from "./host.mjs";
+import { makeBot } from "./helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 import { live } from "../inbox/tests/rows.mjs";
@@ -96,9 +97,12 @@ function setupFakeGh(fixture, options = {}) {
 		].join("\n"),
 	);
 	chmodSync(ghPath, 0o755);
+	// Each test's inbox is <dir>/inbox; one profile names it, under <dir>/bots, the root every child reads.
+	makeBot(join(dir, "bots"), "alfred", { inbox: join(dir, "inbox") });
 	const env = {
 		...process.env,
 		PATH: `${dir}:${process.env.PATH ?? ""}`,
+		WAYNE_BOTS_DIR: join(dir, "bots"),
 		GH_FIXTURE: fixturePath,
 		GH_GRAPHQL_FIXTURE: graphqlPath,
 		...(options.prs ? { GH_PRS_DIR: prsDir } : {}),
@@ -735,7 +739,7 @@ await check("U22: template github-prs job executes watch-prs.sh with fake gh fir
 		deepStrictEqual(ghJob.action, { kind: "shell", argv: ["watch-prs.sh"] });
 
 		const dueAt = "2026-11-10 12:00";
-		const store = openStore(inboxDir);
+		const store = openStore(inboxDir, "alfred", join(dir, "bots"));
 		const enabledJob = { ...ghJob, enabled: true, next_fire: dueAt };
 		writeJobs(store, [enabledJob]);
 
@@ -750,7 +754,10 @@ await check("U22: template github-prs job executes watch-prs.sh with fake gh fir
 		const savedPath = process.env.PATH;
 		const savedGhFixture = process.env.GH_FIXTURE;
 		const savedGhGql = process.env.GH_GRAPHQL_FIXTURE;
+		// The job child spawns with the parent's env: point it at this fixture's bots root so it resolves the inbox's owner.
+		const savedBotsDir = process.env.WAYNE_BOTS_DIR;
 		try {
+			process.env.WAYNE_BOTS_DIR = join(dir, "bots");
 			process.env.PATH = ghOnlyDir;
 			deepStrictEqual(missingTools(store, [enabledJob]), []);
 			process.env.PATH = onlyNodeDir;
@@ -767,6 +774,8 @@ await check("U22: template github-prs job executes watch-prs.sh with fake gh fir
 			else process.env.GH_FIXTURE = savedGhFixture;
 			if (savedGhGql === undefined) delete process.env.GH_GRAPHQL_FIXTURE;
 			else process.env.GH_GRAPHQL_FIXTURE = savedGhGql;
+			if (savedBotsDir === undefined) delete process.env.WAYNE_BOTS_DIR;
+			else process.env.WAYNE_BOTS_DIR = savedBotsDir;
 		}
 
 		const recorded = live(inboxDir);

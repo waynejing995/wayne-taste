@@ -30,7 +30,7 @@ globalThis.fetch = async (url) => {
 const { createTeams } = await import("pi-ext-m365/teams-digest");
 const { coreSender } = await import("../cli/probe.ts");
 const { openStore } = await import("../cli/store.ts");
-const store = openStore(process.env.WAYNE_INBOX_DIR);
+const store = openStore(process.env.WAYNE_INBOX_DIR, "alfred");
 
 /** The stub host the probe's own coreSender passes: no tools, nothing watched, no exec ever reached (backend is graph). */
 const host = {

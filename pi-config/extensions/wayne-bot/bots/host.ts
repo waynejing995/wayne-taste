@@ -9,7 +9,7 @@ import { listOwners, type WatchOwner } from "pi-ext-m365/lease";
 import { AgentTailer } from "../inbox/agents.ts";
 import { DEFAULT_DELIVER_WITHIN, fireTime, readJobs, requeueTurnFire, runDue, settleTurnFire, type Job } from "../inbox/cli/jobs.ts";
 import { inbox as inboxCli } from "../inbox/cli/main.ts";
-import { openStore, type InboxStore } from "../inbox/cli/store.ts";
+import { storeForBot, type InboxStore } from "../inbox/cli/store.ts";
 import { checkThens } from "../inbox/cli/thens.ts";
 import { judgeOutput } from "../inbox/schedule.ts";
 import type { ClockGap } from "./clock.ts";
@@ -34,7 +34,7 @@ export interface HostDeps {
 }
 
 export function createHost(bot: BotProfile, deps: HostDeps): BotHost {
-	const store = openStore(bot.inbox);
+	const store = storeForBot(bot);
 	const jobFailures = new Map<string, string>();
 	const pending = new Set<Promise<unknown>>();
 	let thenInFlight = false;

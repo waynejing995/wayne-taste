@@ -44,12 +44,12 @@ if (process.argv[2] === "--role") {
 	const role = process.argv[3];
 	const { claim } = await jiti.import("pi-ext-m365/lease");
 	const jobs = await jiti.import("../inbox/cli/jobs.ts");
-	const { openStore } = await jiti.import("../inbox/cli/store.ts");
+	const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 	const { createHost } = await jiti.import("../bots/host.ts");
 	const { syncHome, tick: homeTick, onAgentEnd, configureHome, releaseHome } = await jiti.import("../bots/home.ts");
 	const { findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 	const bot = findBot("wayne");
-	const store = openStore(bot.inbox);
+	const store = storeForBot(bot);
 	const leases = leaseIds(bot);
 	const sent = [];
 	configureHome({
@@ -141,7 +141,7 @@ mkdirSync(process.env.HOME, { recursive: true });
 
 const jobs = await jiti.import("../inbox/cli/jobs.ts");
 import { live } from "../inbox/tests/rows.mjs";
-const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { createBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { listOwners } = await jiti.import("pi-ext-m365/lease");
 const { createHost } = await jiti.import("../bots/host.ts");
@@ -284,7 +284,7 @@ async function offer(host, store, when) {
 try {
 	await check("U15: idle home sends wayne-bot-turn without awaiting; busy or compacting leaves the fire", async () => {
 		const bot = createBot("u15");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		writeTurn(store);
 		const host = createHost(bot, { getCtx: () => undefined });
 		const busy = ctxFor(bot, { idle: false });
@@ -320,7 +320,7 @@ try {
 
 	await check("U15: 29 min stays waiting, 30 min skips, and no home skips on the first offer", async () => {
 		const bot = createBot("u15b");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		const host = createHost(bot, { getCtx: () => undefined });
 		writeTurn(store, { deliver_within: 30 });
 		releaseHome();
@@ -347,7 +347,7 @@ try {
 
 	await check("U16: a due turn writes one waiting fire and a fresh host re-offers it", async () => {
 		const bot = createBot("u16");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		writeTurn(store);
 		const ctx = ctxFor(bot, { idle: false });
 		await syncHome(ctx);
@@ -377,7 +377,7 @@ try {
 
 	await check("U35: marker, ok and fail settlement, and a marker-less end", async () => {
 		const bot = createBot("u35");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		writeTurn(store);
 		const ctx = ctxFor(bot, { id: "sess-35" });
 		await syncHome(ctx);
@@ -424,7 +424,7 @@ try {
 
 	await check("U35: an agent_end holding an older marker settles only the running attempt", async () => {
 		const bot = createBot("u35c");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		writeTurn(store);
 		const ctx = ctxFor(bot, { id: "sess-35c" });
 		await syncHome(ctx);
@@ -462,7 +462,7 @@ try {
 
 	await check("U37: consecutive fires in one growing context each settle once", async () => {
 		const bot = createBot("u37c");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		writeTurn(store, { next_fire: "2026-11-10 12:00" });
 		const ctx = ctxFor(bot, { id: "sess-37c" });
 		await syncHome(ctx);
@@ -500,7 +500,7 @@ try {
 
 	await check("a long-running job does not block turn creation, expiry, or another due job", async () => {
 		const bot = createBot("u-long");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		const shortMark = join(bot.inbox, "short-ran");
 		jobs.writeJobs(store, [
 			{ name: "long", enabled: true, every: 60, fires: 0, next_fire: "2026-11-10 12:00", action: { kind: "shell", argv: ["sleep", "5"] } },
@@ -532,7 +532,7 @@ try {
 
 	await check("U36: dead, switched, and leaseless owners requeue; a live owner stays; the cap fails", async () => {
 		const bot = createBot("u36");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		const home = leaseIds(bot).home;
 		const host = createHost(bot, { getCtx: () => undefined });
 		writeTurn(store);
@@ -585,7 +585,7 @@ try {
 
 	await check("U36: a listOwners failure leaves the fire and shows the error", async () => {
 		const bot = createBot("u36b");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		writeTurn(store);
 		const fire = { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: process.pid, session: "x", since: "2026-11-10 12:00:00" };
 		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: fire }]);
@@ -616,7 +616,7 @@ try {
 					});
 					try {
 						const bot = createBot(`p${n}`);
-						const store = openStore(bot.inbox);
+						const store = storeForBot(bot);
 						writeTurn(store, { deliver_within: 30 });
 						const ctx = ctxFor(bot, { id: "prop-sess" });
 						await syncHome(ctx);
@@ -698,7 +698,7 @@ try {
 
 	await check("U41: host process creates, home process delivers and settles, one send", async () => {
 		const bot = createBot("wayne");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		writeTurn(store);
 		const env = { ...process.env, HOME: process.env.HOME, WAYNE_BOTS_DIR: process.env.WAYNE_BOTS_DIR };
 		const a = peer("host", env);
@@ -732,7 +732,7 @@ try {
 
 	await check("U42: a requeued fire waits for /resume; a never-delivered fire skips without a home", async () => {
 		const bot = createBot("u42");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		const host = createHost(bot, { getCtx: () => undefined });
 		writeTurn(store, { deliver_within: 30 });
 		jobs.writeJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, pid: 1 << 22, session: "dead", since: "2026-11-10 12:00:00" } }]);
@@ -770,7 +770,7 @@ try {
 			["skipped", { status: "skipped", detail: "judge skipped" }],
 		]) {
 			const bot = createBot(`i8-${name}`);
-			const store = openStore(bot.inbox);
+			const store = storeForBot(bot);
 			writeTurn(store, { every: 60, next_fire: "2026-11-10 12:00", turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, since: "2026-11-10 12:00:00" } });
 			jobs.settleTurnFire(store, "wake", "2026-11-10T1200", "running", 1, outcome, at("2026-11-10 12:25"));
 			const settled = jobOf(store);
@@ -783,7 +783,7 @@ try {
 	await check("I8/D11: a cron turn whose next slot passed during its run stays due, so the next tick catches it up or logs it missed", async () => {
 		// Fired 12:00 (every 15 min: 12:00, 12:15, 12:30), settled 12:40. The 12:15 and 12:30 slots passed while it ran.
 		const bot = createBot("i8-cron");
-		const store = openStore(bot.inbox);
+		const store = storeForBot(bot);
 		const cronJob = { name: "wake", enabled: true, cron: "*/15 * * * *", fires: 0, next_fire: "2026-11-10 12:00", action: { kind: "turn", text: "say done" }, turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 1, since: "2026-11-10 12:00:00" } };
 		jobs.writeJobs(store, [cronJob]);
 		jobs.settleTurnFire(store, "wake", "2026-11-10T1200", "running", 1, { status: "ok" }, at("2026-11-10 12:40"));
