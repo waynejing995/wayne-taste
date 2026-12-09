@@ -8,7 +8,7 @@
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti, PI } from "./host.mjs";
@@ -24,7 +24,8 @@ const jiti = createJiti(import.meta.url, {
 });
 const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
-const { findBot } = await jiti.import("../bots/registry.ts");
+const { createBot, findBot } = await jiti.import("../bots/registry.ts");
+const { initInbox } = await jiti.import("../inbox/cli/setup.ts");
 const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const jobs = await jiti.import("../inbox/cli/jobs.ts");
@@ -192,6 +193,33 @@ try {
 
 		strictEqual(hash(), before, "a runtime verb rewrote rules.yaml");
 		ok(readLive(store).length > rowsAfter, "the runtime verbs wrote no rows at all");
+	});
+
+	await check("I10: `bot new` plants a template with no run state: the first access leaves rules.yaml byte-identical and links no .migrated", () => {
+		const root = join(tmp, "bots-new");
+		const prof = createBot("tpl", {}, root);
+		const store = openStore(prof.inbox, "tpl", root);
+		const rulesFile = join(prof.inbox, "rules.yaml");
+		const template = readFileSync(rulesFile);
+		jobs.readJobs(store); // the first bot-scoped access runs the one-time schedule import
+		strictEqual(readFileSync(rulesFile).equals(template), true, "the import rewrote the freshly planted template");
+		ok(!existsSync(`${rulesFile}.migrated`), "the import linked rules.yaml.migrated");
+	});
+
+	await check("I10: `inbox setup` on a profile whose kinds are already imported stays usable: jobs read fine and the copied template holds no run field", () => {
+		const root = join(tmp, "bots-setup");
+		const bot = makeBot(root, "fresh");
+		mkdirSync(bot.inbox, { recursive: true });
+		const store = openStore(bot.inbox, "fresh", root);
+		// Any bot-scoped access (here a ledger write, what `inbox add` does) imports every kind; rules.yaml does not exist yet,
+		// so the schedule kind is recorded with nothing lifted.
+		recordDirect(store, "test", "log", "seed", "Seed row", "test");
+		ok(!existsSync(store.file("rules.yaml")), "an import created rules.yaml");
+		initInbox(store);
+		const defs = jobs.readJobs(store);
+		ok(defs.length > 0, "readJobs found no jobs");
+		const yamlText = readFileSync(store.file("rules.yaml"), "utf8");
+		ok(!/next_fire|fires:|last_ok|streak|backoff_until/.test(yamlText), "a run field appeared in rules.yaml");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

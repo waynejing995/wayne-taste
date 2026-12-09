@@ -2,6 +2,7 @@
  * Versioned per-inbox GitHub poll cursor stored in cursor `github` on the state database.
  */
 import { getCursor, putCursor } from "../../../state/cursors.ts";
+import { stateDbPath } from "../../../state/db.ts";
 import { InboxError } from "../ledger.ts";
 import type { InboxStore } from "../store.ts";
 
@@ -48,7 +49,7 @@ export function validateGithubCursor(parsed: unknown, where: string): GithubCurs
 export function readCursor(store: InboxStore): GithubCursor {
 	const raw = getCursor<unknown>(store, "github");
 	if (raw === undefined) return { version: 1, prs: {}, events: {} };
-	return validateGithubCursor(raw, store.file("cursors", "github.json"));
+	return validateGithubCursor(raw, `cursor github in ${stateDbPath(store.root)}`);
 }
 
 /** Store the GitHub cursor in the state database in one transaction. */

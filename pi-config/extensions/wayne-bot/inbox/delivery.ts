@@ -5,6 +5,7 @@
 import * as path from "node:path";
 import type { Row } from "./card.ts";
 import { getCursor, putCursor } from "../state/cursors.ts";
+import { stateDbPath } from "../state/db.ts";
 import { readLive } from "../state/rows.ts";
 import { BIN_DIR } from "./cli/jobs.ts";
 import type { InboxStore } from "./cli/store.ts";
@@ -28,7 +29,7 @@ export function readRows(store: InboxStore): Row[] {
 export function readCursor(store: InboxStore): number | null {
 	const n = getCursor<number>(store, "session-push");
 	if (n === undefined) return null;
-	if (typeof n !== "number" || !Number.isInteger(n) || n < 0) throw new Error(`${store.file("cursors", "session-push.id")} does not hold a row id`);
+	if (typeof n !== "number" || !Number.isInteger(n) || n < 0) throw new Error(`cursor session-push in ${stateDbPath(store.root)} does not hold a row id`);
 	return n;
 }
 

@@ -4,7 +4,8 @@
 # when:   exact field values (a list = any of them; "!x" = anything but x). Empty `when` matches everything.
 # action: do (an agent acts) | notify (tell you) | log (record only) | ignore (not recorded)
 # owner:  optional default handler written into the ledger row.
-# The lists at the end (`schedule`, and `agent_watch` / `teams_watch` once used) are written by the inbox CLI and the plugin.
+# The `schedule` list below is job policy; `inbox schedule add|rm|enable|disable` edits it. Job run state, agent
+# watches and PR watches live in wayne-bot.sqlite; `teams_watch` lives in the m365 extension's rules file.
 
 github: # PR fields: number, event (review | check | merged | conflict), state, actor (login or auto-review; review only), verdict (clean | critical), commit
   # Repo event rules on a repo place also enable its events feed: event (pr_opened | pr_merged | pr_closed | issue_opened | issue_closed | labeled | issue_comment | pr_review | pr_review_comment), actor, number
@@ -68,7 +69,6 @@ schedule:
     quiet: true
     owner: ''
     judge: 'off'
-    fires: 0
     every: 2
     timeout: 720
   - name: github-prs
@@ -79,7 +79,6 @@ schedule:
     quiet: true
     owner: ''
     judge: 'off'
-    fires: 0
     every: 5
   - name: teams-digest
     action:
@@ -104,7 +103,6 @@ schedule:
     quiet: true
     owner: ''
     judge: 'off'
-    fires: 0
     every: 120
     timeout: 900
     tools: [read, inbox_ask, inbox_fact, inbox_facts, inbox_ls, teams_read, teams_chats]
