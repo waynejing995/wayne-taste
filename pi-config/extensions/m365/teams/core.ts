@@ -37,6 +37,16 @@ import { COMMAND, planDelivery, toChannelEvent, type ChannelAddr, type ChannelEv
 import { addDone, compareIds, cursorKey, loadCursor, markDone, updateCursor, type CursorFile, type ThreadBinding } from "./cursor-store.ts";
 import { forgetChannelWatch, forgetWatch, rememberChannelWatch, rememberInterval, rememberWatch } from "./watch-list.ts";
 import { BoardClient, buildThreadUrl, findPersonalBoard, formatBoardList, requirePersonalBoard } from "./board.ts";
+import { emitChannelBoardEvent } from "./channel-hooks.ts";
+
+/** First non-empty line from candidate strings, capped at 120 chars for board card titles. */
+function channelRootTitle(...parts: Array<string | undefined>): string {
+	for (const p of parts) {
+		const line = p?.trim().split(/\r?\n/, 1)[0]?.trim();
+		if (line) return line.slice(0, 120);
+	}
+	return "";
+}
 
 /** Local `StringEnum` helper — `Type.Unsafe({type:"string", enum})` so tool schemas
   * use a flat form providers can handle (not `anyOf/const`). Identical to the
@@ -900,6 +910,20 @@ export function createTeams(pi: TeamsHost) {
 		}
 	}
 
+	/** Check whether `addr` is personal: uses the held watch's mode, else queries channel membership. */
+	async function isPersonal(addr: ChannelAddr): Promise<{ ok: boolean; reason: string }> {
+		const w = watches.get(cursorKey(addr));
+		if (w) {
+			if (w.mode === "personal") return { ok: true, reason: "" };
+			return { ok: false, reason: w.refused ? `personal mode refused: ${w.refused}` : `channel watch is in ${w.mode} mode` };
+		}
+		try {
+			return await verifyPersonal(addr, (await backend.me()).oid);
+		} catch (e) {
+			return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+		}
+	}
+
 	/** Re-check the personal mode once the last verification is REVERIFY_MS old: a failure downgrades to shared (one
 	  * warning per change), a pass restores personal. */
 	async function reverifyPersonal(w: WatchState): Promise<void> {
@@ -993,6 +1017,17 @@ export function createTeams(pi: TeamsHost) {
 			redelivered: false,
 			seq: commandSeq++,
 		});
+		const root = w.mode === "personal" ? entry.events.find((e) => e.isRoot) : undefined;
+		if (root) {
+			void emitChannelBoardEvent({
+				type: "root",
+				by: "wayne",
+				teamId: w.addr!.teamId,
+				channelId: w.addr!.channelId,
+				rootId: root.id,
+				title: channelRootTitle(root.subject, root.text),
+			});
+		}
 		logCard("queued", { chatId: w.key, ids: [...entry.ids], thread: entry.threadId, route }, { kind: "prompt" });
 	}
 
@@ -1953,6 +1988,11 @@ export function createTeams(pi: TeamsHost) {
 			subject: Type.Optional(Type.String({ description: "With target='channel' and no reply_to: the new root post's subject" })),
 			reply_to: Type.Optional(Type.String({ description: "With target='channel': the root post's id to reply to in its thread" })),
 			bind: Type.Optional(Type.String({ description: "With target='channel' and no reply_to: the owner label the new root's thread is bound to; default the channel watch-holding session" })),
+			board: Type.Optional(
+				StringEnum(["work", "decision", "alert", "review", "routine", "none"], {
+					description: "With target='channel' and no reply_to on a personal channel: local board card kind (default decision; 'none' skips).",
+				}),
+			),
 			images: Type.Optional(
 				Type.Array(Type.String(), {
 					description:
@@ -2065,7 +2105,21 @@ export function createTeams(pi: TeamsHost) {
 					const { html: payload, mentions } = renderWithMentions(message + agentFooter());
 					sent = await sendPosted(target, payload, true, mentions, images, undefined, files);
 				}
-				if (target.kind === "channel" && addr && sent.post) await afterChannelPost(addr, params.reply_to, sent.post, params.subject, params.bind);
+				if (target.kind === "channel" && addr && sent.post) {
+					await afterChannelPost(addr, params.reply_to, sent.post, params.subject, params.bind);
+					if (params.reply_to === undefined && params.board !== "none" && (await isPersonal(addr)).ok) {
+						await emitChannelBoardEvent({
+							type: "root",
+							by: "bot",
+							teamId: addr.teamId,
+							channelId: addr.channelId,
+							rootId: sent.post.id,
+							title: channelRootTitle(params.subject, params.title, message),
+							...(sent.post.webUrl ? { link: sent.post.webUrl } : {}),
+							board: params.board ?? "decision",
+						});
+					}
+				}
 				const msg = sent.text;
 				// The agent answered in the self-chat itself: the automatic reply would post the same answer twice.
 				if (target.kind === "self") selfSentThisTurn = true;
@@ -2286,22 +2340,15 @@ export function createTeams(pi: TeamsHost) {
 				const where = `channel ${addr.label}`;
 				let text = params.remove ? `Removed ${type} from message ${params.message_id} in ${where}.` : `Reacted ${type} to message ${params.message_id} in ${where}.`;
 				if (params.remove !== true && type.replace(/\ufe0f/g, "") === "✅" && !params.reply_to) {
+					const check = await isPersonal(addr);
+					if (check.ok) {
+						await emitChannelBoardEvent({ type: "resolved", teamId: addr.teamId, channelId: addr.channelId, rootId: params.message_id });
+					}
 					try {
 						const hit = findPersonalBoard(addr.teamId, addr.channelId);
 						if (hit) {
-							const w = watches.get(cursorKey(addr));
-							let allowed = false;
-							let denyReason = "";
-							if (w) {
-								allowed = w.mode === "personal";
-								if (!allowed) denyReason = w.refused ? `personal mode refused: ${w.refused}` : `channel watch is in ${w.mode} mode`;
-							} else {
-								const check = await verifyPersonal(addr, (await backend.me()).oid);
-								allowed = check.ok;
-								if (!allowed) denyReason = check.reason;
-							}
-							if (!allowed) {
-								const msg = `personal verification failed (${denyReason})`;
+							if (!check.ok) {
+								const msg = `personal verification failed (${check.reason})`;
 								console.warn(`[teams_react] board sync skipped for ${params.message_id}: ${msg}`);
 								text += ` Warning: board sync skipped (${msg}).`;
 							} else {
