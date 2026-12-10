@@ -13,6 +13,11 @@ import { drainInbound, reconcileAutoCards } from "../state/auto-cards.ts";
 import { addComment, BoardError, CARD_KINDS, CARD_STATUSES, closeAutoCard, type CardKind, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, upsertAutoCard, wakeDelivered } from "../state/board.ts";
 
 const BUSY_TIMEOUT_MS = 5000;
+
+/** Slugs of bots whose config loaded. A broken config is skipped, same as every other board verb. */
+function botSlugs(): Set<string> {
+	return new Set(listBots().flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
+}
 const USAGE = "Usage: board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, list, show, update, comment, auto";
 
 interface OptSpec {
@@ -147,7 +152,7 @@ function wakeLine(db: DatabaseSync, eventId: number, target: string, outcome: Ri
 /** A mutation: commit, then print the result, ignored mentions, and one wake line per target. */
 async function commit(p: Parsed, write: Write): Promise<string> {
 	const author = opt(p, "author") ?? (process.env.WAYNE_BOT || "human");
-	const bots = new Set(listBots().flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
+	const bots = botSlugs();
 	const db = openWriter();
 	try {
 		const { head, change } = write(db, bots, author);
@@ -271,7 +276,7 @@ function autoUpsert(p: Parsed): string {
 	const key = opt(p, "key");
 	const event = opt(p, "event");
 	if (!title?.trim() || !key?.trim() || !event?.trim()) throw new BoardError("auto upsert requires --key, --event and --title");
-	const bots = new Set(listBots().flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
+	const bots = botSlugs();
 	const author = autoAuthor(p, bots);
 	const db = openWriter();
 	try {
@@ -294,7 +299,7 @@ function autoUpsert(p: Parsed): string {
 function autoClose(p: Parsed): string {
 	const key = opt(p, "key");
 	if (!key?.trim()) throw new BoardError("auto close requires --key");
-	const bots = new Set(listBots().flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
+	const bots = botSlugs();
 	const author = autoAuthor(p, bots);
 	const db = openWriter();
 	try {

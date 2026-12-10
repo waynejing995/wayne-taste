@@ -16,7 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
-import { scheduleBoard } from "../../state/auto-cards.ts";
+import { BOARD_CARD, scheduleBoard } from "../../state/auto-cards.ts";
 import { assertNoStrayRuntime } from "../../state/legacy-import.ts";
 import { readLive, withRows } from "../../state/rows.ts";
 import { claimFire, patchRunState, pickRunState, releaseFire, RUN_FIELDS, runStates, type RunState } from "../../state/schedule.ts";
@@ -553,12 +553,7 @@ function record(store: InboxStore, job: Job, fire: string, out: Outcome, board?:
 	if (job.quiet && !fail) return `quiet ${job.name}:${fire}`;
 	const subject = (fail ? `${job.name} ${fire} FAILED` : `${job.name} ${fire}`).slice(0, 200);
 	recordGaps(store, out);
-	const card =
-		board === "decision"
-			? { kind: "decision" as const, status: "waiting" as const }
-			: board === "routine"
-				? { kind: "routine" as const, status: "working" as const }
-				: undefined;
+	const card = board === undefined ? undefined : BOARD_CARD[board];
 	recordDirect(store, "schedule", out.action, `${job.name}:${fire}`, subject, "schedule", (out.error ?? out.text).slice(0, 4000), "", job.owner || "wayne", card);
 	return `${out.action} ${job.name}:${fire}`;
 }

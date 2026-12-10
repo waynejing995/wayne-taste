@@ -100,6 +100,15 @@ export function agentCardSpec(bot: string, entry: AgentEntry): AutoCardSpec {
 	};
 }
 
+/** Kind and status each board tag carries. `decision` and `routine` are the schedule tags [D11, R7]. */
+export const BOARD_CARD: Record<string, Pick<AutoCardSpec, "kind" | "status">> = {
+	decision: { kind: "decision", status: "waiting" },
+	work: { kind: "work", status: "working" },
+	routine: { kind: "routine", status: "working" },
+	alert: { kind: "alert", status: "open" },
+	review: { kind: "review", status: "open" },
+};
+
 /** Validate a schedule job's optional `board` tag: `decision` or `routine` when set, else InboxError [D11, R7]. */
 export function scheduleBoard(job: { name: string; board?: unknown }): "decision" | "routine" | undefined {
 	if (job.board === undefined) return undefined;
@@ -128,9 +137,7 @@ function scheduleTags(root: string): Map<string, Map<string, "decision" | "routi
 function scheduleExplicit(tags: Map<string, Map<string, "decision" | "routine">>, bot: string, key: string): Pick<AutoCardSpec, "kind" | "status"> | undefined {
 	const name = SCHEDULE_ROW.exec(key)?.[1];
 	const board = name === undefined ? undefined : tags.get(bot)?.get(name);
-	if (board === "decision") return { kind: "decision", status: "waiting" };
-	if (board === "routine") return { kind: "routine", status: "working" };
-	return undefined;
+	return board === undefined ? undefined : BOARD_CARD[board];
 }
 
 interface Planned {
@@ -172,11 +179,6 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 				if (spec) plans.push({ op: "upsert", key: spec.sourceKey, apply: (tx) => upsertAutoCard(tx, bot, spec) });
 			}
 		}
-		for (const card of db.prepare("SELECT source_key, owner FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND source_key LIKE 'inbox-row:%'").all()) {
-			const key = String(card.source_key);
-			const [, bot, id] = key.split(":");
-			if (!live.get(bot)?.has(id)) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, String(card.owner ?? bot), key) });
-		}
 		const watched = new Set<string>();
 		for (const row of db.prepare("SELECT bot_slug, name, body FROM agent_watches ORDER BY bot_slug, ord").all()) {
 			const bot = String(row.bot_slug);
@@ -189,11 +191,11 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 				plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, bot, spec) });
 			}
 		}
-		for (const card of db.prepare("SELECT source_key, owner FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND source_key LIKE 'agent:%'").all()) {
+		for (const card of db.prepare("SELECT source_key, owner FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')").all()) {
 			const key = String(card.source_key);
-			if (watched.has(key)) continue;
-			const bot = key.split(":")[1] ?? "";
-			plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, String(card.owner ?? bot), key) });
+			const [, bot, id] = key.split(":");
+			const stale = key.startsWith("inbox-row:") ? !live.get(bot)?.has(id) : !watched.has(key);
+			if (stale) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, String(card.owner ?? bot), key) });
 		}
 		// The card is global: one plan per distinct PR, decided by the PR's shown row across all bots, so one bot's sparse row cannot close what another bot's rich row keeps open [D20].
 		for (const row of db.prepare("SELECT DISTINCT repo, number FROM pr_watches").all()) {
@@ -228,14 +230,6 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 /** One personal-channel event as `board_inbound` stores it: the delivery plus the bot that applies it. */
 export type InboundBody = ChannelBoardDelivery & { author: string };
 
-const BOT_BOARD: Record<string, Pick<AutoCardSpec, "kind" | "status">> = {
-	decision: { kind: "decision", status: "waiting" },
-	work: { kind: "work", status: "working" },
-	routine: { kind: "routine", status: "working" },
-	alert: { kind: "alert", status: "open" },
-	review: { kind: "review", status: "open" },
-};
-
 /**
  * The card action one personal-channel event implies [D19]: a root by Wayne is work/working; a root by the bot takes
  * its `board` kind; resolved closes. The author owns the card.
@@ -243,7 +237,7 @@ const BOT_BOARD: Record<string, Pick<AutoCardSpec, "kind" | "status">> = {
 export function channelCardAction(e: InboundBody): { close: string } | { upsert: AutoCardSpec } {
 	const key = threadKey(e.channelId, e.rootId);
 	if (e.type === "resolved") return { close: key };
-	const card = e.by === "wayne" ? { kind: "work" as const, status: "working" as const } : (BOT_BOARD[e.board ?? "decision"] ?? BOT_BOARD.decision);
+	const card = (e.by === "wayne" ? BOARD_CARD.work : BOARD_CARD[e.board ?? "decision"]) ?? BOARD_CARD.decision;
 	return {
 		upsert: {
 			sourceKey: key,

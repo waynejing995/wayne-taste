@@ -255,6 +255,11 @@ const LIVE_STATUSES: Record<CardStatus, boolean> = {
 	dismissed: false,
 };
 
+function cardBySource(db: TxDb, sourceKey: string): Card | undefined {
+	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE source_key = ?`).get(sourceKey) as Row | undefined | null;
+	return row ? rowToCard(row) : undefined;
+}
+
 /** Creates, keeps, refreshes, or reopens an automatic card inside the caller's transaction. */
 export function upsertAutoCard(
 	db: TxDb,
@@ -274,8 +279,8 @@ export function upsertAutoCard(
 	const summary = spec.summary ?? "";
 	const links = JSON.stringify(spec.links ?? []);
 
-	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE source_key = ?`).get(spec.sourceKey) as Row | undefined | null;
-	if (!row) {
+	const current = cardBySource(db, spec.sourceKey);
+	if (!current) {
 		const res = db
 			.prepare(
 				"INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -293,7 +298,6 @@ export function upsertAutoCard(
 		return { id, outcome: "created" };
 	}
 
-	const current = rowToCard(row);
 	if (LIVE_STATUSES[current.status]) {
 		if (spec.refresh && (kind !== current.kind || summary !== current.summary)) {
 			db.prepare("UPDATE board_cards SET kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
@@ -347,9 +351,8 @@ export function closeAutoCard(
 	at = new Date().toISOString(),
 	eventKey?: string,
 ): boolean {
-	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE source_key = ?`).get(sourceKey) as Row | undefined | null;
-	if (!row) return false;
-	const current = rowToCard(row);
+	const current = cardBySource(db, sourceKey);
+	if (!current) return false;
 	if (LIVE_STATUSES[current.status]) {
 		if (eventKey !== undefined) {
 			db.prepare("UPDATE board_cards SET status = 'done', source_event_key = ?, updated_at = ? WHERE id = ?").run(eventKey, at, current.id);
