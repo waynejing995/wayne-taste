@@ -1,2 +1,4 @@
 # Installed by omp-config/sync.sh; runtime deps, not committed.
 node_modules
+# `npm run coverage` report.
+coverage
