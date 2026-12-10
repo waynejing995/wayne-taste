@@ -22,7 +22,7 @@ export interface BotScope {
 	readonly root: string;
 }
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** Schema v1, frozen. Versions after 1 are migration steps; a newer `user_version` is read, never downgraded. */
 export const SCHEMA_V1 = `
@@ -248,6 +248,15 @@ ALTER TABLE pr_watches ADD COLUMN head_sha TEXT;
 ALTER TABLE pr_watches ADD COLUMN synced_at TEXT;
 `;
 
+/**
+ * v2 → v3. Adds source identity columns and the unique partial index on non-NULL `source_key`.
+ */
+export const MIGRATE_V3 = `
+ALTER TABLE board_cards ADD COLUMN source_key TEXT;
+ALTER TABLE board_cards ADD COLUMN source_event_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS board_cards_source_key ON board_cards(source_key) WHERE source_key IS NOT NULL;
+`;
+
 /** Copies `board_cards`'s sqlite_sequence row across the rebuild, including a missing row when the table was empty. */
 function applyMigrateV2(db: SqliteDb): void {
 	const saved = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'board_cards'").get()?.seq;
@@ -261,25 +270,30 @@ function applyMigrateV2(db: SqliteDb): void {
 
 /** Bring the file to the schema this build knows. Re-reads inside the write lock: another process may have migrated first. */
 function migrate(db: SqliteDb): void {
-	if (Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION) return;
-	// A foreign_keys change is a no-op inside a transaction, so it has to land before BEGIN.
-	db.exec("PRAGMA foreign_keys=OFF");
+	const initialV = Number(db.prepare("PRAGMA user_version").get()?.user_version);
+	if (initialV >= SCHEMA_VERSION) return;
+	// A foreign_keys change is a no-op inside a transaction, so it has to land before BEGIN; only the v2 rebuild needs it off.
+	const fkOff = initialV < 2;
+	if (fkOff) db.exec("PRAGMA foreign_keys=OFF");
 	db.exec("BEGIN IMMEDIATE");
 	try {
 		const v = Number(db.prepare("PRAGMA user_version").get()?.user_version);
 		if (v < SCHEMA_VERSION) {
 			if (v < 1) db.exec(SCHEMA_V1);
-			applyMigrateV2(db);
+			if (v < 2) {
+				applyMigrateV2(db);
+				const broken = db.prepare("PRAGMA foreign_key_check").all().filter((row) => row.parent === "board_cards");
+				if (broken.length > 0) throw new StateError(`foreign_key_check: ${JSON.stringify(broken)}`);
+			}
+			if (v < 3) db.exec(MIGRATE_V3);
 			db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-			const broken = db.prepare("PRAGMA foreign_key_check").all().filter((row) => row.parent === "board_cards");
-			if (broken.length > 0) throw new StateError(`foreign_key_check: ${JSON.stringify(broken)}`);
 		}
 		db.exec("COMMIT");
 	} catch (e) {
 		db.exec("ROLLBACK");
 		throw e;
 	} finally {
-		db.exec("PRAGMA foreign_keys=ON");
+		if (fkOff) db.exec("PRAGMA foreign_keys=ON");
 	}
 }
 

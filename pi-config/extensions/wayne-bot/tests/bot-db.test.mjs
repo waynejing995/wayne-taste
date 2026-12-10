@@ -19,7 +19,7 @@ import { createJiti } from "./host.mjs";
 import { makeBot } from "./helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { stateDbPath, withRead } = await jiti.import("../state/db.ts");
+const { SCHEMA_VERSION, stateDbPath, withRead } = await jiti.import("../state/db.ts");
 const { KINDS, exportBot, importAll, importKind, importLegacyBoard, status: dbStatus, tombstoneLine } = await jiti.import("../state/legacy-import.ts");
 const { readLive, readArchive } = await jiti.import("../state/rows.ts");
 const { listThens } = await jiti.import("../state/thens.ts");
@@ -201,7 +201,7 @@ agent_watch:
 		// db status after import lists schema version, all kinds with counts, and unfenced: none.
 		const postStatus = runBot(root, home, ["db", "status"]);
 		strictEqual(postStatus.status, 0, postStatus.stderr);
-		ok(postStatus.stdout.includes("schema version: 2"), postStatus.stdout);
+		ok(postStatus.stdout.includes(`schema version: ${SCHEMA_VERSION}`), postStatus.stdout);
 		ok(postStatus.stdout.includes("board: imported (1 cards, 1 comments, 0 events, 0 wakes)"), postStatus.stdout);
 		ok(postStatus.stdout.includes("bot alfred"), postStatus.stdout);
 		ok(postStatus.stdout.includes("rows: imported (2 live, 1 archive)"), postStatus.stdout);

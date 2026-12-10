@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { createJiti } from "./host.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { SCHEMA_V1, StateError, openState, stateDbPath } = await jiti.import("../state/db.ts");
+const { SCHEMA_V1, SCHEMA_VERSION, StateError, openState, stateDbPath } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 
 const CARD_V1 = ["id", "title", "status", "owner", "watchers", "links", "summary", "created_by", "created_at", "updated_at"];
@@ -91,7 +91,7 @@ try {
 		const db = openState(root, { write: true });
 		ok(db, "openState returned nothing");
 		try {
-			strictEqual(Number(db.prepare("PRAGMA user_version").get().user_version), 2);
+			strictEqual(Number(db.prepare("PRAGMA user_version").get().user_version), SCHEMA_VERSION);
 			strictEqual(Number(db.prepare("PRAGMA foreign_keys").get().foreign_keys), 1, "foreign_keys is not ON");
 			deepStrictEqual(dump(db), before);
 			deepStrictEqual(
@@ -180,7 +180,7 @@ try {
 		}
 	});
 
-	await check("U2: reopening v2 is idempotent; a v1 insert gets kind work; a fresh file is v2; version 3 is left alone", () => {
+	await check("U2: reopening migrated db is idempotent; a v1 insert gets kind work; a fresh file is SCHEMA_VERSION; version 9 is left alone", () => {
 		const root = join(tmp, "u2");
 		buildV1(root);
 		const first = openState(root, { write: true });
@@ -190,7 +190,7 @@ try {
 
 		const second = openState(root, { write: true });
 		try {
-			strictEqual(Number(second.prepare("PRAGMA user_version").get().user_version), 2);
+			strictEqual(Number(second.prepare("PRAGMA user_version").get().user_version), SCHEMA_VERSION);
 			deepStrictEqual(schemaSql(second), schema);
 			deepStrictEqual(dump(second), data);
 			second
@@ -204,7 +204,7 @@ try {
 		const fresh = join(tmp, "fresh");
 		const created = openState(fresh, { write: true });
 		try {
-			strictEqual(Number(created.prepare("PRAGMA user_version").get().user_version), 2);
+			strictEqual(Number(created.prepare("PRAGMA user_version").get().user_version), SCHEMA_VERSION);
 			const cardSql = created.prepare("SELECT sql FROM sqlite_schema WHERE name = 'board_cards'").get().sql;
 			ok(cardSql.includes("kind"), cardSql);
 			ok(cardSql.includes("'dismissed'"), cardSql);
@@ -217,14 +217,14 @@ try {
 		mkdirSync(newer, { recursive: true });
 		const hand = openSqlite(stateDbPath(newer));
 		hand.exec(SCHEMA_V1);
-		hand.exec("PRAGMA user_version = 3");
+		hand.exec("PRAGMA user_version = 9");
 		hand.exec("INSERT INTO board_cards (title, created_by, created_at, updated_at) VALUES ('untouched', 'alfred', 't', 't')");
 		const beforeSql = schemaSql(hand);
 		const beforeRows = dump(hand);
 		hand.close();
 		const read = openState(newer, { write: false });
 		try {
-			strictEqual(Number(read.prepare("PRAGMA user_version").get().user_version), 3);
+			strictEqual(Number(read.prepare("PRAGMA user_version").get().user_version), 9);
 			deepStrictEqual(schemaSql(read), beforeSql);
 			deepStrictEqual(dump(read), beforeRows);
 			ok(!read.prepare("SELECT sql FROM sqlite_schema WHERE name = 'board_cards'").get().sql.includes("kind"));

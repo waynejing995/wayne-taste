@@ -31,7 +31,34 @@ export interface Card {
 	kind: CardKind;
 	agentName: string | null;
 	prRef: string | null;
+	sourceKey: string | null;
+	sourceEventKey: string | null;
 }
+
+export interface TxDb {
+	exec(sql: string): unknown;
+	prepare(sql: string): {
+		run(...p: Array<string | number | null>): unknown;
+		get(...p: Array<string | number | null>): Record<string, unknown> | undefined | null;
+		all(...p: Array<string | number | null>): Record<string, unknown>[];
+	};
+}
+
+export interface AutoCardSpec {
+	sourceKey: string;
+	eventKey: string;
+	title: string;
+	kind: CardKind;
+	status: "open" | "working" | "waiting";
+	owner: string;
+	summary?: string;
+	links?: string[];
+	agentName?: string;
+	prRef?: string;
+	refresh?: boolean;
+}
+
+export type AutoCardOutcome = "created" | "kept" | "refreshed" | "reopened" | "ignored";
 
 export interface Comment {
 	id: number;
@@ -115,7 +142,8 @@ export function extractMentions(body: string, bots: ReadonlySet<string>): { ment
 
 type Row = Record<string, any>;
 
-const CARD_COLUMNS = "id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref";
+const CARD_COLUMNS =
+	"id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key";
 
 function rowToCard(row: Row): Card {
 	return {
@@ -132,6 +160,8 @@ function rowToCard(row: Row): Card {
 		kind: row.kind,
 		agentName: row.agent_name,
 		prRef: row.pr_ref,
+		sourceKey: row.source_key ?? null,
+		sourceEventKey: row.source_event_key ?? null,
 	};
 }
 
@@ -195,7 +225,7 @@ function requireWatchers(bots: ReadonlySet<string>, watchers: string[]): string[
 
 /** One `board_events` row plus one pending `board_wakes` row per target, inside the caller's transaction. */
 function insertEvent(
-	db: DatabaseSync,
+	db: TxDb,
 	event: { cardId: number; kind: EventKind; actor: string; commentId: number | null; payload: Record<string, unknown> },
 	targets: string[],
 	at: string,
@@ -203,11 +233,150 @@ function insertEvent(
 	if (targets.length === 0) return null;
 	const res = db
 		.prepare("INSERT INTO board_events (card_id, kind, actor, comment_id, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-		.run(event.cardId, event.kind, event.actor, event.commentId, JSON.stringify(event.payload), at);
+		.run(event.cardId, event.kind, event.actor, event.commentId, JSON.stringify(event.payload), at) as { lastInsertRowid: number | bigint };
 	const eventId = Number(res.lastInsertRowid);
 	const wake = db.prepare("INSERT INTO board_wakes (event_id, target_bot, card_id, created_at) VALUES (?, ?, ?, ?)");
 	for (const target of targets) wake.run(eventId, target, event.cardId, at);
 	return eventId;
+}
+
+const LIVE_STATUSES: Record<CardStatus, boolean> = {
+	open: true,
+	working: true,
+	waiting: true,
+	done: false,
+	dismissed: false,
+};
+
+/** Creates, keeps, refreshes, or reopens an automatic card inside the caller's transaction. */
+export function upsertAutoCard(
+	db: TxDb,
+	author: string,
+	spec: AutoCardSpec,
+	at = new Date().toISOString(),
+): { id: number; outcome: AutoCardOutcome } {
+	if (!spec.sourceKey.trim()) throw new BoardError("sourceKey is empty");
+	if (!spec.eventKey.trim()) throw new BoardError("eventKey is empty");
+	if (!spec.title.trim()) throw new BoardError("title is empty");
+	const kind = requireKind(spec.kind);
+	if (spec.status !== "open" && spec.status !== "working" && spec.status !== "waiting") {
+		throw new BoardError(`auto card status must be open, working, or waiting, got ${spec.status}`);
+	}
+	const agentName = optionalText(spec.agentName);
+	const prRef = optionalText(spec.prRef, requirePrRef);
+	const summary = spec.summary ?? "";
+	const links = JSON.stringify(spec.links ?? []);
+
+	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE source_key = ?`).get(spec.sourceKey) as Row | undefined | null;
+	if (!row) {
+		const res = db
+			.prepare(
+				"INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			)
+			.run(spec.title, spec.status, spec.owner, "[]", links, summary, author, at, at, kind, agentName, prRef, spec.sourceKey, spec.eventKey) as {
+			lastInsertRowid: number | bigint;
+		};
+		const id = Number(res.lastInsertRowid);
+		insertEvent(
+			db,
+			{ cardId: id, kind: "created", actor: author, commentId: null, payload: { owner: spec.owner, status: spec.status, kind } },
+			wakeTargets(author, [spec.owner]),
+			at,
+		);
+		return { id, outcome: "created" };
+	}
+
+	const current = rowToCard(row);
+	if (LIVE_STATUSES[current.status]) {
+		if (spec.refresh && (kind !== current.kind || summary !== current.summary)) {
+			db.prepare("UPDATE board_cards SET kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
+				kind,
+				summary,
+				spec.eventKey,
+				at,
+				current.id,
+			);
+			return { id: current.id, outcome: "refreshed" };
+		}
+		if (spec.eventKey !== current.sourceEventKey) {
+			db.prepare("UPDATE board_cards SET source_event_key = ? WHERE id = ?").run(spec.eventKey, current.id);
+		}
+		return { id: current.id, outcome: "kept" };
+	}
+
+	if (spec.eventKey === current.sourceEventKey) return { id: current.id, outcome: "ignored" };
+
+	if (spec.refresh) {
+		db.prepare("UPDATE board_cards SET status = ?, kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
+			spec.status,
+			kind,
+			summary,
+			spec.eventKey,
+			at,
+			current.id,
+		);
+	} else {
+		db.prepare("UPDATE board_cards SET status = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
+			spec.status,
+			spec.eventKey,
+			at,
+			current.id,
+		);
+	}
+	insertEvent(
+		db,
+		{ cardId: current.id, kind: "status", actor: author, commentId: null, payload: { status: [current.status, spec.status] } },
+		wakeTargets(author, [current.owner, ...current.watchers]),
+		at,
+	);
+	return { id: current.id, outcome: "reopened" };
+}
+
+/** Moves a live automatic card to done inside the caller's transaction, optionally updating source_event_key. */
+export function closeAutoCard(
+	db: TxDb,
+	author: string,
+	sourceKey: string,
+	at = new Date().toISOString(),
+	eventKey?: string,
+): boolean {
+	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE source_key = ?`).get(sourceKey) as Row | undefined | null;
+	if (!row) return false;
+	const current = rowToCard(row);
+	if (LIVE_STATUSES[current.status]) {
+		if (eventKey !== undefined) {
+			db.prepare("UPDATE board_cards SET status = 'done', source_event_key = ?, updated_at = ? WHERE id = ?").run(eventKey, at, current.id);
+		} else {
+			db.prepare("UPDATE board_cards SET status = 'done', updated_at = ? WHERE id = ?").run(at, current.id);
+		}
+		insertEvent(
+			db,
+			{ cardId: current.id, kind: "status", actor: author, commentId: null, payload: { status: [current.status, "done"] } },
+			wakeTargets(author, [current.owner, ...current.watchers]),
+			at,
+		);
+		return true;
+	}
+	if (eventKey !== undefined && eventKey !== current.sourceEventKey) {
+		db.prepare("UPDATE board_cards SET source_event_key = ? WHERE id = ?").run(eventKey, current.id);
+	}
+	return false;
+}
+
+/** Runs an auto-card write inside a savepoint so a card failure rolls back alone without aborting the source write. */
+export function withCardSavepoint<T>(db: TxDb, label: string, fn: () => T): T | undefined {
+	db.exec("SAVEPOINT auto_card");
+	try {
+		const out = fn();
+		db.exec("RELEASE auto_card");
+		return out;
+	} catch (e) {
+		db.exec("ROLLBACK TO auto_card");
+		db.exec("RELEASE auto_card");
+		const message = e instanceof Error ? e.message : String(e);
+		console.error(`wayne-bot: auto card ${label} failed: ${message}`);
+		return undefined;
+	}
 }
 
 export function createCard(
@@ -413,7 +582,7 @@ export function pendingWakes(db: DatabaseSync, targetBot: string): PendingWake[]
 			SELECT
 				w.id AS wake_id, w.event_id, w.target_bot, w.card_id,
 				e.kind, e.actor, e.payload, e.created_at AS event_at,
-				c.title, c.status, c.owner, c.watchers, c.links, c.summary, c.created_by, c.created_at AS card_created_at, c.updated_at, c.kind AS card_kind, c.agent_name, c.pr_ref,
+				c.title, c.status, c.owner, c.watchers, c.links, c.summary, c.created_by, c.created_at AS card_created_at, c.updated_at, c.kind AS card_kind, c.agent_name, c.pr_ref, c.source_key, c.source_event_key,
 				cm.id AS comment_id, cm.card_id AS comment_card_id, cm.author AS comment_author, cm.body AS comment_body, cm.mentions AS comment_mentions, cm.created_at AS comment_created_at
 			FROM board_wakes w
 			JOIN board_events e ON e.id = w.event_id
@@ -445,6 +614,8 @@ export function pendingWakes(db: DatabaseSync, targetBot: string): PendingWake[]
 			kind: row.card_kind,
 			agent_name: row.agent_name,
 			pr_ref: row.pr_ref,
+			source_key: row.source_key,
+			source_event_key: row.source_event_key,
 		}),
 		comment: row.comment_id === null ? null : rowToComment({
 			id: row.comment_id,

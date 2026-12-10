@@ -24,7 +24,7 @@ delete process.env.WAYNE_BOT;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const store = await jiti.import("../state/board.ts");
-const { stateDbPath } = await jiti.import("../state/db.ts");
+const { stateDbPath, SCHEMA_VERSION } = await jiti.import("../state/db.ts");
 const {
 	BoardError, openBoard, extractMentions,
 	createCard, updateCard, addComment,
@@ -77,7 +77,7 @@ try {
 		strictEqual(shown.comments[0].body, "first");
 		deepStrictEqual(shown.comments[0].mentions, []);
 		strictEqual(db.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
-		strictEqual(db.prepare("PRAGMA user_version").get().user_version, 2);
+		strictEqual(db.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
 		db.close();
 	});
 
@@ -361,7 +361,7 @@ try {
 	await check("U20: a newer schema version is read, not migrated", () => {
 		const { root, db } = freshBoard();
 		createCard(db, BOTS, "alfred", { title: "future-proof", owner: "trace-dev" });
-		db.exec("PRAGMA user_version = 3");
+		db.exec("PRAGMA user_version = 9");
 		db.exec("ALTER TABLE board_cards ADD COLUMN extra TEXT");
 		const ev = db.prepare("INSERT INTO board_events (card_id, kind, actor, comment_id, payload, created_at) VALUES (1, 'future', 'alfred', NULL, '{}', '2026-01-01T00:00:00.000Z')").run();
 		db.prepare("INSERT INTO board_wakes (event_id, target_bot, card_id, created_at) VALUES (?, 'trace-dev', 1, '2026-01-01T00:00:00.000Z')").run(Number(ev.lastInsertRowid));
@@ -369,7 +369,7 @@ try {
 
 		const db2 = openBoard({ root, busyTimeoutMs: 200, create: false });
 		ok(db2, "reopen failed");
-		strictEqual(db2.prepare("PRAGMA user_version").get().user_version, 3);
+		strictEqual(db2.prepare("PRAGMA user_version").get().user_version, 9);
 		strictEqual(listCards(db2, {}).length, 1);
 		strictEqual(showCard(db2, 1).card.title, "future-proof");
 		const pend = pendingWakes(db2, "trace-dev");

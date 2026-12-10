@@ -210,6 +210,7 @@ function show(p: Parsed): string {
 			`summary: ${card.summary || "-"}`,
 			agentLine(card.agentName, agent),
 			prLine(card.prRef, pr),
+			...(card.sourceKey === null ? [] : [`source: ${card.sourceKey}`]),
 			`created ${card.createdAt} by ${card.createdBy}`,
 			`updated ${card.updatedAt}`,
 			comments.length ? "comments:" : "comments: none",
