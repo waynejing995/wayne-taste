@@ -5,7 +5,7 @@
  *   unshare -rn bun test --preload ./tests/channel/preload.ts ./tests/channel/board-hooks.test.ts
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Backend } from "../../teams/backend.ts";
 import type * as ChannelHooksModule from "../../teams/channel-hooks.ts";
@@ -141,8 +141,8 @@ describe("U30: channel-hooks registry and personal-channel emit sites", () => {
 		console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
 
 		await emitChannelBoardEvent({ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: "42" });
-		expect(seen).toEqual([{ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: "42" }]);
-		expect(copySeen).toEqual([{ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: "42" }]);
+		expect(seen).toMatchObject([{ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: "42" }]);
+		expect(copySeen).toMatchObject([{ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: "42" }]);
 		expect(warnings).toEqual(["[m365:channel-hooks] resolved listener failed: boom"]);
 
 		unsub();
@@ -168,7 +168,7 @@ describe("U30: channel-hooks registry and personal-channel emit sites", () => {
 		await h.tick();
 		await Promise.resolve();
 
-		expect(h.events).toEqual([
+		expect(h.events).toMatchObject([
 			{ type: "root", by: "wayne", teamId: TEAM, channelId: CHANNEL, rootId: "2", title: "Subject wins" },
 			{ type: "root", by: "wayne", teamId: TEAM, channelId: CHANNEL, rootId: "3", title: "A".repeat(120) },
 		]);
@@ -243,7 +243,7 @@ describe("U30: channel-hooks registry and personal-channel emit sites", () => {
 			message: "Self note",
 		});
 
-		expect(h.events).toEqual([
+		expect(h.events).toMatchObject([
 			{
 				type: "root",
 				by: "bot",
@@ -322,10 +322,55 @@ describe("U30: channel-hooks registry and personal-channel emit sites", () => {
 		// 6. Non-personal channel -> none
 		await h.call("teams_react", { team_id: TEAM, channel_id: SHARED, message_id: "1700000000200", reaction: "✅" });
 
-		expect(h.events).toEqual([
+		expect(h.events).toMatchObject([
 			{ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: "1700000000200" },
 			{ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: "1700000000201" },
 		]);
+	});
+});
+
+describe("U39: synchronous handover to channel-hooks listeners", () => {
+	test("every listener has run, in order, with an id on the event, before emit returns; a throwing listener does not stop the rest; no outbox is written", () => {
+		const warnings: string[] = [];
+		console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+		const calls: string[] = [];
+		const got: Array<{ id: string; type: string; rootId: string }> = [];
+		cleanups.push(onChannelBoardEvent(() => void calls.push("first")));
+		cleanups.push(
+			onChannelBoardEvent(() => {
+				calls.push("throws");
+				throw new Error("card write down");
+			}),
+		);
+		cleanups.push(
+			onChannelBoardEvent((e) => {
+				calls.push("third");
+				got.push({ id: e.id, type: e.type, rootId: e.rootId });
+			}),
+		);
+
+		emitChannelBoardEvent({ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: "900" });
+		expect(calls).toEqual(["first", "throws", "third"]);
+		expect(got).toHaveLength(1);
+		expect(got[0]).toMatchObject({ type: "resolved", rootId: "900" });
+		expect(warnings).toEqual(["[m365:channel-hooks] resolved listener failed: card write down"]);
+		expect(existsSync(join(process.env.WAYNE_INBOX_DIR!, "channel-board-outbox"))).toBe(false);
+	});
+
+	test("an emit with no listener is logged as dropped", () => {
+		const warnings: string[] = [];
+		console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+		emitChannelBoardEvent({ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: "901" });
+		expect(warnings).toEqual(["[m365:channel-hooks] resolved dropped: no listener"]);
+	});
+
+	test("ids are unique and sort by emit order within one process", () => {
+		const ids: string[] = [];
+		cleanups.push(onChannelBoardEvent((e) => void ids.push(e.id)));
+		for (let i = 0; i < 50; i++) emitChannelBoardEvent({ type: "resolved", teamId: TEAM, channelId: CHANNEL, rootId: String(i) });
+		expect(new Set(ids).size).toBe(50);
+		expect(ids.every((id) => /^\d{13}-\d+-[0-9a-f]+$/.test(id))).toBe(true);
+		expect([...ids].sort()).toEqual(ids);
 	});
 });
 

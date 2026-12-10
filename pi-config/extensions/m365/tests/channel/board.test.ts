@@ -673,7 +673,7 @@ describe("teams_board tool & teams_react personal-channel board hook", () => {
 			expect(reactCalls.length).toBe(1);
 			expect(out).toContain("Reacted ✅ to message 1700000000999");
 			expect(out).toContain("Warning: board sync failed (SharePoint 500");
-			expect(warns.length).toBe(1);
+			expect(warns.filter((w) => String((w as unknown[])[0]).startsWith("[teams_react]")).length).toBe(1);
 		} finally {
 			console.warn = originalWarn;
 		}

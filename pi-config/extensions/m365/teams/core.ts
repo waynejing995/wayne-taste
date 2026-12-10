@@ -1019,7 +1019,7 @@ export function createTeams(pi: TeamsHost) {
 		});
 		const root = w.mode === "personal" ? entry.events.find((e) => e.isRoot) : undefined;
 		if (root) {
-			void emitChannelBoardEvent({
+			emitChannelBoardEvent({
 				type: "root",
 				by: "wayne",
 				teamId: w.addr!.teamId,
@@ -2108,7 +2108,7 @@ export function createTeams(pi: TeamsHost) {
 				if (target.kind === "channel" && addr && sent.post) {
 					await afterChannelPost(addr, params.reply_to, sent.post, params.subject, params.bind);
 					if (params.reply_to === undefined && params.board !== "none" && (await isPersonal(addr)).ok) {
-						await emitChannelBoardEvent({
+						emitChannelBoardEvent({
 							type: "root",
 							by: "bot",
 							teamId: addr.teamId,
@@ -2342,7 +2342,7 @@ export function createTeams(pi: TeamsHost) {
 				if (params.remove !== true && type.replace(/\ufe0f/g, "") === "✅" && !params.reply_to) {
 					const check = await isPersonal(addr);
 					if (check.ok) {
-						await emitChannelBoardEvent({ type: "resolved", teamId: addr.teamId, channelId: addr.channelId, rootId: params.message_id });
+						emitChannelBoardEvent({ type: "resolved", teamId: addr.teamId, channelId: addr.channelId, rootId: params.message_id });
 					}
 					try {
 						const hit = findPersonalBoard(addr.teamId, addr.channelId);
