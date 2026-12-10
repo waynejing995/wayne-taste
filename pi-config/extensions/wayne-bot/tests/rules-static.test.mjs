@@ -354,6 +354,79 @@ try {
 		strictEqual(stderr, "", `a clean rules.yaml still warned: ${stderr}`);
 		ok(!dbStatus(strayRoot).includes("rules.yaml:"), dbStatus(strayRoot));
 	});
+
+	await check("D27: bot db import strips stray schedule run fields alone, keeps every other byte, and leaves DB agent watches", () => {
+		const schedRoot = join(tmp, "bots-stray-sched-only");
+		const prof = makeBot(schedRoot, "schedbot");
+		mkdirSync(prof.inbox, { recursive: true });
+		const legacyRules = [
+			"agent_watch:",
+			"  - name: orig",
+			"    mux: tern",
+			"    host: local",
+			"    pane: '1'",
+			"# operator policy: keep this comment",
+			"schedule:",
+			"  - name: tick",
+			"    enabled: true",
+			"    every: 5",
+			"    action:",
+			"      kind: shell",
+			"      argv: [true]",
+			"",
+		].join("\n");
+		const rf = join(prof.inbox, "rules.yaml");
+		writeFileSync(rf, legacyRules);
+		const s = openStore(prof.inbox, "schedbot", schedRoot);
+
+		// First access imports agent watches and schedule jobs, and strips agent_watch from rules.yaml.
+		strictEqual(jobs.readJobs(s).length, 1);
+		const dbAgentsBefore = listAgentWatches(s);
+		strictEqual(dbAgentsBefore.length, 1);
+		const cleaned = readFileSync(rf, "utf8");
+		ok(!cleaned.includes("agent_watch"), cleaned);
+
+		// Plant schedule run fields only: no agent_watch, so the agents kind is not stray.
+		const planted = cleaned.replace("every: 5", "every: 5\n    next_fire: '2026-12-10 10:00'\n    fires: 3");
+		writeFileSync(rf, planted);
+
+		const origWrite = process.stderr.write;
+		let stderr = "";
+		process.stderr.write = (chunk, ...rest) => {
+			stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+			return origWrite.call(process.stderr, chunk, ...rest);
+		};
+		let imported;
+		try {
+			imported = importAll(schedRoot);
+		} finally {
+			process.stderr.write = origWrite;
+		}
+
+		ok(imported.includes("stripped") && imported.includes("schedule.next_fire") && imported.includes("schedule.fires"), imported);
+		ok(!imported.includes("agent_watch"), imported);
+		const stripped = readFileSync(rf, "utf8");
+		strictEqual(stripped, cleaned, "rules.yaml bytes other than the run fields changed");
+		ok(!stripped.includes("next_fire") && !stripped.includes("fires:"), stripped);
+		ok(stripped.includes("# operator policy: keep this comment"), "comment lost");
+		const strayFile = readdirSync(prof.inbox).find((f) => f.startsWith("rules.yaml.stray-"));
+		ok(strayFile, "rules.yaml.stray-* backup not created");
+		strictEqual(readFileSync(join(prof.inbox, strayFile), "utf8"), planted, "stray backup is not the pre-strip bytes");
+		ok(stderr.includes("warning:") && stderr.includes(strayFile), stderr);
+		deepStrictEqual(listAgentWatches(s), dbAgentsBefore);
+
+		stderr = "";
+		process.stderr.write = (chunk, ...rest) => {
+			stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+			return origWrite.call(process.stderr, chunk, ...rest);
+		};
+		try {
+			jobs.readJobs(s);
+		} finally {
+			process.stderr.write = origWrite;
+		}
+		strictEqual(stderr, "", `a clean rules.yaml still warned: ${stderr}`);
+	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }
