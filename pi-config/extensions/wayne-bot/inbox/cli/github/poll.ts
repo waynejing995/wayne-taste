@@ -5,9 +5,10 @@
  * of its gh calls and ledger writes succeed.
  */
 import { getCursor } from "../../../state/cursors.ts";
+import { syncPrSnapshots, type PrSnapshot } from "../../../state/watches.ts";
 import { addEvent, classifyEvent, InboxError, loadRules } from "../ledger.ts";
 import type { InboxStore } from "../store.ts";
-import { isAutoReview, isCorrection, parseAutoReview } from "./auto-review.ts";
+import { isAutoReview, isCorrection, latestAutoReview, parseAutoReview } from "./auto-review.ts";
 import { readCursor, writeCursor, type GithubCursor } from "./cursor.ts";
 import { GH_TIMEOUT_MS, ghJson, realGh, type GhExec } from "./gh.ts";
 import { redact } from "./redact.ts";
@@ -93,6 +94,7 @@ interface CheckRun {
 	name?: string;
 	status?: string;
 	conclusion?: string | null;
+	state?: string;
 	completedAt?: string | null;
 	detailsUrl?: string | null;
 }
@@ -297,6 +299,50 @@ function prAllEvents(repo: string, since: string, prs: PrListItem[]): GhEvent[] 
 		}
 	}
 	return out;
+}
+
+const FAIL_CONCLUSIONS: Record<string, true> = {
+	FAILURE: true,
+	TIMED_OUT: true,
+	CANCELLED: true,
+	ACTION_REQUIRED: true,
+	STARTUP_FAILURE: true,
+};
+const FAIL_STATES: Record<string, true> = { FAILURE: true, ERROR: true };
+const PENDING_STATES: Record<string, true> = { PENDING: true, EXPECTED: true };
+
+function ciOf(rollup: CheckRun[] | undefined): string | null {
+	if (!rollup || rollup.length === 0) return null;
+	let pending = false;
+	for (const c of rollup) {
+		if (c.__typename === "StatusContext" || (c.__typename === undefined && c.state !== undefined)) {
+			if (c.state && Object.hasOwn(FAIL_STATES, c.state)) return "FAILURE";
+			if (c.state && Object.hasOwn(PENDING_STATES, c.state)) pending = true;
+		} else {
+			if (c.conclusion && Object.hasOwn(FAIL_CONCLUSIONS, c.conclusion)) return "FAILURE";
+			if (c.status !== "COMPLETED") pending = true;
+		}
+	}
+	return pending ? "PENDING" : "SUCCESS";
+}
+
+export function prSnapshots(allPrs: PrListItem[], openPrs: PrOpenItem[]): PrSnapshot[] {
+	const byNum = new Map<number, PrSnapshot>();
+	for (const pr of allPrs) {
+		byNum.set(pr.number, {
+			number: pr.number,
+			prState: pr.state ?? null,
+			ciState: ciOf(pr.statusCheckRollup),
+			reviewVerdict: latestAutoReview(pr)?.verdict ?? null,
+		});
+	}
+	for (const pr of openPrs) {
+		const existing = byNum.get(pr.number);
+		const headSha = pr.headRefOid ?? null;
+		if (existing) existing.headSha = headSha;
+		else byNum.set(pr.number, { number: pr.number, headSha });
+	}
+	return [...byNum.values()];
 }
 
 function prConflictEvents(repo: string, prs: PrOpenItem[]): GhEvent[] {
@@ -569,6 +615,7 @@ export async function pollGithub(store: InboxStore, o?: PollOptions): Promise<st
 			]);
 			for (const ev of prConflictEvents(repo, openPrs)) emit(ev);
 
+			if (!dryRun) syncPrSnapshots(store, repo, prSnapshots(allPrs, openPrs), now());
 			persistCursor({ ...committed, prs: { ...committed.prs, [repo]: newPos }, events: { ...committed.events } });
 		});
 	}

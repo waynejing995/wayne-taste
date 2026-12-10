@@ -298,3 +298,49 @@ export function unwatchPr(store: InboxStore, repo: string, number: number): void
 export function closePrWatch(db: SqliteDb, store: InboxStore, repo: string, number: number, reason: string): void {
 	db.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = ? WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").run(stamp(new Date(), true), reason, store.slug, repo, number);
 }
+
+/** Snapshot fields fetched by `github-prs` poll; `undefined` preserves the stored column, `null` overwrites it with NULL. */
+export interface PrSnapshot {
+	number: number;
+	prState?: string | null;
+	ciState?: string | null;
+	reviewVerdict?: string | null;
+	headSha?: string | null;
+}
+
+/** Cache fetched PR snapshot fields onto existing `pr_watches` rows (open or closed). Never inserts. */
+export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapshot[], at = new Date()): number {
+	if (snaps.length === 0) return 0;
+	const syncedAt = stamp(at, true);
+	return inboxErrors(() =>
+		withBotWrite(store, (db) => {
+			let changed = 0;
+			for (const s of snaps) {
+				const sets: string[] = [];
+				const params: Array<string | number | null> = [];
+				if (s.prState !== undefined) {
+					sets.push("pr_state = ?");
+					params.push(s.prState);
+				}
+				if (s.ciState !== undefined) {
+					sets.push("ci_state = ?");
+					params.push(s.ciState);
+				}
+				if (s.reviewVerdict !== undefined) {
+					sets.push("review_verdict = ?");
+					params.push(s.reviewVerdict);
+				}
+				if (s.headSha !== undefined) {
+					sets.push("head_sha = ?");
+					params.push(s.headSha);
+				}
+				sets.push("synced_at = ?");
+				params.push(syncedAt, store.slug, repo, s.number);
+				changed += db
+					.prepare(`UPDATE pr_watches SET ${sets.join(", ")} WHERE bot_slug = ? AND repo = ? AND number = ?`)
+					.run(...params).changes;
+			}
+			return changed;
+		}),
+	);
+}

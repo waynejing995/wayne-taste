@@ -13,13 +13,15 @@ import { createJiti } from "../../tests/host.mjs";
 import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { pollGithub, REPO_EVENT_KINDS } = await jiti.import("../cli/github/poll.ts");
+const { pollGithub, prSnapshots, REPO_EVENT_KINDS } = await jiti.import("../cli/github/poll.ts");
 const { readCursor, writeCursor } = await jiti.import("../cli/github/cursor.ts");
 const { getCursor } = await jiti.import("../../state/cursors.ts");
+const { withRead } = await jiti.import("../../state/db.ts");
 const { tombstoneLine } = await jiti.import("../../state/legacy-import.ts");
 const { AUTO } = await jiti.import("../cli/github/auto-review.ts");
 const { inbox } = await jiti.import("../cli/main.ts");
-const { InboxError } = await jiti.import("../cli/ledger.ts");
+const { InboxError, stamp } = await jiti.import("../cli/ledger.ts");
+const { syncPrSnapshots, watchPr } = await jiti.import("../../state/watches.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 const jobs = await jiti.import("../cli/jobs.ts");
 import { archived, live } from "./rows.mjs";
@@ -1226,6 +1228,260 @@ await check("empty github scope throws InboxError naming rules.yaml; CLI repo ar
 
 	const help = await inbox(["github", "poll", "--help"], store);
 	ok(help.includes("Usage: inbox github poll [repo...] [OPTIONS]"), help);
+});
+
+// U8 (board-v2 I3): poll caches PR snapshots on pr_watches without inserting unwatched rows or changing gh args
+await check("U8 (I3): watched PR gets snapshot cached, unwatched PR skipped, dryRun writes nothing, unchanged gh argv", async (dir, store) => {
+	writeRules(
+		dir,
+		`github:
+  o/r:
+    - action: ignore
+`,
+	);
+	seedPrCursor(store, ["o/r"]);
+	watchPr(store, "o/r", 101, "alice", "my pr");
+
+	const watchRow = (num) =>
+		withRead(store.root, undefined, (db) => {
+			const row = db
+				.prepare("SELECT pr_state, ci_state, review_verdict, head_sha, synced_at FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ?")
+				.get(store.slug, "o/r", num);
+			return row ? { ...row } : undefined;
+		});
+	const watchCount = () =>
+		withRead(store.root, 0, (db) => Number(db.prepare("SELECT COUNT(*) AS n FROM pr_watches WHERE bot_slug = ? AND repo = ?").get(store.slug, "o/r")?.n ?? 0));
+
+	const allPayload = [
+		{
+			number: 101,
+			title: "Watched PR",
+			url: "https://github.com/o/r/pull/101",
+			state: "OPEN",
+			mergedAt: null,
+			reviews: [
+				{
+					id: "PRR_10",
+					body: `${AUTO}\nReviewed commit: abc1234\nNo critical issues found.`,
+					state: "COMMENTED",
+					submittedAt: "2026-12-08T10:10:00Z",
+					author: { login: "wayne" },
+				},
+			],
+			comments: [
+				{
+					id: "IC_11",
+					url: "https://github.com/o/r/pull/101#issuecomment-11",
+					createdAt: "2026-12-08T10:20:00Z",
+					body: `${AUTO}\n### CRITICAL\n1. Bug here`,
+				},
+			],
+			statusCheckRollup: [
+				{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
+				{ __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE" },
+			],
+		},
+		{
+			number: 202,
+			title: "Unwatched PR",
+			url: "https://github.com/o/r/pull/202",
+			state: "OPEN",
+			mergedAt: null,
+			reviews: [],
+			comments: [],
+			statusCheckRollup: [{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" }],
+		},
+	];
+	const openPayload = [
+		{ number: 101, title: "Watched PR", url: "https://github.com/o/r/pull/101", mergeable: "MERGEABLE", headRefOid: "sha101" },
+		{ number: 202, title: "Unwatched PR", url: "https://github.com/o/r/pull/202", mergeable: "MERGEABLE", headRefOid: "sha202" },
+	];
+
+	const calls = [];
+	const exec = async (args) => {
+		calls.push(args);
+		if (args.includes("all")) return okJson(allPayload);
+		if (args.includes("open")) return okJson(openPayload);
+		return okJson([]);
+	};
+
+	// Dry run must write no snapshot
+	await pollGithub(store, { dryRun: true, exec, now: () => FIXED_NOW });
+	deepStrictEqual(watchRow(101), {
+		pr_state: null,
+		ci_state: null,
+		review_verdict: null,
+		head_sha: null,
+		synced_at: null,
+	});
+
+	// Real run writes snapshot for watched PR #101 only, never inserts unwatched #202, and sends exact 2 gh calls
+	calls.length = 0;
+	await pollGithub(store, { exec, now: () => FIXED_NOW });
+	deepStrictEqual(calls, [
+		[
+			"pr",
+			"list",
+			"-R",
+			"o/r",
+			"--author",
+			"@me",
+			"--state",
+			"all",
+			"--limit",
+			"50",
+			"--search",
+			"updated:>=2026-12-08",
+			"--json",
+			"number,title,url,state,mergedAt,reviews,comments,statusCheckRollup",
+		],
+		[
+			"pr",
+			"list",
+			"-R",
+			"o/r",
+			"--author",
+			"@me",
+			"--state",
+			"open",
+			"--limit",
+			"50",
+			"--json",
+			"number,title,url,mergeable,headRefOid",
+		],
+	]);
+	strictEqual(watchCount(), 1);
+	strictEqual(watchRow(202), undefined);
+	deepStrictEqual(watchRow(101), {
+		pr_state: "OPEN",
+		ci_state: "FAILURE",
+		review_verdict: "critical",
+		head_sha: "sha101",
+		synced_at: stamp(FIXED_NOW, true),
+	});
+
+	// Second poll: #101 with empty statusCheckRollup clears ci_state to NULL;
+	// another watched PR #103 present only in openPrs keeps previous pr_state/ci_state/review_verdict and updates head_sha/synced_at.
+	watchPr(store, "o/r", 103, "bob");
+	syncPrSnapshots(
+		store,
+		"o/r",
+		[{ number: 103, prState: "OPEN", ciState: "SUCCESS", reviewVerdict: "clean", headSha: "old103" }],
+		new Date("2026-12-08T11:00:00Z"),
+	);
+	const t2 = new Date("2026-12-08T12:05:00Z");
+	await pollGithub(store, {
+		exec: async (args) => {
+			if (args.includes("all")) {
+				return okJson([
+					{
+						number: 101,
+						title: "Watched PR",
+						url: "https://github.com/o/r/pull/101",
+						state: "OPEN",
+						mergedAt: null,
+						reviews: [],
+						comments: [],
+						statusCheckRollup: [],
+					},
+				]);
+			}
+			return okJson([
+				{ number: 101, title: "Watched PR", url: "https://github.com/o/r/pull/101", mergeable: "MERGEABLE", headRefOid: "sha101b" },
+				{ number: 103, title: "Open only PR", url: "https://github.com/o/r/pull/103", mergeable: "MERGEABLE", headRefOid: "new103" },
+			]);
+		},
+		now: () => t2,
+	});
+	deepStrictEqual(watchRow(101), {
+		pr_state: "OPEN",
+		ci_state: null,
+		review_verdict: null,
+		head_sha: "sha101b",
+		synced_at: stamp(t2, true),
+	});
+	deepStrictEqual(watchRow(103), {
+		pr_state: "OPEN",
+		ci_state: "SUCCESS",
+		review_verdict: "clean",
+		head_sha: "new103",
+		synced_at: stamp(t2, true),
+	});
+});
+
+// U8 (board-v2 I3): prSnapshots and ciOf aggregation across failure, pending, success, and none
+await check("U8 (I3): prSnapshots CI aggregation covers failure, pending (CheckRun + StatusContext), success, and none", async () => {
+	const snaps = prSnapshots(
+		[
+			{
+				number: 1,
+				title: "Fail checkrun",
+				url: "",
+				state: "OPEN",
+				statusCheckRollup: [
+					{ __typename: "CheckRun", status: "IN_PROGRESS", conclusion: null },
+					{ __typename: "CheckRun", status: "COMPLETED", conclusion: "TIMED_OUT" },
+				],
+			},
+			{
+				number: 2,
+				title: "Fail status context",
+				url: "",
+				state: "OPEN",
+				statusCheckRollup: [
+					{ __typename: "StatusContext", state: "PENDING" },
+					{ __typename: "StatusContext", state: "ERROR" },
+				],
+			},
+			{
+				number: 3,
+				title: "Pending CheckRun",
+				url: "",
+				state: "OPEN",
+				statusCheckRollup: [
+					{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" },
+					{ __typename: "CheckRun", status: "IN_PROGRESS", conclusion: null },
+				],
+			},
+			{
+				number: 4,
+				title: "Pending StatusContext",
+				url: "",
+				state: "OPEN",
+				statusCheckRollup: [{ __typename: "StatusContext", state: "PENDING" }],
+			},
+			{
+				number: 5,
+				title: "Success",
+				url: "",
+				state: "MERGED",
+				statusCheckRollup: [
+					{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" },
+					{ __typename: "StatusContext", state: "SUCCESS" },
+				],
+			},
+			{
+				number: 6,
+				title: "None",
+				url: "",
+				state: "CLOSED",
+				statusCheckRollup: [],
+			},
+		],
+		[
+			{ number: 1, title: "Fail checkrun", url: "", headRefOid: "h1" },
+			{ number: 7, title: "Open only", url: "", headRefOid: "h7" },
+		],
+	);
+	deepStrictEqual(snaps, [
+		{ number: 1, prState: "OPEN", ciState: "FAILURE", reviewVerdict: null, headSha: "h1" },
+		{ number: 2, prState: "OPEN", ciState: "FAILURE", reviewVerdict: null },
+		{ number: 3, prState: "OPEN", ciState: "PENDING", reviewVerdict: null },
+		{ number: 4, prState: "OPEN", ciState: "PENDING", reviewVerdict: null },
+		{ number: 5, prState: "MERGED", ciState: "SUCCESS", reviewVerdict: null },
+		{ number: 6, prState: "CLOSED", ciState: null, reviewVerdict: null },
+		{ number: 7, headSha: "h7" },
+	]);
 });
 
 console.log(failed === 0 ? "all green" : `${failed} failed`);
