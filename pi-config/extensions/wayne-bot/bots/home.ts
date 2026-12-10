@@ -12,6 +12,7 @@ import * as path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { claim, describeOwner, type WatchLease } from "pi-ext-m365/lease";
+import { startBoardAuto } from "../board/auto-child.ts";
 import { listenBell, type BellReply } from "../board/bell.ts";
 import { openBoard } from "../state/board.ts";
 import { drainWakes, wakeIdsInBranch } from "../board/wake.ts";
@@ -344,6 +345,7 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 	startWatcher(binding);
 	renderStatus();
 	flushBound();
+	startBoardAuto("sync");
 	try {
 		const { errors } = syncColleagues();
 		if (errors.length && !lastHomeError) reportError(errors.join("; "));

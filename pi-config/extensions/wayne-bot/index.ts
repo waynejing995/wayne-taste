@@ -27,6 +27,7 @@ import { isSetUp } from "./inbox/cli/setup.ts";
 import { storeForBot, type InboxStore } from "./inbox/cli/store.ts";
 import { contextInject } from "./inbox/context-inject.ts";
 import { dispatchPrompt } from "./inbox/dispatch-prompt.ts";
+import { registerChannelBoardListener } from "./board/auto-listener.ts";
 import { makeBoardTools } from "./mcp/board.ts";
 import { makeInboxTools } from "./mcp/inbox.ts";
 
@@ -97,6 +98,7 @@ function getHeartbeat(): Heartbeat {
 }
 
 export default function (pi: ExtensionAPI) {
+	registerChannelBoardListener();
 	const heartbeat = getHeartbeat();
 
 	const bindMainHome = (fallbackCtx?: ExtensionContext) => {
