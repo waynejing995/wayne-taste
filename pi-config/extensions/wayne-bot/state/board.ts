@@ -389,6 +389,19 @@ export function withCardSavepoint<T>(db: TxDb, label: string, fn: () => T): T | 
 	}
 }
 
+/** Runs `fn` in one `BEGIN IMMEDIATE … COMMIT` on `db`, for callers of the caller-transaction functions above; a throw rolls back and rethrows. */
+export function inImmediate<T>(db: DatabaseSync, fn: () => T): T {
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		const out = fn();
+		db.exec("COMMIT");
+		return out;
+	} catch (e) {
+		db.exec("ROLLBACK");
+		throw e;
+	}
+}
+
 export function createCard(
 	db: DatabaseSync,
 	bots: ReadonlySet<string>,

@@ -11,7 +11,7 @@ import { BotConfigError, botsRoot, listBots } from "../bots/registry.ts";
 import { type RingOutcome, ringBell } from "./bell.ts";
 import { drainInbound, reconcileAutoCards } from "../state/auto-cards.ts";
 import { withWrite } from "../state/db.ts";
-import { addComment, BoardError, CARD_KINDS, CARD_STATUSES, closeAutoCard, type CardKind, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, upsertAutoCard, wakeDelivered } from "../state/board.ts";
+import { addComment, BoardError, CARD_KINDS, CARD_STATUSES, closeAutoCard, type CardKind, type CardStatus, type Change, createCard, inImmediate, listCards, openBoard, showCard, updateCard, upsertAutoCard, wakeDelivered } from "../state/board.ts";
 
 const BUSY_TIMEOUT_MS = 5000;
 
@@ -266,19 +266,6 @@ function autoAuthor(p: Parsed, bots: ReadonlySet<string>): string {
 	return author;
 }
 
-/** `upsertAutoCard` and `closeAutoCard` are caller-transaction functions; the CLI owns their bare connection, so it opens the `BEGIN IMMEDIATE` they require [F4]. */
-function autoTx<T>(db: DatabaseSync, fn: () => T): T {
-	db.exec("BEGIN IMMEDIATE");
-	try {
-		const out = fn();
-		db.exec("COMMIT");
-		return out;
-	} catch (e) {
-		db.exec("ROLLBACK");
-		throw e;
-	}
-}
-
 function autoUpsert(p: Parsed): string {
 	const kind = kindOf(opt(p, "kind"));
 	const status = statusOf(opt(p, "status"));
@@ -294,7 +281,7 @@ function autoUpsert(p: Parsed): string {
 	const author = autoAuthor(p, bots);
 	const db = openWriter();
 	try {
-		const result = autoTx(db, () =>
+		const result = inImmediate(db, () =>
 			upsertAutoCard(db, author, {
 				sourceKey: key,
 				eventKey: event,
@@ -319,7 +306,7 @@ function autoClose(p: Parsed): string {
 	const author = autoAuthor(p, bots);
 	const db = openWriter();
 	try {
-		return autoTx(db, () => closeAutoCard(db, author, key)) ? `auto closed ${key}` : `auto unchanged ${key}`;
+		return inImmediate(db, () => closeAutoCard(db, author, key)) ? `auto closed ${key}` : `auto unchanged ${key}`;
 	} finally {
 		db.close();
 	}
