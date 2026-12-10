@@ -67,6 +67,15 @@ const prCard = (store, n) => cardsOf(store).find((c) => c.sourceKey === prKey(RE
 const prStatus = (store, n) => prCard(store, n)?.status ?? null;
 
 const snap = (number, o = {}) => ({ number, prState: "OPEN", ciState: "SUCCESS", reviewVerdict: "clean", headSha: "h1", ...o });
+/** Incoming blocker set ⊆ stored set on the same head — the dismissed-card stay rule [D22]. */
+const prSubsetCovered = (incomingKey, storedKey) => {
+	if (!storedKey) return false;
+	const at = incomingKey.lastIndexOf("@");
+	const storedAt = storedKey.lastIndexOf("@");
+	if (storedAt < 0 || storedKey.slice(storedAt + 1) !== incomingKey.slice(at + 1)) return false;
+	const stored = new Set(storedKey.slice(0, storedAt).split("+").filter(Boolean));
+	return incomingKey.slice(0, at).split("+").filter(Boolean).every((b) => stored.has(b));
+};
 const sync = (store, snaps) => syncPrSnapshots(store, REPO, snaps);
 
 const okJson = (data) => ({ code: 0, stdout: JSON.stringify(data), stderr: "" });
@@ -268,6 +277,54 @@ try {
 		strictEqual(prStatus(store, 70), "open", "a newly added blocker reopens");
 	});
 
+	await check("F3b: critical+FAILURE dismissed stays dismissed when CI turns SUCCESS on the same head", async (store) => {
+		const dismiss = () => {
+			const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: true });
+			try {
+				const card = listCards(db, { all: true }).find((c) => c.sourceKey === prKey(REPO, 71));
+				updateCard(db, new Set(["alfred"]), "alfred", card.id, { status: "dismissed" });
+			} finally {
+				db.close();
+			}
+		};
+
+		watchPr(store, REPO, 71, OWNER);
+		sync(store, [snap(71, { reviewVerdict: "critical", ciState: "FAILURE", headSha: "h1" })]);
+		strictEqual(prStatus(store, 71), "open");
+		strictEqual(prCard(store, 71).sourceEventKey, "critical+failing@h1");
+		dismiss();
+		strictEqual(prStatus(store, 71), "dismissed");
+
+		// CI clearing is a subset of the dismissed blocker set on the same head: stay dismissed, key unchanged.
+		sync(store, [snap(71, { reviewVerdict: "critical", ciState: "SUCCESS", headSha: "h1" })]);
+		strictEqual(prStatus(store, 71), "dismissed", "CI clearing on the same head must not reopen a dismissed card");
+		strictEqual(prCard(store, 71).sourceEventKey, "critical+failing@h1");
+
+		// Review clearing while CI still fails is the other subset: stay dismissed, key unchanged.
+		sync(store, [snap(71, { reviewVerdict: "clean", ciState: "FAILURE", headSha: "h1" })]);
+		strictEqual(prStatus(store, 71), "dismissed", "review clearing while CI fails must not reopen a dismissed card");
+		strictEqual(prCard(store, 71).sourceEventKey, "critical+failing@h1");
+
+		// The same blockers on a new head are a new episode and reopen.
+		sync(store, [snap(71, { reviewVerdict: "critical", ciState: "FAILURE", headSha: "h2" })]);
+		strictEqual(prStatus(store, 71), "open", "the same blockers on a new head reopen");
+
+		// A stored critical key dismissed, then both blockers on that head, is a new episode and reopens.
+		dismiss();
+		strictEqual(prStatus(store, 71), "dismissed");
+		strictEqual(prCard(store, 71).sourceEventKey, "critical+failing@h2");
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: true });
+		try {
+			const card = listCards(db, { all: true }).find((c) => c.sourceKey === prKey(REPO, 71));
+			db.prepare("UPDATE board_cards SET source_event_key = ? WHERE id = ?").run("critical@h1", card.id);
+		} finally {
+			db.close();
+		}
+		strictEqual(prCard(store, 71).sourceEventKey, "critical@h1");
+		sync(store, [snap(71, { reviewVerdict: "critical", ciState: "FAILURE", headSha: "h1" })]);
+		strictEqual(prStatus(store, 71), "open", "a blocker not in the stored set reopens");
+	});
+
 	await check("U26: fast-check snapshot sequences with row dones keep the card live exactly when open and blocked, unless dismissed in the episode", async (store) => {
 		const SNAP = fc.record({
 			prState: fc.constantFrom("OPEN", "OPEN", "OPEN", "MERGED", "CLOSED"),
@@ -306,7 +363,8 @@ try {
 						} else if (blocked) {
 							if (model.status === null) model = { status: "open", key: blockKey };
 							else if (model.status === "open") model.key = blockKey;
-							else if (model.key !== blockKey) model = { status: "open", key: blockKey };
+							else if (model.status === "done" && model.key !== blockKey) model = { status: "open", key: blockKey };
+							else if (model.status === "dismissed" && !prSubsetCovered(blockKey, model.key)) model = { status: "open", key: blockKey };
 						} else if (model.status === "open") {
 							model = { status: "done", key: clearKey };
 						} else if (model.status === "done" && model.key !== clearKey) {

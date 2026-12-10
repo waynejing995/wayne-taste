@@ -52,12 +52,28 @@ export interface PrCardSnapshot {
 	owner: string;
 }
 
+/** Whether a stored PR episode key covers `eventKey`: same `@head`, and every blocker of `eventKey` is in the stored set [D22]. */
+function prEpisodeCoveredBy(eventKey: string): (storedKey: string) => boolean {
+	const at = eventKey.lastIndexOf("@");
+	const head = eventKey.slice(at + 1);
+	const incoming = new Set(eventKey.slice(0, at).split("+").filter(Boolean));
+	return (storedKey) => {
+		const storedAt = storedKey.lastIndexOf("@");
+		if (storedAt < 0 || storedKey.slice(storedAt + 1) !== head) return false;
+		const stored = new Set(storedKey.slice(0, storedAt).split("+").filter(Boolean));
+		for (const blocker of incoming) if (!stored.has(blocker)) return false;
+		return true;
+	};
+}
+
 /**
  * The card action one PR snapshot implies [R6, D8, D17, D22]: MERGED or CLOSED closes; a critical review or a failing CI
  * opens (kind review when critical, else alert); otherwise the card closes with a clear key. The upsert event key is
  * the active blocker set plus the head — `critical@<head>`, `failing@<head>`, `critical+failing@<head>` — so benign
  * same-head progress (CI turning green, a stale verdict) is the same episode and never reopens a dismissed card [D22].
- * The close key is `clear@<head>`, so a later blocker on the same head reads as a new episode [D17]. A null head reads as `-`.
+ * `coveredBy` keeps a dismissed card dismissed when the incoming blocker set is a subset of the stored set on that
+ * same head; a new head or an added blocker is not covered and reopens. The close key is `clear@<head>`, so a later
+ * blocker on the same head reads as a new episode [D17]. A null head reads as `-`.
  */
 export function prCardAction(bot: string, repo: string, snap: PrCardSnapshot): { close: string } | { upsert: AutoCardSpec } {
 	const verdict = snap.reviewVerdict ?? "-";
@@ -71,10 +87,11 @@ export function prCardAction(bot: string, repo: string, snap: PrCardSnapshot): {
 	const ref = `${repo}#${snap.number}`;
 	const blockers = [critical ? "critical review" : undefined, failing ? "CI failing" : undefined].filter(Boolean).join(", ");
 	const episode = [critical ? "critical" : undefined, failing ? "failing" : undefined].filter(Boolean).join("+");
+	const eventKey = `${episode}@${head}`;
 	return {
 		upsert: {
 			sourceKey: prKey(repo, snap.number),
-			eventKey: `${episode}@${head}`,
+			eventKey,
 			title: `${ref}: ${blockers}`,
 			kind: critical ? "review" : "alert",
 			status: "open",
@@ -83,6 +100,7 @@ export function prCardAction(bot: string, repo: string, snap: PrCardSnapshot): {
 			prRef: ref,
 			agentName: snap.owner,
 			refresh: true,
+			coveredBy: prEpisodeCoveredBy(eventKey),
 		},
 	};
 }

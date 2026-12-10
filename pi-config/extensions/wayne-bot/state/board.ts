@@ -56,6 +56,12 @@ export interface AutoCardSpec {
 	agentName?: string;
 	prRef?: string;
 	refresh?: boolean;
+	/**
+	 * When set, a `dismissed` card whose stored key this covers stays dismissed (`ignored`, nothing written).
+	 * A `done` card never consults it. PR specs set it so a subset of the dismissed blockers on the same head
+	 * is not a new episode [D22].
+	 */
+	coveredBy?: (storedKey: string) => boolean;
 }
 
 export type AutoCardOutcome = "created" | "kept" | "refreshed" | "reopened" | "ignored";
@@ -316,6 +322,10 @@ export function upsertAutoCard(
 	}
 
 	if (spec.eventKey === current.sourceEventKey) return { id: current.id, outcome: "ignored" };
+	// A dismissed card can name a blocker set. A subset of that set on the same head is the same episode [D22].
+	if (current.status === "dismissed" && current.sourceEventKey !== null && spec.coveredBy?.(current.sourceEventKey)) {
+		return { id: current.id, outcome: "ignored" };
+	}
 
 	if (spec.refresh) {
 		db.prepare("UPDATE board_cards SET status = ?, kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
@@ -586,24 +596,30 @@ export interface PrShownSnapshot {
 }
 
 /**
- * The one `pr_watches` row shown for `(repo, number)`, across all bots: the richest synced row, except that the
- * newest synced MERGED/CLOSED row wins while it is not older than the richest row — a sparse merged poll from one
- * bot must close the card a rich open row from another bot holds open, while a newer open row stays shown. The card
+ * The one `pr_watches` row shown for `(repo, number)`, across all bots. Lifecycle is the `pr_state` of the newest
+ * synced row with a non-null `pr_state`: MERGED or CLOSED selects that row, so a sparse merged poll closes the card
+ * a rich open row holds open. Otherwise the richest row whose `pr_state` is NULL or not MERGED/CLOSED is shown — a
+ * terminal row never overrides a newer OPEN row. With no non-null `pr_state`, the richest row is shown. The card
  * `pr:<repo>#<n>` is global, so every reader and writer of its state goes through this one selection.
  */
 export function prSnapshotFor(db: TxDb, repo: string, number: number): PrShownSnapshot | undefined {
-	const richest = db
+	const cols = "pr_state, ci_state, review_verdict, head_sha, owner, bot_slug, synced_at";
+	const lifecycle = db
 		.prepare(
-			`SELECT pr_state, ci_state, review_verdict, head_sha, owner, bot_slug, synced_at FROM pr_watches WHERE repo = ? AND number = ? ORDER BY synced_at IS NULL, (ci_state IS NULL AND review_verdict IS NULL), synced_at DESC, closed_at IS NOT NULL LIMIT 1`,
+			`SELECT ${cols} FROM pr_watches WHERE repo = ? AND number = ? AND pr_state IS NOT NULL AND synced_at IS NOT NULL ORDER BY synced_at DESC, bot_slug LIMIT 1`,
 		)
 		.get(repo, number) as Row | undefined;
-	if (!richest) return undefined;
-	const terminal = db
-		.prepare(
-			`SELECT pr_state, ci_state, review_verdict, head_sha, owner, bot_slug, synced_at FROM pr_watches WHERE repo = ? AND number = ? AND pr_state IN ('MERGED', 'CLOSED') AND synced_at IS NOT NULL ORDER BY synced_at DESC, bot_slug LIMIT 1`,
-		)
-		.get(repo, number) as Row | undefined;
-	const row = terminal && (richest.synced_at === null || String(terminal.synced_at) >= String(richest.synced_at)) ? terminal : richest;
+	const terminal = lifecycle?.pr_state === "MERGED" || lifecycle?.pr_state === "CLOSED";
+	const row = terminal
+		? lifecycle
+		: (db
+				.prepare(
+					lifecycle
+						? `SELECT ${cols} FROM pr_watches WHERE repo = ? AND number = ? AND (pr_state IS NULL OR pr_state NOT IN ('MERGED', 'CLOSED')) ORDER BY synced_at IS NULL, (ci_state IS NULL AND review_verdict IS NULL), synced_at DESC, closed_at IS NOT NULL LIMIT 1`
+						: `SELECT ${cols} FROM pr_watches WHERE repo = ? AND number = ? ORDER BY synced_at IS NULL, (ci_state IS NULL AND review_verdict IS NULL), synced_at DESC, closed_at IS NOT NULL LIMIT 1`,
+				)
+				.get(repo, number) as Row | undefined);
+	if (!row) return undefined;
 	return {
 		prState: row.pr_state,
 		ciState: row.ci_state,

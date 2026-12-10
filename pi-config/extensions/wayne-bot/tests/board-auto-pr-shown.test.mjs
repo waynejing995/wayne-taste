@@ -21,7 +21,7 @@ delete process.env.WAYNE_BOT_INBOX;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
-const { openBoard, listCards } = await jiti.import("../state/board.ts");
+const { openBoard, listCards, prSnapshotFor } = await jiti.import("../state/board.ts");
 const { prKey, reconcileAutoCards } = await jiti.import("../state/auto-cards.ts");
 const { syncPrSnapshots, watchPr } = await jiti.import("../state/watches.ts");
 
@@ -84,6 +84,49 @@ try {
 		syncAt(traceDev, [snap(62, { prState: "MERGED", ciState: null, reviewVerdict: null, headSha: null })], 11);
 		const card = prCard(alfred, 62);
 		strictEqual(card?.status, "done", "the newer sparse MERGED row closes the card");
+	});
+
+	await check("F7c: old rich CLOSED + newer sparse OPEN keeps the PR open", (alfred, traceDev) => {
+		watchPr(alfred, REPO, 64, OWNER);
+		watchPr(traceDev, REPO, 64, OWNER);
+		syncAt(alfred, [snap(64, { prState: "CLOSED", ciState: "FAILURE", reviewVerdict: "critical" })], 11);
+		strictEqual(prStatus(alfred, 64), null, "a terminal row alone writes no card");
+
+		// The OPEN row is sparse and newer: lifecycle follows it, so the older rich CLOSED row must not be shown.
+		syncAt(traceDev, [snap(64, { prState: "OPEN", ciState: null, reviewVerdict: null, headSha: null })], 12);
+		strictEqual(prStatus(alfred, 64), null, "a newer sparse OPEN row writes no card");
+		const db = openBoard({ root: alfred.root, busyTimeoutMs: 5000, create: false });
+		try {
+			const shown = prSnapshotFor(db, REPO, 64);
+			strictEqual(shown?.prState, "OPEN", "the newer sparse OPEN row is the lifecycle; the older rich CLOSED row is not shown");
+			strictEqual(shown.botSlug, "trace-dev");
+		} finally {
+			db.close();
+		}
+	});
+
+	await check("F7c: rich OPEN t10 + sparse CLOSED t11 + sparse OPEN t12 shows the rich OPEN row", (alfred, traceDev, botsDir) => {
+		const inboxC = join(botsDir, "..", "inbox-c");
+		mkdirSync(inboxC, { recursive: true });
+		writeFileSync(join(inboxC, "rules.yaml"), RULES);
+		makeBot(botsDir, "engai", { inbox: inboxC });
+		const engai = openStore(inboxC, "engai", botsDir);
+		watchPr(alfred, REPO, 65, OWNER);
+		watchPr(traceDev, REPO, 65, OWNER);
+		watchPr(engai, REPO, 65, OWNER);
+		syncAt(alfred, [snap(65, { ciState: "FAILURE", reviewVerdict: "critical" })], 10);
+		strictEqual(prStatus(alfred, 65), "open", "the rich OPEN row opens the card");
+		strictEqual(prCard(alfred, 65).owner, "alfred");
+
+		syncAt(traceDev, [snap(65, { prState: "CLOSED", ciState: null, reviewVerdict: null, headSha: null })], 11);
+		strictEqual(prStatus(alfred, 65), "done", "the newer sparse CLOSED row closes the card while it is the latest lifecycle");
+
+		// A still-newer sparse OPEN row means the PR is open again: the rich OPEN row is shown, not CLOSED t11.
+		syncAt(engai, [snap(65, { prState: "OPEN", ciState: null, reviewVerdict: null, headSha: null })], 12);
+		const card = prCard(alfred, 65);
+		strictEqual(card?.status, "open", "the newer OPEN row keeps the rich OPEN snapshot shown");
+		strictEqual(card.owner, "alfred", "the shown row is the rich OPEN row, not the sparse CLOSED row");
+		strictEqual(card.kind, "review", "the shown row keeps the rich OPEN review verdict");
 	});
 
 	await check("F7c: a newer OPEN row after an older CLOSED row keeps the PR open", (alfred, traceDev) => {
