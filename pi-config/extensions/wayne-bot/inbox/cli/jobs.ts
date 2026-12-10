@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
+import { scheduleBoard } from "../../state/auto-cards.ts";
 import { assertNoStrayRuntime } from "../../state/legacy-import.ts";
 import { readLive, withRows } from "../../state/rows.ts";
 import { claimFire, patchRunState, pickRunState, releaseFire, RUN_FIELDS, runStates, type RunState } from "../../state/schedule.ts";
@@ -53,6 +54,8 @@ export interface Job {
 	timeout?: number;
 	/** A successful fire records no ledger row (only `last`); a failure still does. For watchers that add their own rows. */
 	quiet?: boolean;
+	/** Board card kind (`decision` or `routine`) for live schedule rows emitted by this job. */
+	board?: string;
 	/** prompt only: the tools the headless agent may use (`--tools`); default all. */
 	tools?: string[];
 	next_fire?: string;
@@ -545,12 +548,18 @@ function recordGaps(store: InboxStore, out: Outcome): void {
 }
 
 /** One ledger row for this fire; recordDirect dedups by key, so the same fire writes one row. A quiet job's success writes none. */
-function record(store: InboxStore, job: Job, fire: string, out: Outcome): string {
+function record(store: InboxStore, job: Job, fire: string, out: Outcome, board?: "decision" | "routine"): string {
 	const fail = out.status === "fail";
 	if (job.quiet && !fail) return `quiet ${job.name}:${fire}`;
 	const subject = (fail ? `${job.name} ${fire} FAILED` : `${job.name} ${fire}`).slice(0, 200);
 	recordGaps(store, out);
-	recordDirect(store, "schedule", out.action, `${job.name}:${fire}`, subject, "schedule", (out.error ?? out.text).slice(0, 4000), "", job.owner || "wayne");
+	const card =
+		board === "decision"
+			? { kind: "decision" as const, status: "waiting" as const }
+			: board === "routine"
+				? { kind: "routine" as const, status: "working" as const }
+				: undefined;
+	recordDirect(store, "schedule", out.action, `${job.name}:${fire}`, subject, "schedule", (out.error ?? out.text).slice(0, 4000), "", job.owner || "wayne", card);
 	return `${out.action} ${job.name}:${fire}`;
 }
 
@@ -573,6 +582,12 @@ function advance(job: Job, at: Date, out: Outcome, base: Date = at): void {
 
 /** Record the outcome and advance `job`. The caller holds the rules lock and has checked the fire. */
 function settleLocked(store: InboxStore, job: Job, fire: string, at: Date, out: Outcome, base: Date = at): string {
+	let board: "decision" | "routine" | undefined;
+	try {
+		board = scheduleBoard(job);
+	} catch (e) {
+		out = failed(e);
+	}
 	const expectedNext = job.next_fire;
 	const next: Job = structuredClone(job);
 	let line: string;
@@ -606,7 +621,7 @@ function settleLocked(store: InboxStore, job: Job, fire: string, at: Date, out: 
 		delete next.incident_row;
 		line = recordDirect(store, "recovered", "notify", `${next.name}:${fire}`, `${next.name} recovered`, "schedule", "", "", next.owner || "wayne");
 	} else {
-		line = record(store, next, fire, out);
+		line = record(store, next, fire, out, board);
 	}
 	advance(next, at, out, base);
 	const state = pickRunState(next);

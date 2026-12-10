@@ -4,7 +4,7 @@
  * rowTx applies this mapping at its write boundaries [D7].
  */
 import type { AgentEntry } from "../inbox/cli/agents.ts";
-import type { Row } from "../inbox/cli/ledger.ts";
+import { InboxError, type Row } from "../inbox/cli/ledger.ts";
 import type { AutoCardSpec } from "./board.ts";
 
 /** One inbox row's card: `inbox-row:<bot>:<id>`, live and archived rows alike. */
@@ -51,4 +51,11 @@ export function agentCardSpec(bot: string, entry: AgentEntry): AutoCardSpec {
 		owner: bot,
 		agentName: entry.name,
 	};
+}
+
+/** Validate a schedule job's optional `board` tag: `decision` or `routine` when set, else InboxError [D11, R7]. */
+export function scheduleBoard(job: { name: string; board?: unknown }): "decision" | "routine" | undefined {
+	if (job.board === undefined) return undefined;
+	if (job.board === "decision" || job.board === "routine") return job.board;
+	throw new InboxError(`schedule ${job.name}: board must be decision or routine, got ${String(job.board)}`);
 }
