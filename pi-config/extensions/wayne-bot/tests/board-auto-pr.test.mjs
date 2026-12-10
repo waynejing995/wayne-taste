@@ -236,6 +236,38 @@ try {
 		strictEqual(prStatus(store, 42), "done", "a full clean snapshot from either bot closes it");
 	});
 
+	await check("F3: critical+PENDING dismissed stays dismissed when CI turns SUCCESS on the same head", async (store) => {
+		const dismiss = () => {
+			const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: true });
+			try {
+				const card = listCards(db, { all: true }).find((c) => c.sourceKey === prKey(REPO, 70));
+				updateCard(db, new Set(["alfred"]), "alfred", card.id, { status: "dismissed" });
+			} finally {
+				db.close();
+			}
+		};
+
+		watchPr(store, REPO, 70, OWNER);
+		sync(store, [snap(70, { reviewVerdict: "critical", ciState: "PENDING", headSha: "h1" })]);
+		strictEqual(prStatus(store, 70), "open");
+		dismiss();
+		strictEqual(prStatus(store, 70), "dismissed");
+
+		// CI finishing green is benign progress in the same blocker episode: the event key does not change, so the dismissed card stays dismissed.
+		sync(store, [snap(70, { reviewVerdict: "critical", ciState: "SUCCESS", headSha: "h1" })]);
+		strictEqual(prStatus(store, 70), "dismissed", "same-head CI progress must not reopen a dismissed card");
+
+		// A new head is a new episode and reopens.
+		sync(store, [snap(70, { reviewVerdict: "critical", ciState: "SUCCESS", headSha: "h2" })]);
+		strictEqual(prStatus(store, 70), "open", "a new head reopens");
+
+		// A newly added blocker on the same head is a new episode too and reopens.
+		dismiss();
+		strictEqual(prStatus(store, 70), "dismissed");
+		sync(store, [snap(70, { reviewVerdict: "critical", ciState: "FAILURE", headSha: "h2" })]);
+		strictEqual(prStatus(store, 70), "open", "a newly added blocker reopens");
+	});
+
 	await check("U26: fast-check snapshot sequences with row dones keep the card live exactly when open and blocked, unless dismissed in the episode", async (store) => {
 		const SNAP = fc.record({
 			prState: fc.constantFrom("OPEN", "OPEN", "OPEN", "MERGED", "CLOSED"),
@@ -263,10 +295,10 @@ try {
 						let state = op.snap.prState;
 						if (terminal) state = terminal;
 						else if (state !== "OPEN") terminal = state;
-						const verdict = op.snap.verdict ?? "-";
-						const ci = op.snap.ci ?? "-";
-						const blockKey = `${verdict}/${ci}@${op.snap.head}`;
-						const clearKey = `clear/${blockKey}`;
+						// The episode key is the active blocker set plus the head [D22]; clear is the same shape without blockers.
+						const blockers = [op.snap.verdict === "critical" ? "critical" : null, op.snap.ci === "FAILURE" ? "failing" : null].filter(Boolean).join("+");
+						const blockKey = `${blockers}@${op.snap.head}`;
+						const clearKey = `clear@${op.snap.head}`;
 						const blocked = op.snap.verdict === "critical" || op.snap.ci === "FAILURE";
 						sync(store, [snap(n, { prState: state, ciState: op.snap.ci, reviewVerdict: op.snap.verdict, headSha: op.snap.head })]);
 						if (state !== "OPEN") {
@@ -277,7 +309,9 @@ try {
 							else if (model.key !== blockKey) model = { status: "open", key: blockKey };
 						} else if (model.status === "open") {
 							model = { status: "done", key: clearKey };
-						} else if (model.status !== null && model.key !== clearKey) {
+						} else if (model.status === "done" && model.key !== clearKey) {
+							// A clear records its key only on a done card (the same blocker on the same head reopens [D17]);
+							// a dismissed card keeps its episode key, so what was dismissed never reads as new [D22].
 							model.key = clearKey;
 						}
 					} else if (op.t === "dismiss") {

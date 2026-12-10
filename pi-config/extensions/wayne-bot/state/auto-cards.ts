@@ -8,8 +8,8 @@ import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { InboxError, type Row } from "../inbox/cli/ledger.ts";
 import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
-import { closeAutoCard, prSnapshotFor, upsertAutoCard, type AutoCardOutcome, type AutoCardSpec, type TxDb } from "./board.ts";
-import { withRead, withWrite, type SqliteDb } from "./db.ts";
+import { closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type TxDb } from "./board.ts";
+import { SCHEMA_VERSION, withRead, withWrite, type SqliteDb } from "./db.ts";
 import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 
 /** One inbox row's card: `inbox-row:<bot>:<id>`, live and archived rows alike. */
@@ -53,25 +53,28 @@ export interface PrCardSnapshot {
 }
 
 /**
- * The card action one PR snapshot implies [R6, D8, D17]: MERGED or CLOSED closes; a critical review or a failing CI
- * opens (kind review when critical, else alert); otherwise the card closes with a clear key, so a later blocker on
- * the same head reads as a new episode. A null field reads as `-` in every key.
+ * The card action one PR snapshot implies [R6, D8, D17, D22]: MERGED or CLOSED closes; a critical review or a failing CI
+ * opens (kind review when critical, else alert); otherwise the card closes with a clear key. The upsert event key is
+ * the active blocker set plus the head — `critical@<head>`, `failing@<head>`, `critical+failing@<head>` — so benign
+ * same-head progress (CI turning green, a stale verdict) is the same episode and never reopens a dismissed card [D22].
+ * The close key is `clear@<head>`, so a later blocker on the same head reads as a new episode [D17]. A null head reads as `-`.
  */
 export function prCardAction(bot: string, repo: string, snap: PrCardSnapshot): { close: string } | { upsert: AutoCardSpec } {
 	const verdict = snap.reviewVerdict ?? "-";
 	const ci = snap.ciState ?? "-";
 	const head = snap.headSha ?? "-";
-	const clear = { close: `clear/${verdict}/${ci}@${head}` };
+	const clear = { close: `clear@${head}` };
 	if (snap.prState === "MERGED" || snap.prState === "CLOSED") return clear;
 	const critical = snap.reviewVerdict === "critical";
 	const failing = snap.ciState === "FAILURE";
 	if (!critical && !failing) return clear;
 	const ref = `${repo}#${snap.number}`;
 	const blockers = [critical ? "critical review" : undefined, failing ? "CI failing" : undefined].filter(Boolean).join(", ");
+	const episode = [critical ? "critical" : undefined, failing ? "failing" : undefined].filter(Boolean).join("+");
 	return {
 		upsert: {
 			sourceKey: prKey(repo, snap.number),
-			eventKey: `${verdict}/${ci}@${head}`,
+			eventKey: `${episode}@${head}`,
 			title: `${ref}: ${blockers}`,
 			kind: critical ? "review" : "alert",
 			status: "open",
@@ -169,21 +172,19 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 	const run = (db: SqliteDb): string[] => {
 		const plans: Planned[] = [];
 		const live = new Map<string, Set<string>>();
-		for (const row of db.prepare("SELECT bot_slug, id, key, subject, tag, link, archived FROM inbox_rows").all()) {
+		for (const row of db.prepare("SELECT bot_slug, id, key, subject, tag, link FROM inbox_rows WHERE archived = 0").all()) {
 			const bot = String(row.bot_slug);
 			const id = String(row.id);
-			if (Number(row.archived) === 0) {
-				const ids = live.get(bot) ?? new Set<string>();
-				ids.add(id);
-				live.set(bot, ids);
-				const spec = rowCardSpec(
-					bot,
-					id,
-					{ subject: String(row.subject), tag: String(row.tag), link: String(row.link) },
-					scheduleExplicit(tags, bot, String(row.key)),
-				);
-				if (spec) plans.push({ op: "upsert", key: spec.sourceKey, apply: (tx) => upsertAutoCard(tx, bot, spec) });
-			}
+			const ids = live.get(bot) ?? new Set<string>();
+			ids.add(id);
+			live.set(bot, ids);
+			const spec = rowCardSpec(
+				bot,
+				id,
+				{ subject: String(row.subject), tag: String(row.tag), link: String(row.link) },
+				scheduleExplicit(tags, bot, String(row.key)),
+			);
+			if (spec) plans.push({ op: "upsert", key: spec.sourceKey, apply: (tx) => upsertAutoCard(tx, bot, spec) });
 		}
 		const watched = new Set<string>();
 		for (const row of db.prepare("SELECT bot_slug, name, body FROM agent_watches ORDER BY bot_slug, ord").all()) {
@@ -197,12 +198,16 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 				plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, bot, spec) });
 			}
 		}
-		for (const card of db.prepare("SELECT source_key, owner FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')").all()) {
-			const key = String(card.source_key);
-			const [, bot, id] = key.split(":");
-			const stale = key.startsWith("inbox-row:") ? !live.get(bot)?.has(id) : !watched.has(key);
-			// Author is the bot the key names, not the current owner: a human who took the card is still woken [D15].
-			if (stale) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
+		// A pre-v3 file has no `source_key` column and no keyed cards, so no card is stale; a read must not migrate, so the
+		// stale-card scan waits for the writer's migration [F1].
+		if (Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION) {
+			for (const card of db.prepare("SELECT source_key, owner FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')").all()) {
+				const key = String(card.source_key);
+				const [, bot, id] = key.split(":");
+				const stale = key.startsWith("inbox-row:") ? !live.get(bot)?.has(id) : !watched.has(key);
+				// Author is the bot the key names, not the current owner: a human who took the card is still woken [D15].
+				if (stale) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
+			}
 		}
 		// The card is global: one plan per distinct PR, decided by the PR's shown row across all bots, so one bot's sparse row cannot close what another bot's rich row keeps open [D20].
 		for (const row of db.prepare("SELECT DISTINCT repo, number FROM pr_watches").all()) {
@@ -224,7 +229,9 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 		if (opts.dryRun) return plans.map((p) => planLine(true, p.op, p.key));
 		const lines: string[] = [];
 		for (const p of plans) {
-			const result = p.apply(db);
+			// One plan's card write rolls back alone when it fails, so the rest of the pass still lands; the failure is logged [F7a].
+			const result = withCardSavepoint(db, p.key, () => p.apply(db));
+			if (result === undefined) continue;
 			if (p.op === "close" && result === false) continue;
 			if (p.op === "upsert" && typeof result === "object" && (result.outcome === "kept" || result.outcome === "ignored")) continue;
 			lines.push(planLine(false, p.op, p.key, result));
@@ -258,32 +265,39 @@ export function channelCardAction(e: InboundBody): { close: string } | { upsert:
 	};
 }
 
-/** Apply one inbound row and delete it in the caller's transaction. The author must be an existing bot. */
-function applyInbound(db: SqliteDb, bots: ReadonlySet<string>, id: string, body: InboundBody): string {
+/**
+ * Apply one inbound row and delete it in the caller's transaction. The delete runs first and claims the row: a
+ * drainer holding a stale list whose row another drainer already took changes nothing and returns no line [F7b].
+ * The author must be an existing bot.
+ */
+export function applyInbound(db: SqliteDb, bots: ReadonlySet<string>, id: string, body: InboundBody): string | undefined {
+	if (db.prepare("DELETE FROM board_inbound WHERE id = ?").run(id).changes === 0) return undefined;
 	if (!bots.has(body.author)) throw new InboxError(`author ${body.author} is not a bot`);
 	const action = channelCardAction(body);
 	const key = threadKey(body.channelId, body.rootId);
-	const line =
-		"close" in action
-			? planLine(false, "close", key, closeAutoCard(db, body.author, key))
-			: planLine(false, "upsert", key, upsertAutoCard(db, body.author, action.upsert));
-	db.prepare("DELETE FROM board_inbound WHERE id = ?").run(id);
-	return line;
+	return "close" in action
+		? planLine(false, "close", key, closeAutoCard(db, body.author, key))
+		: planLine(false, "upsert", key, upsertAutoCard(db, body.author, action.upsert));
 }
 
 /**
  * Apply each `board_inbound` row in id order, one transaction per row: the card write and the delete commit together.
- * A row whose apply throws is logged and stays; later rows still apply [D19].
+ * A row whose apply throws is logged and stays; later rows still apply [D19]. A row another drainer already took
+ * applies nothing and prints no line [F7b]; a pre-v3 file has no `board_inbound` table, and a read must not migrate,
+ * so it drains nothing [F1].
  */
 export function drainInbound(root: string): string[] {
 	const bots = new Set(listBots(root).flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
 	const rows = withRead(root, [] as Array<{ id: string; body: string }>, (db) =>
-		db.prepare("SELECT id, body FROM board_inbound ORDER BY id").all().map((r) => ({ id: String(r.id), body: String(r.body) })),
+		Number(db.prepare("PRAGMA user_version").get()?.user_version) < SCHEMA_VERSION
+			? []
+			: db.prepare("SELECT id, body FROM board_inbound ORDER BY id").all().map((r) => ({ id: String(r.id), body: String(r.body) })),
 	);
 	const lines: string[] = [];
 	for (const row of rows) {
 		try {
-			lines.push(withWrite(root, (db) => applyInbound(db, bots, row.id, JSON.parse(row.body) as InboundBody)));
+			const line = withWrite(root, (db) => applyInbound(db, bots, row.id, JSON.parse(row.body) as InboundBody));
+			if (line !== undefined) lines.push(line);
 		} catch (e) {
 			console.error(`wayne-bot: inbound ${row.id} failed: ${e instanceof Error ? e.message : String(e)}`);
 		}

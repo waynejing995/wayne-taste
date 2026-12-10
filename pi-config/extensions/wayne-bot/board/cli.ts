@@ -10,6 +10,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { BotConfigError, botsRoot, listBots } from "../bots/registry.ts";
 import { type RingOutcome, ringBell } from "./bell.ts";
 import { drainInbound, reconcileAutoCards } from "../state/auto-cards.ts";
+import { withWrite } from "../state/db.ts";
 import { addComment, BoardError, CARD_KINDS, CARD_STATUSES, closeAutoCard, type CardKind, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, upsertAutoCard, wakeDelivered } from "../state/board.ts";
 
 const BUSY_TIMEOUT_MS = 5000;
@@ -265,6 +266,19 @@ function autoAuthor(p: Parsed, bots: ReadonlySet<string>): string {
 	return author;
 }
 
+/** `upsertAutoCard` and `closeAutoCard` are caller-transaction functions; the CLI owns their bare connection, so it opens the `BEGIN IMMEDIATE` they require [F4]. */
+function autoTx<T>(db: DatabaseSync, fn: () => T): T {
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		const out = fn();
+		db.exec("COMMIT");
+		return out;
+	} catch (e) {
+		db.exec("ROLLBACK");
+		throw e;
+	}
+}
+
 function autoUpsert(p: Parsed): string {
 	const kind = kindOf(opt(p, "kind"));
 	const status = statusOf(opt(p, "status"));
@@ -280,16 +294,18 @@ function autoUpsert(p: Parsed): string {
 	const author = autoAuthor(p, bots);
 	const db = openWriter();
 	try {
-		const result = upsertAutoCard(db, author, {
-			sourceKey: key,
-			eventKey: event,
-			title,
-			kind,
-			status,
-			owner: author,
-			summary: opt(p, "summary"),
-			links: linksOf(p) ?? [],
-		});
+		const result = autoTx(db, () =>
+			upsertAutoCard(db, author, {
+				sourceKey: key,
+				eventKey: event,
+				title,
+				kind,
+				status,
+				owner: author,
+				summary: opt(p, "summary"),
+				links: linksOf(p) ?? [],
+			}),
+		);
 		return `auto ${result.outcome} #${result.id} ${key}`;
 	} finally {
 		db.close();
@@ -303,7 +319,7 @@ function autoClose(p: Parsed): string {
 	const author = autoAuthor(p, bots);
 	const db = openWriter();
 	try {
-		return closeAutoCard(db, author, key) ? `auto closed ${key}` : `auto unchanged ${key}`;
+		return autoTx(db, () => closeAutoCard(db, author, key)) ? `auto closed ${key}` : `auto unchanged ${key}`;
 	} finally {
 		db.close();
 	}
@@ -312,6 +328,8 @@ function autoClose(p: Parsed): string {
 function autoSync(p: Parsed): string {
 	const root = botsRoot();
 	const dryRun = opt(p, "dry-run") !== undefined;
+	// The writer migrates the file first, so a pre-v3 file is drained and reconciled as v3, never read as missing tables [F1].
+	if (!dryRun) withWrite(root, () => {});
 	const drained = dryRun ? [] : drainInbound(root);
 	return [...drained, ...reconcileAutoCards(root, { dryRun })].join("\n");
 }

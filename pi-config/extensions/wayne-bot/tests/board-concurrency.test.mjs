@@ -157,6 +157,41 @@ try {
 			db.close();
 		}
 	});
+	await check("F4: 8 concurrent bin/board auto upsert on one key exit 0, leave one card and one created event", async () => {
+		const root = join(tmp, "f4");
+		mkdirSync(root, { recursive: true });
+		const seeded = spawnSync(BOT, ["new", "a"], { encoding: "utf8", env: { ...env, WAYNE_BOTS_DIR: root } });
+		strictEqual(seeded.status, 0, `bin/bot new a: ${seeded.stderr}`);
+		const jiti = createJiti(import.meta.url, { interopDefault: true });
+		const { openBoard } = await jiti.import("../state/board.ts");
+		// Create the file first, so the race under test is the upsert read-then-insert, not the first open.
+		openBoard({ root, busyTimeoutMs: 5000, create: true }).close();
+
+		const args = ["auto", "upsert", "--key", "teams-thread:c:r", "--event", "r", "--title", "Need a call", "--kind", "alert", "--status", "open", "--author", "a"];
+		const child = () =>
+			new Promise((resolve, reject) => {
+				const c = spawn(BOARD, args, { env: { ...env, WAYNE_BOTS_DIR: root } });
+				let stdout = "";
+				let stderr = "";
+				c.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
+				c.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+				c.on("error", reject);
+				c.on("close", (status) => resolve({ status, stdout, stderr }));
+			});
+		const results = await Promise.all(Array.from({ length: 8 }, child));
+		for (const [i, r] of results.entries()) strictEqual(r.status, 0, `child ${i} exited ${r.status}: ${r.stderr}`);
+		// The transaction serializes the read-then-insert: one creator, seven keepers, never a UNIQUE crash.
+		const outcomes = results.flatMap((r) => r.stdout.trim().split("\n").filter(Boolean));
+		strictEqual(outcomes.filter((l) => l.startsWith("auto created ")).length, 1, outcomes.join("; "));
+		strictEqual(outcomes.filter((l) => l.startsWith("auto kept ")).length, 7, outcomes.join("; "));
+
+		const db = openBoard({ root, busyTimeoutMs: 5000, create: false });
+		try {
+			strictEqual(Number(db.prepare("SELECT COUNT(*) AS n FROM board_cards WHERE source_key = ?").get("teams-thread:c:r").n), 1, "one card per source key");
+		} finally {
+			db.close();
+		}
+	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

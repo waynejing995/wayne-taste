@@ -26,9 +26,9 @@ delete process.env.WAYNE_BOT;
 delete process.env.WAYNE_BOT_INBOX;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { reconcileAutoCards, drainInbound, threadKey } = await jiti.import("../state/auto-cards.ts");
+const { applyInbound, drainInbound, reconcileAutoCards, threadKey } = await jiti.import("../state/auto-cards.ts");
 const { openBoard, listCards, upsertAutoCard, closeAutoCard, createCard, updateCard } = await jiti.import("../state/board.ts");
-const { openState, stateDbPath } = await jiti.import("../state/db.ts");
+const { MIGRATE_V2, SCHEMA_V1, openState, stateDbPath, withWrite } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 
 const BOTS = new Set(["alfred", "trace-dev", "engai"]);
@@ -153,6 +153,37 @@ function inboundLeft(root) {
 	} finally {
 		db.close();
 	}
+}
+
+/** The file's `user_version`, read through a read-only connection so the fixture stays untouched. */
+function userVersion(root) {
+	const db = openSqlite(stateDbPath(root), { readOnly: true });
+	try {
+		return Number(db.prepare("PRAGMA user_version").get()?.user_version);
+	} finally {
+		db.close();
+	}
+}
+
+/** A v2 state file with one live ask-wayne row, one open legacy card and one blocked PR watch, built the way tests/state-migrate-v3.test.mjs builds v2. */
+function buildV2Root(root) {
+	mkdirSync(root, { recursive: true });
+	seedBot(root, "alfred");
+	const db = openSqlite(stateDbPath(root));
+	db.exec("PRAGMA foreign_keys=OFF");
+	db.exec(SCHEMA_V1);
+	db.exec(MIGRATE_V2);
+	db.exec("PRAGMA user_version = 2");
+	db.exec("PRAGMA foreign_keys=ON");
+	db.exec(`
+		INSERT INTO inbox_rows (bot_slug, id, key, subject, first_seen, source, tag, action, state, owner, note, link, archived)
+		VALUES ('alfred', 1, 'ask:1', 'Ship it?', '2026-01-01T00:00:00.000Z', 'test', 'ask-wayne', 'do', 'open', 'alfred', '', '', 0);
+		INSERT INTO board_cards (id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref)
+		VALUES (1, 'legacy open card', 'open', 'alfred', '[]', '[]', '', 'alfred', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 'work', NULL, NULL);
+		INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at, pr_state, ci_state, review_verdict, head_sha, synced_at)
+		VALUES ('alfred', 'o/r', 7, 'engai', '', '2026-01-01T00:00:00.000Z', 'OPEN', 'FAILURE', 'clean', 'h1', '2026-01-02T00:00:00.000Z');
+	`);
+	db.close();
 }
 
 try {
@@ -427,6 +458,79 @@ try {
 		const closed = reconcileAutoCards(root, { dryRun: false });
 		ok(closed.some((l) => l.startsWith("did close pr:o/r#42")), closed.join("\n"));
 		strictEqual(cardsOf(root).find((c) => c.sourceKey === "pr:o/r#42").status, "done");
+	});
+
+	await check("F1: auto sync --dry-run on a v2 DB prints the plan and leaves user_version 2", async () => {
+		const root = join(tmp, "f1-dry");
+		buildV2Root(root);
+		const out = await board(["auto", "sync", "--dry-run"], { root });
+		strictEqual(out.status, 0, out.stderr);
+		ok(out.stdout.includes("would upsert inbox-row:alfred:1"), out.stdout);
+		ok(out.stdout.includes("would upsert pr:o/r#7"), out.stdout);
+		ok(!out.stdout.includes("close"), out.stdout);
+		strictEqual(userVersion(root), 2, "a dry run must not migrate");
+	});
+
+	await check("F1: auto drain on a v2 DB prints nothing and leaves user_version 2", async () => {
+		const root = join(tmp, "f1-drain");
+		buildV2Root(root);
+		const out = await board(["auto", "drain"], { root });
+		strictEqual(out.status, 0, out.stderr);
+		strictEqual(out.stdout, "", `drain printed: ${out.stdout}`);
+		strictEqual(userVersion(root), 2, "a drain must not migrate");
+	});
+
+	await check("F1: auto sync on a v2 DB migrates to v3, then drains and reconciles", async () => {
+		const root = join(tmp, "f1-sync");
+		buildV2Root(root);
+		const out = await board(["auto", "sync"], { root });
+		strictEqual(out.status, 0, out.stderr);
+		strictEqual(userVersion(root), 3, "sync migrates the file before draining");
+		ok(out.stdout.includes("did upsert inbox-row:alfred:1"), out.stdout);
+		ok(out.stdout.includes("did upsert pr:o/r#7"), out.stdout);
+		const cards = cardsOf(root);
+		const ask = cards.find((c) => c.sourceKey === "inbox-row:alfred:1");
+		ok(ask, "the ask-wayne row became a card");
+		strictEqual(ask.status, "waiting");
+		const pr = cards.find((c) => c.sourceKey === "pr:o/r#7");
+		ok(pr, "the blocked PR became a card");
+		strictEqual(pr.kind, "alert");
+	});
+
+	await check("F7a: a blank-subject live row is logged and skipped; the next row still gets its card", async () => {
+		const root = join(tmp, "f7a");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+		insertRow(root, { bot: "alfred", id: 1, key: "ask:1", subject: "", tag: "ask-wayne" });
+		insertRow(root, { bot: "alfred", id: 2, key: "ask:2", subject: "Good row", tag: "ask-wayne" });
+		const out = await board(["auto", "sync"], { root });
+		strictEqual(out.status, 0, out.stderr);
+		ok(out.stderr.includes("wayne-bot: auto card inbox-row:alfred:1 failed:"), out.stderr);
+		const cards = cardsOf(root);
+		strictEqual(cards.length, 1, cards.map((c) => c.sourceKey).join(", "));
+		strictEqual(cards[0].sourceKey, "inbox-row:alfred:2", "the good row still gets its card");
+	});
+
+	// Deterministic replay of the two-drainer race: applyInbound is the unit both drainers run, so calling it twice
+	// with the same stale (id, body) is exactly what the losing drainer does after the winner already drained the row.
+	await check("F7b: a row already drained by another process is skipped, not re-applied", async () => {
+		const root = join(tmp, "f7b");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+		const body = { type: "root", by: "bot", teamId: "t", channelId: "c1", rootId: "r1", title: "Need a call", board: "alert", author: "alfred" };
+		insertInbound(root, "0001-race", body);
+		const bots = new Set(["alfred"]);
+		const winner = withWrite(root, (db) => applyInbound(db, bots, "0001-race", body));
+		ok(winner.includes("did upsert"), winner);
+		deepStrictEqual(inboundLeft(root), [], "the winner drained the row");
+		const cardBefore = sqlAll(root, "SELECT id, title, status, source_key, source_event_key, updated_at FROM board_cards");
+		const replay = withWrite(root, (db) => applyInbound(db, bots, "0001-race", body));
+		strictEqual(replay, undefined, `the stale apply re-applied the row: ${replay}`);
+		deepStrictEqual(sqlAll(root, "SELECT id, title, status, source_key, source_event_key, updated_at FROM board_cards"), cardBefore, "the replay touched no card");
+		const cards = cardsOf(root);
+		strictEqual(cards.length, 1);
+		strictEqual(cards[0].sourceKey, threadKey("c1", "r1"));
+		deepStrictEqual(drainInbound(root), [], "nothing left to drain");
 	});
 
 	await check("U36: reconcile steps keep the auto-card invariants (40 runs)", () => {
