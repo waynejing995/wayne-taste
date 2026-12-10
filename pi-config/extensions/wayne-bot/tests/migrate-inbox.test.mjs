@@ -704,5 +704,39 @@ await check("U30: a rules.yaml with no teams_watch block moves whole, the manife
 	}
 });
 
+await check("D26: a heal's rules.yaml.stray-* copy and cursors/*.stray-* rewrite migrate with the bot's data, plan as moves on --dry-run, and roll back", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	const target = join(root, "alfred", "inbox");
+	const strayRules = "rules.yaml.stray-20261210T000000";
+	const strayCursor = "agent-events.json.stray-20261210T000000";
+	try {
+		// What a D26 heal leaves beside the database: an older build refilled rules.yaml with agent_watch, and rewrote a fenced cursor.
+		writeFileSync(join(legacy, strayRules), RULES);
+		writeFileSync(join(legacy, "cursors", strayCursor), '{"ts":1}\n');
+		const rulesSha = sha(join(legacy, strayRules));
+		const cursorSha = sha(join(legacy, "cursors", strayCursor));
+		const before = tree(tmp);
+		const dry = await migrateInbox("alfred", { root, dryRun: true });
+		ok(new RegExp(`move\\s+${strayRules.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(dry), dry);
+		ok(new RegExp(`move\\s+cursors/${strayCursor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(dry), dry);
+		ok(dry.includes("refusals: none"), dry);
+		deepStrictEqual(tree(tmp), before, "dry run must not write a byte");
+		await migrateInbox("alfred", { root });
+		strictEqual(sha(join(target, strayRules)), rulesSha, "the stray rules copy lands with the bot's data");
+		strictEqual(sha(join(target, "cursors", strayCursor)), cursorSha, "the stray cursor lands with the bot's cursors");
+		ok(!existsSync(join(legacy, strayRules)), "the stray rules copy must be gone from the legacy dir");
+		ok(!existsSync(join(legacy, "cursors", strayCursor)), "the stray cursor must be gone from the legacy dir");
+		const [backup] = readdirSync(join(root, "alfred", "migration-backups"));
+		const manifest = JSON.parse(readFileSync(join(root, "alfred", "migration-backups", backup, "manifest.json"), "utf8"));
+		strictEqual(manifest.entries.find((e) => e.path === strayRules).cls, "move");
+		strictEqual(manifest.entries.find((e) => e.path === `cursors/${strayCursor}`).cls, "move");
+		await rollbackInbox("alfred", { root });
+		strictEqual(sha(join(legacy, strayRules)), rulesSha, "rollback restores the stray rules copy to the legacy dir");
+		strictEqual(sha(join(legacy, "cursors", strayCursor)), cursorSha, "rollback restores the stray cursor to the legacy dir");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
 console.log(failed === 0 ? "\nall green" : `\n${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

@@ -124,6 +124,9 @@ function classifyTop(name: string, teamsInRules: boolean): PlanEntry | undefined
 			: { path: name, cls: "move", why: "the bot's rules (no teams_watch block)" };
 	if (MOVE_FILES[name] || (name.endsWith(".migrated") && MOVE_FILES[name.slice(0, -".migrated".length)]))
 		return { path: name, cls: "move", why: "the bot's own state" };
+	// The D26 heal's evidence copy of rules.yaml (an older build wrote run state back after the import): bot data, like `.migrated`.
+	if (name.startsWith("rules.yaml.stray-"))
+		return { path: name, cls: "move", why: "the bot's own state" };
 	if (name === "card-note.md") return { path: name, cls: "copy", why: "read by both m365 and wayne-bot; both keep a copy" };
 	if (name === "personal-channel-note.md") return { path: name, cls: "keep", why: "m365 reads it from the legacy dir" };
 	if (KEEP_FILES[name] || KEEP_DIRS[name] || name.startsWith("retro-queue-archived-") || name.startsWith("rules.yaml.pre-"))

@@ -27,7 +27,7 @@ Plain files under `~/.wayne/inbox/` (or each bot's `<home>/inbox/`):
 | `rules.yaml` | Wayne (static at runtime; `bot new` / `inbox setup` creates it from `inbox/templates/rules.yaml` when missing); `teams_watch` in m365's dir by the m365 extension; `schedule` definitions by `inbox schedule add|set|rm|enable|disable` | classification rules per source/place, Teams watches (`m365` dir), and scheduled job definitions (never written at runtime by probes, tailers, or job fires) |
 | `facts.md`, `facts-archive.md` | `inbox fact` / `facts prune` / `fact-drop` | standing facts by kind/key; expired and superseded lines archive to `facts-archive.md` |
 | `card-note.md` | Wayne (copy of `templates/card-note.md` in this skill) | standing note said on every inbox and Teams watch card |
-| `inbox.changed` | `state/rows` | wake marker rewritten atomically after committed row writes |
+| `inbox.changed` | `state/db.ts` (`signalChange` / `withBotChange`) | wake marker rewritten atomically after committed row, then and agent-watch writes |
 | `agent-events.jsonl` | `wayne-agent-report` extension in each root omp session in a mux pane (on its host) | append-only JSON lines (`started`, `working`, `ask`, `ask-resolved`, `idle`, `result`, `ended`) |
 | `cursors/teams-*.json` | `m365` extension | Teams chat/channel watch cursors (in `~/.wayne/inbox/cursors/`) |
 | `cursors/trace-monitor.*.json` | `scripts/trace-monitor.py` | posted finding keys and magpie verdict cache |
@@ -80,7 +80,7 @@ Site values are not in the repo; the unit sets them as environment variables (a 
 I="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/inbox"   # plain node >= 22; pass --bot <slug> for another bot
 B="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/bot"
 $B new <slug> [--name <Name>] [--inbox <abs-dir>]               # seed bot.yaml, SOUL.md, MEMORY.md, AGENTS.md, rules.yaml
-$B ls | enable <slug> | disable <slug>
+$B ls | enable <slug> | disable <slug>   # enable/disable refuse a flip that moves (or leaves no) owner of a shared inbox whose partition holds data: 'bot migrate-inbox' re-keys it
 $B db import [--dry-run] [<slug>...]                             # import board + legacy bot files into wayne-bot.sqlite
 $B db status                                                     # schema version, per-bot kinds + counts, unfenced files
 $B db export <slug> <dir>                                        # export one bot partition to an empty dir in legacy formats
