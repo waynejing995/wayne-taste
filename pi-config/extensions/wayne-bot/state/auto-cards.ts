@@ -125,8 +125,14 @@ function scheduleTags(root: string): Map<string, Map<string, "decision" | "routi
 		if (bot instanceof BotConfigError) continue;
 		const jobs = new Map<string, "decision" | "routine">();
 		for (const item of readList(storeForBot(bot), SCHEDULE_LIST)) {
-			const board = scheduleBoard({ name: String(item.name ?? ""), board: item.board });
-			if (board && typeof item.name === "string") jobs.set(item.name, board);
+			const name = String(item.name ?? "");
+			try {
+				const board = scheduleBoard({ name, board: item.board });
+				if (board && typeof item.name === "string") jobs.set(item.name, board);
+			} catch (e) {
+				// One bad tag must not stop the pass: the fire path still fails loudly [D11].
+				console.error(`wayne-bot: reconcile skips schedule ${bot.slug}/${name}: ${e instanceof Error ? e.message : String(e)}`);
+			}
 		}
 		tags.set(bot.slug, jobs);
 	}
@@ -195,7 +201,8 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			const key = String(card.source_key);
 			const [, bot, id] = key.split(":");
 			const stale = key.startsWith("inbox-row:") ? !live.get(bot)?.has(id) : !watched.has(key);
-			if (stale) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, String(card.owner ?? bot), key) });
+			// Author is the bot the key names, not the current owner: a human who took the card is still woken [D15].
+			if (stale) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
 		}
 		// The card is global: one plan per distinct PR, decided by the PR's shown row across all bots, so one bot's sparse row cannot close what another bot's rich row keeps open [D20].
 		for (const row of db.prepare("SELECT DISTINCT repo, number FROM pr_watches").all()) {

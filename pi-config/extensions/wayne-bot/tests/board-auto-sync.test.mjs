@@ -87,6 +87,15 @@ function sql(root, text, ...params) {
 	}
 }
 
+function sqlAll(root, text, ...params) {
+	const db = openState(root, { write: false, busyTimeoutMs: 5000 });
+	try {
+		return db.prepare(text).all(...params);
+	} finally {
+		db.close();
+	}
+}
+
 function seedBot(root, slug, rules) {
 	const bot = makeBot(root, slug);
 	mkdirSync(bot.inbox, { recursive: true });
@@ -281,6 +290,60 @@ try {
 		const again = reconcileAutoCards(root, { dryRun: false });
 		deepStrictEqual(again, []);
 		strictEqual(sha256(rulesFile), rulesBefore);
+	});
+
+	await check("J: one bogus board tag is skipped; a sibling decision tag still opens its card", () => {
+		const root = join(tmp, "j-bogus");
+		mkdirSync(root, { recursive: true });
+		seedBot(
+			root,
+			"alfred",
+			"schedule:\n  - name: broken\n    board: bogus\n    action:\n      kind: shell\n      argv: ['echo', 'no']\n  - name: nightly\n    board: decision\n    action:\n      kind: shell\n      argv: ['echo', 'ok']\n",
+		);
+		insertRow(root, { bot: "alfred", id: 1, key: "schedule:nightly:2026-11-10T1200", subject: "nightly 2026-11-10T1200", tag: "schedule" });
+		insertRow(root, { bot: "alfred", id: 2, key: "schedule:broken:2026-11-10T1200", subject: "broken 2026-11-10T1200", tag: "schedule" });
+
+		const logs = [];
+		const orig = console.error;
+		console.error = (...args) => logs.push(args.map(String).join(" "));
+		try {
+			const lines = reconcileAutoCards(root, { dryRun: false });
+			ok(lines.some((l) => l.includes("did upsert inbox-row:alfred:1")), lines.join("\n"));
+			ok(logs.some((l) => l === "wayne-bot: reconcile skips schedule alfred/broken: schedule broken: board must be decision or routine, got bogus"), logs.join("\n"));
+		} finally {
+			console.error = orig;
+		}
+		const cards = cardsOf(root);
+		const decision = cards.find((c) => c.sourceKey === "inbox-row:alfred:1");
+		ok(decision, "valid decision tag still creates a card");
+		strictEqual(decision.kind, "decision");
+		strictEqual(decision.status, "waiting");
+		strictEqual(cards.some((c) => c.sourceKey === "inbox-row:alfred:2"), false, "untagged bogus job creates no card");
+	});
+
+	await check("J: a stale inbox-row close is authored by the key's bot, so a taken owner is woken", () => {
+		const root = join(tmp, "j-stale-owner");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+		seedBot(root, "trace-dev");
+		insertRow(root, { bot: "alfred", id: 1, key: "ask:1", subject: "Ship it?", tag: "ask-wayne", archived: 1 });
+		const db = openBoard({ root, busyTimeoutMs: 5000, create: true });
+		try {
+			upsertAutoCard(db, "alfred", { sourceKey: "inbox-row:alfred:1", eventKey: "inbox-row:alfred:1", title: "Ship it?", kind: "decision", status: "waiting", owner: "alfred" });
+			db.prepare("UPDATE board_cards SET owner = 'trace-dev' WHERE source_key = 'inbox-row:alfred:1'").run();
+		} finally {
+			db.close();
+		}
+
+		const lines = reconcileAutoCards(root, { dryRun: false });
+		ok(lines.some((l) => l.includes("did close inbox-row:alfred:1")), lines.join("\n"));
+		const card = cardsOf(root).find((c) => c.sourceKey === "inbox-row:alfred:1");
+		strictEqual(card.status, "done");
+		strictEqual(card.owner, "trace-dev");
+		const wakes = sqlAll(root, "SELECT target_bot, delivered_at FROM board_wakes WHERE card_id = ?", card.id);
+		strictEqual(wakes.length, 1);
+		strictEqual(wakes[0].target_bot, "trace-dev");
+		strictEqual(wakes[0].delivered_at, null, "wake is pending");
 	});
 
 	await check("U33: dry-run with an unimported legacy schedule state leaves rules.yaml and the database unchanged", () => {
