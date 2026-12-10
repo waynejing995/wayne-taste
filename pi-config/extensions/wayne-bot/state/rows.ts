@@ -12,6 +12,8 @@ import { COLUMNS, formatTsv, InboxError, parseTsv, type Row } from "../inbox/cli
 import { openSqlite, type SqlValue, type SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotChange, withRead } from "./db.ts";
+import { rowCardSpec, rowKey } from "./auto-cards.ts";
+import { closeAutoCard, upsertAutoCard, withCardSavepoint, type AutoCardSpec } from "./board.ts";
 import { detachLegacySqlite, isImported, isSqliteFile, readKind, readLegacyFile, registerKind, type KindSpec } from "./legacy-import.ts";
 
 export type SearchState = "live" | "done" | "all";
@@ -31,11 +33,11 @@ export interface RowTx {
 	live(): Row[];
 	/** First row with this key: live first, then archive order. */
 	byKey(key: string): Row | undefined;
-	/** Allocates max(id) + 1 within the bot. `archived` inserts as done at the end of the archive. Returns the id. */
-	insert(row: Omit<Row, "id">, archived: boolean): string;
-	/** Live rows only; throws InboxError naming a missing id. */
+	/** Allocates max(id) + 1 within the bot. `archived` inserts as done at the end of the archive. A live row whose rules give it a card opens it; an explicit `card` wins over the tag. Returns the id. */
+	insert(row: Omit<Row, "id">, archived: boolean, opts?: { card?: Pick<AutoCardSpec, "kind" | "status"> }): string;
+	/** Live rows only; throws InboxError naming a missing id. A change that sets `ask-wayne` opens the row's card. */
 	update(id: string, change: Partial<Pick<Row, "tag" | "action" | "state" | "owner" | "note">>): void;
-	/** Archive live rows in seq order: state done, note when given. Returns the archived rows. */
+	/** Archive live rows in seq order: state done, note when given, and each row's card closed. Returns the archived rows. */
 	archive(ids: string[], note?: (row: Row) => string | undefined): Row[];
 }
 
@@ -146,6 +148,7 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 	const slug = store.slug;
 	const liveStmt = db.prepare(`SELECT ${cols()} FROM inbox_rows WHERE bot_slug = ? AND archived = 0 ORDER BY seq`);
 	const byKeyStmt = db.prepare(`SELECT ${cols()} FROM inbox_rows WHERE bot_slug = ? AND key = ? ORDER BY archived, seq LIMIT 1`);
+	const byIdStmt = db.prepare(`SELECT ${cols()} FROM inbox_rows WHERE bot_slug = ? AND archived = 0 AND id = ?`);
 	const maxIdStmt = db.prepare("SELECT coalesce(max(id), 0) AS m FROM inbox_rows WHERE bot_slug = ?");
 	const nextArchiveStmt = db.prepare("SELECT coalesce(max(archive_seq), 0) + 1 AS n FROM inbox_rows WHERE bot_slug = ? AND archived = 1");
 	const insertStmt = db.prepare(insertSql());
@@ -153,16 +156,22 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 	const maxId = () => Number(maxIdStmt.get(slug)?.m);
 	const nextArchiveSeq = () => Number(nextArchiveStmt.get(slug)?.n);
 	const live = () => liveStmt.all(slug).map(toRow);
+	// The row's card, in a savepoint: a card failure rolls back alone and the row write still commits [D6].
+	const openCard = (id: string, row: Row, card?: Pick<AutoCardSpec, "kind" | "status">) => {
+		const spec = rowCardSpec(slug, id, row, card);
+		if (spec) withCardSavepoint(db, "row", () => upsertAutoCard(db, slug, spec));
+	};
 	return {
 		live,
 		byKey: (key) => {
 			const r = byKeyStmt.get(slug, key);
 			return r === undefined ? undefined : toRow(r);
 		},
-		insert: (row, archived) => {
+		insert: (row, archived, opts) => {
 			const id = maxId() + 1;
 			const seq = archived ? nextArchiveSeq() : null;
 			insertStmt.run(slug, ...params({ ...row, id: String(id), state: archived ? "done" : row.state }), archived ? 1 : 0, seq);
+			if (!archived) openCard(String(id), row, opts?.card);
 			return String(id);
 		},
 		update: (id, change) => {
@@ -171,6 +180,11 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 			const sets = entries.map(([k]) => `${k} = ?`).join(", ");
 			const r = db.prepare(`UPDATE inbox_rows SET ${sets} WHERE bot_slug = ? AND archived = 0 AND id = ?`).run(...entries.map(([, v]) => v), slug, Number(id));
 			if (r.changes === 0) throw new InboxError(`no such live id: ${id}`);
+			// `done --verdict waiting-user` turns a stopped session's row into Wayne's question: the card follows.
+			if (change.tag === "ask-wayne") {
+				const after = byIdStmt.get(slug, Number(id));
+				if (after !== undefined && after !== null) openCard(id, toRow(after));
+			}
 		},
 		archive: (ids, note) => {
 			const want = new Set(ids);
@@ -180,6 +194,8 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 				.map((row) => {
 					const text = note?.(row) ?? row.note;
 					archiveStmt.run(text, seq++, slug, Number(row.id));
+					// Whichever of the seven callers asked, the row's card closes with it.
+					withCardSavepoint(db, "row-close", () => closeAutoCard(db, slug, rowKey(slug, row.id)));
 					return { ...row, state: "done", note: text };
 				});
 		},

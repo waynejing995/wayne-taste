@@ -119,18 +119,21 @@ export function openBoard(opts: { root?: string; busyTimeoutMs: number; create: 
 	return db;
 }
 
-/** The mention rule has one owner: `@slug` straight from the registry's `SLUG`, not preceded by a letter, digit, `_`, `@` or `.` (so `user@amd.com` is not a mention). */
-const MENTION = new RegExp(
-	"(?<![A-Za-z0-9_@.])@(" + SLUG.source.replace(/^\^/, "").replace(/\$$/, "") + ")(?![a-z0-9-])",
-	"g",
-);
+/** The mention rule has one owner: `@slug` straight from the registry's `SLUG`, not preceded by a letter, digit, `_`, `@` or `.` (so `user@amd.com` is not a mention). Built lazily on first use: importing `registry.ts` at load time would close a cycle ledger.ts → rows.ts → board.ts → registry.ts → ledger.ts that leaves `SLUG` undefined here. */
+let mention: RegExp | undefined;
+function MENTION(): RegExp {
+	return (mention ??= new RegExp(
+		"(?<![A-Za-z0-9_@.])@(" + SLUG.source.replace(/^\^/, "").replace(/\$$/, "") + ")(?![a-z0-9-])",
+		"g",
+	));
+}
 
 /** Mentioned slugs of existing bots and the `@`-shaped tokens that are not bots, each deduped in first-seen order. */
 export function extractMentions(body: string, bots: ReadonlySet<string>): { mentions: string[]; ignored: string[] } {
 	const mentions: string[] = [];
 	const ignored: string[] = [];
 	const seen = new Set<string>();
-	for (const match of body.matchAll(MENTION)) {
+	for (const match of body.matchAll(MENTION())) {
 		const slug = match[1]!;
 		if (seen.has(slug)) continue;
 		seen.add(slug);

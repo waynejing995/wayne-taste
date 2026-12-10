@@ -10,6 +10,7 @@ import * as path from "node:path";
 import YAML from "yaml";
 import { getCursor } from "../../state/cursors.ts";
 import * as db from "../../state/rows.ts";
+import type { AutoCardSpec } from "../../state/board.ts";
 import { closePrWatch, openPrWatch, previewPrWatch, PR_RULES, type PrWatch } from "../../state/watches.ts";
 import type { SearchState } from "../../state/rows.ts";
 import type { InboxStore } from "./store.ts";
@@ -200,14 +201,15 @@ export function supersedeSession(store: InboxStore, place: string, keep: string,
 	});
 }
 /** Adds one row unless its key is already live or archived. Returns `seen <id>` or the new id. A merged PR
- * watch also closes the watch inside the same transaction. */
-function insert(store: InboxStore, row: Omit<Row, "id">, closeWatch?: { repo: string; number: number }): { id: string; seen: boolean; tag: string } {
+ * watch also closes the watch inside the same transaction. A `card` (the tagged-schedule case) wins over the
+ * row's tag when the row transaction opens its card. */
+function insert(store: InboxStore, row: Omit<Row, "id">, closeWatch?: { repo: string; number: number }, card?: Pick<AutoCardSpec, "kind" | "status">): { id: string; seen: boolean; tag: string } {
 	return db.withRows(store, (tx, conn) => {
 		// A finished row stays remembered in the archive, or the next scan would record it again.
 		if (closeWatch) closePrWatch(conn, store, closeWatch.repo, closeWatch.number, "merged");
 		const old = tx.byKey(row.key);
 		if (old) return { id: old.id, seen: true, tag: old.tag };
-		const id = tx.insert(row, row.action === "log");
+		const id = tx.insert(row, row.action === "log", card ? { card } : undefined);
 		return { id, seen: false, tag: row.tag };
 	});
 }
@@ -292,8 +294,8 @@ export function addEvent(store: InboxStore, ev: AddEvent): string {
 	return got.seen ? `seen ${got.id} ${got.tag}` : `${rule.action} ${got.id} ${got.tag ?? ""}`;
 }
 
-/** One row without rules: the caller already knows what it is. Same key dedup as `addEvent`; the key gets a `<tag>:` prefix. */
-export function recordDirect(store: InboxStore, tag: string, action: string, key: string, subject: string, source: string, note = "", link = "", owner = "wayne"): string {
+/** One row without rules: the caller already knows what it is. Same key dedup as `addEvent`; the key gets a `<tag>:` prefix. A trailing `card` (the tagged-schedule case) wins over the row's tag. */
+export function recordDirect(store: InboxStore, tag: string, action: string, key: string, subject: string, source: string, note = "", link = "", owner = "wayne", card?: Pick<AutoCardSpec, "kind" | "status">): string {
 	const got = insert(store, {
 		key: `${tag}:${clean(key)}`,
 		subject: clean(subject),
@@ -305,7 +307,7 @@ export function recordDirect(store: InboxStore, tag: string, action: string, key
 		owner: clean(owner) || "wayne",
 		note: clean(note),
 		link: clean(link),
-	});
+	}, undefined, card);
 	return got.seen ? `seen ${got.id} ${tag}` : `${action} ${got.id} ${tag}`;
 }
 
