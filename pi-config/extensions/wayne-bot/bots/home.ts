@@ -345,7 +345,7 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 	startWatcher(binding);
 	renderStatus();
 	flushBound();
-	startBoardAuto("sync");
+	startBoardAuto("drain");
 	try {
 		const { errors } = syncColleagues();
 		if (errors.length && !lastHomeError) reportError(errors.join("; "));

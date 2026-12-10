@@ -185,6 +185,30 @@ describe("U30: channel-hooks registry and personal-channel emit sites", () => {
 		expect(h.events).toEqual([]);
 	});
 
+	test("F7a: an attachment-only root emits a titled root event; no text and no file names the thread", async () => {
+		const h = setupHarness();
+		h.stream.push(raw("1", "baseline"));
+		await h.start(CHANNEL, "personal");
+
+		// Attachment-only root: no subject, no text, one file — the file name titles the card
+		h.stream.push(
+			raw("2", "", ME, { properties: { files: JSON.stringify([{ fileName: "trace-run.log", objectUrl: "https://teams.test/f/1" }]) } }),
+		);
+		await h.tick();
+		await Promise.resolve();
+		expect(h.events).toMatchObject([{ type: "root", by: "wayne", teamId: TEAM, channelId: CHANNEL, rootId: "2", title: "trace-run.log" }]);
+
+		// teams_send with a file and no text: the sent file name titles the root
+		h.events.length = 0;
+		await h.call("teams_send", { target: "channel", team_id: TEAM, channel_id: CHANNEL, board: "decision", message: "   ", files: ["logs/trace-run.log"] });
+		expect(h.events).toMatchObject([{ type: "root", by: "bot", rootId: "1700000000100", title: "trace-run.log" }]);
+
+		// teams_send with no text and no file: the thread id titles the root
+		h.events.length = 0;
+		await h.call("teams_send", { target: "channel", team_id: TEAM, channel_id: CHANNEL, board: "decision", message: "   " });
+		expect(h.events).toMatchObject([{ type: "root", by: "bot", rootId: "1700000000101", title: "#wayne-agent thread 1700000000101" }]);
+	});
+
 	test("teams_send emits root/bot with default decision and explicit board, skips board=none, reply_to, and non-personal", async () => {
 		const h = setupHarness();
 

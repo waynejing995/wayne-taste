@@ -39,13 +39,14 @@ import { forgetChannelWatch, forgetWatch, rememberChannelWatch, rememberInterval
 import { BoardClient, buildThreadUrl, findPersonalBoard, formatBoardList, requirePersonalBoard } from "./board.ts";
 import { emitChannelBoardEvent } from "./channel-hooks.ts";
 
-/** First non-empty line from candidate strings, capped at 120 chars for board card titles. */
-function channelRootTitle(...parts: Array<string | undefined>): string {
+/** First non-empty line from candidate strings, capped at 120 chars for board card titles; never empty — an
+  * attachment-only or blank root still gets `#wayne-agent thread <rootId>` so its inbound row cannot fail forever. */
+function channelRootTitle(rootId: string, ...parts: Array<string | undefined>): string {
 	for (const p of parts) {
 		const line = p?.trim().split(/\r?\n/, 1)[0]?.trim();
 		if (line) return line.slice(0, 120);
 	}
-	return "";
+	return `#wayne-agent thread ${rootId}`;
 }
 
 /** Local `StringEnum` helper — `Type.Unsafe({type:"string", enum})` so tool schemas
@@ -1025,7 +1026,7 @@ export function createTeams(pi: TeamsHost) {
 				teamId: w.addr!.teamId,
 				channelId: w.addr!.channelId,
 				rootId: root.id,
-				title: channelRootTitle(root.subject, root.text),
+				title: channelRootTitle(root.id, root.subject, root.text, root.files?.[0]?.name),
 			});
 		}
 		logCard("queued", { chatId: w.key, ids: [...entry.ids], thread: entry.threadId, route }, { kind: "prompt" });
@@ -2114,7 +2115,7 @@ export function createTeams(pi: TeamsHost) {
 							teamId: addr.teamId,
 							channelId: addr.channelId,
 							rootId: sent.post.id,
-							title: channelRootTitle(params.subject, params.title, message),
+							title: channelRootTitle(sent.post.id, params.subject, params.title, message, files.length ? path.basename(files[0]) : undefined),
 							...(sent.post.webUrl ? { link: sent.post.webUrl } : {}),
 							board: params.board ?? "decision",
 						});

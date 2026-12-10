@@ -1,7 +1,8 @@
 /**
  * U31 (I8): the channel-board listener inserts one `board_inbound` row before it returns and starts
  * `bin/board auto drain`; a failed drain child is logged; an insert failure throws to the caller.
- * Author is the bound home slug, else `WAYNE_BOT ?? "wayne"`.
+ * Author is the bound home slug, else `WAYNE_BOT ?? "wayne"`. F2: a bind drains, never synces the live
+ * board. F5: one listener per process (slot; reload replaces, not stacks).
  *
  *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) WAYNE_BOT_PEERS_DIR=$(mktemp -d) node tests/board-auto-channel.test.mjs
  */
@@ -171,9 +172,15 @@ try {
 		}
 	});
 
-	await check("I8: a successful bind starts bin/board auto sync, which applies a row the listener left", async () => {
+	await check("F2: a successful bind starts bin/board auto drain, not sync", async () => {
 		releaseHome();
 		clearInbound();
+		// A live ask-wayne row: sync would give it a card at bind; drain must not.
+		withWrite(root, (db) =>
+			db.prepare(
+				"INSERT INTO inbox_rows (bot_slug, id, key, subject, first_seen, source, tag, action, state, owner, note, link, archived, archive_seq) VALUES (?, ?, ?, ?, '2026-01-01T00:00:00.000Z', 'test', ?, 'do', 'open', ?, '', '', 0, NULL)",
+			).run("alfred", 1, "ask:f2", "Ship it?", "ask-wayne", "alfred"),
+		);
 		const stop = registerChannelBoardListener({ run: () => {} });
 		let left;
 		try {
@@ -186,11 +193,15 @@ try {
 		const orig = console.error;
 		console.error = (...args) => lines.push(args.map(String).join(" "));
 		try {
-			await syncHome(makeCtx(join(root, "alfred"), "i8-bind"));
+			await syncHome(makeCtx(join(root, "alfred"), "f2-bind"));
 			const deadline = Date.now() + 4000;
 			while (rows().some((r) => r.id === left.id) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
-			strictEqual(rows().some((r) => r.id === left.id), false, "the bind's auto sync drained the row");
-			ok(!lines.some((l) => l.startsWith("wayne-bot: board auto sync failed:")), lines.join("\n"));
+			strictEqual(rows().some((r) => r.id === left.id), false, "the bind's auto drain applied the row");
+			await settleBoardAuto();
+			const cards = withRead(root, [], (db) => db.prepare("SELECT source_key FROM board_cards").all().map((r) => String(r.source_key)));
+			ok(cards.includes("teams-thread:c:bind-left"), JSON.stringify(cards));
+			strictEqual(cards.includes("inbox-row:alfred:1"), false, "drain must not turn the live ask-wayne row into a card");
+			ok(!lines.some((l) => l.startsWith("wayne-bot: board auto drain failed:")), lines.join("\n"));
 		} finally {
 			console.error = orig;
 			releaseHome();
@@ -217,6 +228,29 @@ try {
 		} finally {
 			process.env.WAYNE_BOTS_DIR = prev;
 			stop();
+		}
+	});
+
+	await check("F5: registering three times leaves one listener; one event writes one board_inbound row and starts one drain", () => {
+		releaseHome();
+		clearInbound();
+		const runs = [];
+		const stops = [];
+		const slot = Symbol.for("wayne-bot.channelBoardListener");
+		try {
+			for (let i = 0; i < 3; i++) stops.push(registerChannelBoardListener({ run: (_file, args) => void runs.push([...args]) }));
+			const seen = emit(wayneRoot);
+			const stored = rows();
+			strictEqual(stored.length, 1);
+			strictEqual(stored[0].id, seen.id);
+			strictEqual(runs.length, 1, JSON.stringify(runs));
+			deepStrictEqual(runs[0], ["auto", "drain"]);
+			for (const stop of stops) stop();
+			strictEqual(globalThis[slot], undefined, "the last unsubscribe clears the process slot");
+			emit({ ...wayneRoot, rootId: "after-stop" });
+			strictEqual(rows().some((r) => r.body.rootId === "after-stop"), false, "no listener remains after unsubscribe");
+		} finally {
+			for (const stop of stops) stop();
 		}
 	});
 } finally {

@@ -9,6 +9,9 @@ import { type InboundBody } from "../state/auto-cards.ts";
 import { withWrite } from "../state/db.ts";
 import { startBoardAuto, type BoardRun } from "./board-auto-child.ts";
 
+/** Process-level slot so a subagent load/reload replaces the old listener instead of stacking one per load. */
+const LISTENER_SLOT = Symbol.for("wayne-bot.channelBoardListener");
+
 /** Register the channel-board listener. `run` replaces the `bin/board` child in tests. Returns unsubscribe. */
 export function registerChannelBoardListener(opts?: {
 	run?: BoardRun;
@@ -16,7 +19,9 @@ export function registerChannelBoardListener(opts?: {
 }): () => void {
 	const run = opts?.run;
 	const listen = opts?.listen ?? onChannelBoardEvent;
-	return listen((e) => {
+	const host = globalThis as Record<symbol, (() => void) | undefined>;
+	host[LISTENER_SLOT]?.();
+	const stop = listen((e) => {
 		const author = homeBot()?.slug ?? defaultBotSlug();
 		const body: InboundBody = { ...e, author };
 		withWrite(
@@ -28,4 +33,10 @@ export function registerChannelBoardListener(opts?: {
 		);
 		startBoardAuto("drain", run);
 	});
+	const unsubscribe = (): void => {
+		stop();
+		if (host[LISTENER_SLOT] === unsubscribe) host[LISTENER_SLOT] = undefined;
+	};
+	host[LISTENER_SLOT] = unsubscribe;
+	return unsubscribe;
 }
