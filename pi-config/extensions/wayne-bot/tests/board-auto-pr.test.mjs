@@ -1,5 +1,5 @@
 /**
- * U22-U27, U37 (I4): watched PR cards. `syncPrSnapshots` opens, refreshes, reopens and closes `pr:<repo>#<n>` by
+ * U22-U27, U37, U41 (I4): watched PR cards. `syncPrSnapshots` opens, refreshes, reopens and closes `pr:<repo>#<n>` by
  * the PR rule; a merge closes; `inbox done` on a PR row and `unwatchPr` do not; a dry-run poll writes no card.
  *
  *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) WAYNE_BOT_PEERS_DIR=$(mktemp -d) node tests/board-auto-pr.test.mjs
@@ -25,7 +25,7 @@ const { AUTO } = await jiti.import("../inbox/cli/github/auto-review.ts");
 const { pollGithub } = await jiti.import("../inbox/cli/github/poll.ts");
 const { addEvent, doneRows, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 const { openBoard, listCards, updateCard } = await jiti.import("../state/board.ts");
-const { prKey } = await jiti.import("../state/auto-cards.ts");
+const { prKey, reconcileAutoCards } = await jiti.import("../state/auto-cards.ts");
 const { listPrWatches, syncPrSnapshots, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
 
 const REPO = "o/r";
@@ -204,6 +204,36 @@ try {
 
 		await pollGithub(store, { exec, now });
 		strictEqual(prStatus(store, 60), "open", "a real poll writes the card, so the dry run's zero is not vacuous");
+	});
+
+	await check("U41: two bots watch one PR; the other bot's sparse sync or a reconcile never closes the richer row's card", async (store, dir) => {
+		const botsDir = join(dir, "bots");
+		const inboxB = join(dir, "inbox-b");
+		mkdirSync(inboxB, { recursive: true });
+		writeFileSync(join(inboxB, "rules.yaml"), RULES);
+		makeBot(botsDir, "trace-dev", { inbox: inboxB });
+		const storeB = openStore(inboxB, "trace-dev", botsDir);
+		// Second-resolution synced_at ties resolve by row order, so each sync names its time.
+		const at = (h) => new Date(`2026-01-01T${String(h).padStart(2, "0")}:00:00Z`);
+		const syncAt = (s, snaps, h) => syncPrSnapshots(s, REPO, snaps, at(h));
+
+		watchPr(store, REPO, 42, OWNER);
+		watchPr(storeB, REPO, 42, OWNER);
+		syncAt(store, [snap(42, { reviewVerdict: "critical", ciState: "SUCCESS" })], 10);
+		strictEqual(prStatus(store, 42), "open");
+		strictEqual(prCard(store, 42).owner, "alfred");
+
+		syncAt(storeB, [snap(42, { prState: "OPEN", ciState: null, reviewVerdict: null, headSha: null })], 11);
+		strictEqual(prStatus(storeB, 42), "open", "the other bot's sparse sync must not close the card");
+		strictEqual(prCard(storeB, 42).owner, "alfred");
+
+		const lines = reconcileAutoCards(store.root, { dryRun: false });
+		ok(!lines.some((l) => l.includes(`close ${prKey(REPO, 42)}`)), lines.join("\n"));
+		strictEqual(prStatus(store, 42), "open", "reconcile must not close the card");
+		strictEqual(prCard(store, 42).owner, "alfred");
+
+		syncAt(storeB, [snap(42, { reviewVerdict: "clean" })], 12);
+		strictEqual(prStatus(store, 42), "done", "a full clean snapshot from either bot closes it");
 	});
 
 	await check("U26: fast-check snapshot sequences with row dones keep the card live exactly when open and blocked, unless dismissed in the episode", async (store) => {

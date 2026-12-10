@@ -558,16 +558,42 @@ function shownAgent(db: DatabaseSync, name: string | null): ShownAgent | null {
 	return { botSlug: row.bot_slug, body: JSON.parse(row.body) };
 }
 
+/** One PR's shown snapshot: the row `prSnapshotFor` selects. `owner` is the winning watch's owner, `botSlug` its bot. */
+export interface PrShownSnapshot {
+	prState: string | null;
+	ciState: string | null;
+	reviewVerdict: string | null;
+	headSha: string | null;
+	owner: string;
+	botSlug: string;
+	syncedAt: string | null;
+}
+
+/** The one `pr_watches` row shown for `(repo, number)`, across all bots: the card `pr:<repo>#<n>` is global, so every reader and writer of its state goes through this one selection. */
+export function prSnapshotFor(db: TxDb, repo: string, number: number): PrShownSnapshot | undefined {
+	const row = db
+		.prepare(
+			"SELECT pr_state, ci_state, review_verdict, head_sha, owner, bot_slug, synced_at FROM pr_watches WHERE repo = ? AND number = ? ORDER BY synced_at IS NULL, (ci_state IS NULL AND review_verdict IS NULL), synced_at DESC, closed_at IS NOT NULL LIMIT 1",
+		)
+		.get(repo, number) as Row | undefined;
+	if (!row) return undefined;
+	return {
+		prState: row.pr_state,
+		ciState: row.ci_state,
+		reviewVerdict: row.review_verdict,
+		headSha: row.head_sha,
+		owner: String(row.owner),
+		botSlug: String(row.bot_slug),
+		syncedAt: row.synced_at,
+	};
+}
+
 /** The card's PR snapshot: the richest synced row wins, so a newer sparse row (an openPrs-only poll from another bot) never shadows its CI/review fields. */
 function shownPr(db: DatabaseSync, prRef: string | null): ShownPr | null {
 	if (prRef === null) return null;
-	const row = db
-		.prepare(
-			"SELECT pr_state, ci_state, review_verdict, head_sha, synced_at FROM pr_watches WHERE repo || '#' || number = ? ORDER BY synced_at IS NULL, (ci_state IS NULL AND review_verdict IS NULL), synced_at DESC, closed_at IS NOT NULL LIMIT 1",
-		)
-		.get(prRef) as Row | undefined;
-	if (!row) return null;
-	return { state: row.pr_state, ci: row.ci_state, review: row.review_verdict, headSha: row.head_sha, syncedAt: row.synced_at };
+	const hash = prRef.indexOf("#");
+	const snap = prSnapshotFor(db, prRef.slice(0, hash), Number(prRef.slice(hash + 1)));
+	return snap ? { state: snap.prState, ci: snap.ciState, review: snap.reviewVerdict, headSha: snap.headSha, syncedAt: snap.syncedAt } : null;
 }
 
 export function showCard(

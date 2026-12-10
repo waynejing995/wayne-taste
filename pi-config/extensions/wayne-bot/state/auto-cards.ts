@@ -8,7 +8,7 @@ import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { InboxError, type Row } from "../inbox/cli/ledger.ts";
 import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
-import { closeAutoCard, upsertAutoCard, type AutoCardOutcome, type AutoCardSpec, type TxDb } from "./board.ts";
+import { closeAutoCard, prSnapshotFor, upsertAutoCard, type AutoCardOutcome, type AutoCardSpec, type TxDb } from "./board.ts";
 import { withRead, withWrite, type SqliteDb } from "./db.ts";
 import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 
@@ -42,7 +42,7 @@ export function rowCardSpec(bot: string, id: string, row: Row, explicit?: Pick<A
 	return { sourceKey: key, eventKey: key, title: row.subject, kind: card.kind, status: card.status, owner: bot, links: row.link ? [row.link] : [] };
 }
 
-/** One watched PR's state as `syncPrSnapshots` reads it back from `pr_watches`; `owner` is the watch's owner. */
+/** One watched PR's state as the shown `pr_watches` row reads it — the richest synced row across all bots; `owner` is the winning watch's owner. */
 export interface PrCardSnapshot {
 	number: number;
 	prState: string | null;
@@ -195,21 +195,22 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			const bot = key.split(":")[1] ?? "";
 			plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, String(card.owner ?? bot), key) });
 		}
-		for (const row of db.prepare("SELECT bot_slug, repo, number, owner, pr_state, ci_state, review_verdict, head_sha FROM pr_watches").all()) {
-			const bot = String(row.bot_slug);
+		// The card is global: one plan per distinct PR, decided by the PR's shown row across all bots, so one bot's sparse row cannot close what another bot's rich row keeps open [D20].
+		for (const row of db.prepare("SELECT DISTINCT repo, number FROM pr_watches").all()) {
 			const repo = String(row.repo);
 			const number = Number(row.number);
-			const action = prCardAction(bot, repo, {
+			const snap = prSnapshotFor(db, repo, number)!;
+			const action = prCardAction(snap.botSlug, repo, {
 				number,
-				prState: row.pr_state as string | null,
-				ciState: row.ci_state as string | null,
-				reviewVerdict: row.review_verdict as string | null,
-				headSha: row.head_sha as string | null,
-				owner: String(row.owner),
+				prState: snap.prState,
+				ciState: snap.ciState,
+				reviewVerdict: snap.reviewVerdict,
+				headSha: snap.headSha,
+				owner: snap.owner,
 			});
 			const key = prKey(repo, number);
-			if ("close" in action) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key, undefined, action.close) });
-			else plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, bot, action.upsert) });
+			if ("close" in action) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, snap.botSlug, key, undefined, action.close) });
+			else plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, snap.botSlug, action.upsert) });
 		}
 		if (opts.dryRun) return plans.map((p) => planLine(true, p.op, p.key));
 		const lines: string[] = [];

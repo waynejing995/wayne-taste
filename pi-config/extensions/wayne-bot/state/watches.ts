@@ -11,7 +11,7 @@ import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
 import { agentCardSpec, agentKey, prCardAction, prKey } from "./auto-cards.ts";
-import { closeAutoCard, upsertAutoCard, withCardSavepoint } from "./board.ts";
+import { closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint } from "./board.ts";
 import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
 function readLegacyAgents(store: InboxStore): AgentEntry[] {
@@ -329,8 +329,9 @@ const SNAPSHOT_COLUMNS = [
 
 /**
  * Cache fetched PR snapshot fields onto existing `pr_watches` rows (open or closed). Never inserts. Each snapshot
- * that matched a watch then applies the PR card rule to the stored row, in a savepoint, on every sync: a card missed
- * by an earlier failed write is written by the next one [R6, D6].
+ * that matched a watch then applies the PR card rule to the PR's shown row — the richest synced row across all
+ * bots, since the card is global — in a savepoint, on every sync: a card missed by an earlier failed write is
+ * written by the next one [R6, D6, D20].
  */
 export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapshot[], at = new Date()): number {
 	if (snaps.length === 0) return 0;
@@ -346,17 +347,16 @@ export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapsh
 					.run(...fetched.map(([field]) => s[field] ?? null), syncedAt, store.slug, repo, s.number).changes;
 				if (n === 0) continue;
 				changed += n;
-				const row = db
-					.prepare("SELECT pr_state, ci_state, review_verdict, head_sha, owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ?")
-					.get(store.slug, repo, s.number);
+				// The card is global: the PR's shown row across all bots decides, so this bot's sparse poll cannot close what another bot's rich row keeps open.
+				const shown = prSnapshotFor(db, repo, s.number)!;
 				withCardSavepoint(db, "pr", () => {
 					const action = prCardAction(store.slug, repo, {
 						number: s.number,
-						prState: row.pr_state as string | null,
-						ciState: row.ci_state as string | null,
-						reviewVerdict: row.review_verdict as string | null,
-						headSha: row.head_sha as string | null,
-						owner: String(row.owner),
+						prState: shown.prState,
+						ciState: shown.ciState,
+						reviewVerdict: shown.reviewVerdict,
+						headSha: shown.headSha,
+						owner: shown.owner,
 					});
 					if ("close" in action) closeAutoCard(db, store.slug, prKey(repo, s.number), undefined, action.close);
 					else upsertAutoCard(db, store.slug, action.upsert);

@@ -1,5 +1,5 @@
 /**
- * U33, U35, U36, U40 (I6): reconcile, `bin/board auto`, and inbound drain.
+ * U33, U35, U36, U40, U41 (I6): reconcile, `bin/board auto`, and inbound drain.
  *
  *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) WAYNE_BOT_PEERS_DIR=$(mktemp -d) node tests/board-auto-sync.test.mjs
  */
@@ -116,11 +116,11 @@ function insertWatch(root, bot, entry, ord = 0) {
 	sql(root, "INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, ?, ?)", bot, entry.name, ord, JSON.stringify(entry));
 }
 
-function insertPr(root, bot, { repo, number, owner, prState, ciState, reviewVerdict, headSha }) {
+function insertPr(root, bot, { repo, number, owner, prState, ciState, reviewVerdict, headSha, syncedAt = null }) {
 	sql(
 		root,
-		`INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at, pr_state, ci_state, review_verdict, head_sha)
-		 VALUES (?, ?, ?, ?, '', '2026-01-01T00:00:00.000Z', ?, ?, ?, ?)`,
+		`INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at, pr_state, ci_state, review_verdict, head_sha, synced_at)
+		 VALUES (?, ?, ?, ?, '', '2026-01-01T00:00:00.000Z', ?, ?, ?, ?, ?)`,
 		bot,
 		repo,
 		number,
@@ -129,6 +129,7 @@ function insertPr(root, bot, { repo, number, owner, prState, ciState, reviewVerd
 		ciState,
 		reviewVerdict,
 		headSha,
+		syncedAt,
 	);
 }
 
@@ -333,6 +334,36 @@ try {
 		strictEqual(closed.status, 0, closed.stderr);
 		ok(closed.stdout.includes("auto closed teams-thread:c:r"), closed.stdout);
 		strictEqual(cardsOf(root)[0].status, "done");
+	});
+
+	await check("U41: reconcile plans one PR once on the richest row across bots; the sparser row never closes its card", () => {
+		const root = join(tmp, "u41");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+		seedBot(root, "trace-dev");
+		insertPr(root, "alfred", { repo: "o/r", number: 42, owner: "engai", prState: "OPEN", ciState: "SUCCESS", reviewVerdict: "critical", headSha: "h1", syncedAt: "2026-01-02T00:00:00.000Z" });
+		insertPr(root, "trace-dev", { repo: "o/r", number: 42, owner: "trace-dev", prState: "OPEN", ciState: null, reviewVerdict: null, headSha: null, syncedAt: "2026-01-03T00:00:00.000Z" });
+
+		const dry = reconcileAutoCards(root, { dryRun: true });
+		deepStrictEqual(dry.filter((l) => l.includes("pr:o/r#42")), ["would upsert pr:o/r#42"], dry.join("\n"));
+
+		const did = reconcileAutoCards(root, { dryRun: false });
+		const prLines = did.filter((l) => l.includes("pr:o/r#42"));
+		deepStrictEqual(prLines.length, 1, did.join("\n"));
+		ok(prLines[0].startsWith("did upsert pr:o/r#42 #"), prLines[0]);
+		const card = cardsOf(root).find((c) => c.sourceKey === "pr:o/r#42");
+		ok(card, "blocked PR opens one review card");
+		strictEqual(card.status, "open");
+		strictEqual(card.kind, "review");
+		strictEqual(card.owner, "alfred", "the winning row's bot owns the card");
+		strictEqual(card.agentName, "engai", "the winning watch's owner is the agent");
+
+		deepStrictEqual(reconcileAutoCards(root, { dryRun: false }), [], "second reconcile is a no-op");
+
+		sql(root, "UPDATE pr_watches SET pr_state = 'OPEN', ci_state = 'SUCCESS', review_verdict = 'clean', head_sha = 'h1', synced_at = '2026-01-04T00:00:00.000Z' WHERE bot_slug = 'alfred' AND repo = 'o/r' AND number = 42");
+		const closed = reconcileAutoCards(root, { dryRun: false });
+		ok(closed.some((l) => l.startsWith("did close pr:o/r#42")), closed.join("\n"));
+		strictEqual(cardsOf(root).find((c) => c.sourceKey === "pr:o/r#42").status, "done");
 	});
 
 	await check("U36: reconcile steps keep the auto-card invariants (40 runs)", () => {
