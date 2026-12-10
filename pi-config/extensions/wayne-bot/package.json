@@ -15,7 +15,7 @@
   },
   "scripts": {
     "test": "node tests/run.mjs",
-    "coverage": "WAYNE_BOT_COVERAGE=native NODE_OPTIONS=\"--import=$PWD/tests/coverage-hooks.mjs --disable-warning=ExperimentalWarning\" c8 --temp-directory \"${TMPDIR:-/tmp}/wayne-bot-c8\" --reporter=text --reporter=json --reporter=json-summary --all --include=state/** --include=board/** --include=inbox/context-inject.ts --include=inbox/cli/store.ts --include=inbox/cli/github/poll.ts --include=bots/migrate-inbox.ts --include=inbox/cli/migrate-rules.ts --include=inbox/cli/migrate-facts.ts node tests/run.mjs"
+    "coverage": "WAYNE_BOT_COVERAGE=native NODE_OPTIONS=\"--import=$PWD/tests/coverage-hooks.mjs --disable-warning=ExperimentalWarning\" c8 --temp-directory \"${TMPDIR:-/tmp}/wayne-bot-c8\" --reporter=text --reporter=json --reporter=json-summary --all --include=state/** --include=board/** --include=inbox/context-inject.ts --include=inbox/cli/store.ts --include=inbox/cli/github/poll.ts --include=bots/migrate-inbox.ts --include=inbox/cli/migrate-rules.ts --include=inbox/cli/migrate-facts.ts --include=inbox/cli/jobs.ts --include=inbox/cli/ledger.ts --include=inbox/cli/agents.ts --include=index.ts --include=bots/home.ts node tests/run.mjs"
   },
   "devDependencies": {
     "c8": "^12.0.0",

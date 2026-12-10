@@ -43,6 +43,16 @@ omp and the MCP server (`mcp/server.ts`) register the same definitions (`mcp/inb
 
 Agents get the board as omp tools — `board_create`, `board_list`, `board_show`, `board_update`, `board_comment` (registered in `index.ts` alongside the inbox tools) — each running `bin/board` as a child process, as the home bot when one is bound.
 
+Cards also follow their sources without a board call. Each automatic card carries a `source_key` (one card per source, enforced by a unique index; `board show` prints it as `source:`) and the event that last wrote it, so a repeated poll or re-delivery changes nothing and a card set to `dismissed` stays dismissed until a new event of the same source arrives. A card write that fails is rolled back alone and logged (`wayne-bot: auto card <label> failed: …`); the source write still commits. The sources:
+
+- `ask-wayne` rows (`inbox ask`, `done --verdict waiting-user`) → `decision`/`waiting`; `incident` rows → `alert`/`open`; archiving the row by any path (`inbox done`, incident recovery, …) closes its card (`inbox-row:<bot>:<id>`).
+- Agent watches (`inbox agent add`, `bin/dispatch`) → `work`/`working` with the agent name (`agent:<bot>:<name>`); `agent close` or watch removal closes it, a re-dispatch under the same name reopens it. `dispatch --dry-run` writes nothing.
+- Schedules whose `rules.yaml` definition carries `board: decision` or `board: routine` (read only, never written) → the fire's live row gets a `decision`/`waiting` or `routine`/`working` card; any other value fails the fire through its incident row.
+- Watched PRs (`pr_watches` snapshot from `github poll`) → `pr:<owner/repo>#<n>`, `review` while the auto-review is critical, else `alert` while CI fails; it closes only when the PR is merged or closed, or neither blocker remains. `inbox done` on a `pr-review`/`ci-failed` row and `pr unwatch` leave it alone.
+- `#wayne-agent` personal-channel roots (m365): a root Wayne posts → `work`/`working`; a root sent with `teams_send` → its `board` parameter (default `decision`, `none` skips); `teams_react` ✅ on the root closes it (`teams-thread:<channel>:<root>`). The event is stored in `board_inbound` before the send or react returns and applied by `bin/board auto drain`.
+
+`bin/board auto upsert|close` write or close one automatic card by key; `bin/board auto drain` applies pending `board_inbound` events; `bin/board auto sync [--dry-run]` drains `board_inbound` and replays every rule over the stored rows, watches and PR snapshots, which repairs writes made by a process still running an older build. A bound home session runs it once at bind.
+
 Every card change commits one event plus one pending wake row per non-author target (owner, watchers, `@slug` mentions), then rings the target's home session doorbell (a Linux abstract socket). The wake line after a mutation reports each target: `wake <bot>: delivered` (a home session sent the board-wake message; the row is marked once that session holds the message), `queued (busy)` / `queued (compacting)` (the session is mid-turn; delivered when it goes idle), `queued (offline)` (no home bound; delivered at the next bind), or `queued (no answer)` (doorbell timeout; delivered by the session's next tick). A queued wake never changes the command's exit status; `board show` lists a card's wakes still pending.
 
 ## Remote bridge
