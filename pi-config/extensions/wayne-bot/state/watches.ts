@@ -10,7 +10,7 @@ import { clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from ".
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
-import { agentCardSpec, agentKey } from "./auto-cards.ts";
+import { agentCardSpec, agentKey, prCardAction, prKey } from "./auto-cards.ts";
 import { closeAutoCard, upsertAutoCard, withCardSavepoint } from "./board.ts";
 import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
@@ -305,9 +305,10 @@ export function unwatchPr(store: InboxStore, repo: string, number: number): void
 	});
 }
 
-/** Close the open watch of `(repo, number)` inside the caller's open `withRows` transaction: one `BEGIN IMMEDIATE` covers the row and the close. */
+/** Close the open watch of `(repo, number)` inside the caller's open `withRows` transaction: one `BEGIN IMMEDIATE` covers the row, the close and the card. */
 export function closePrWatch(db: SqliteDb, store: InboxStore, repo: string, number: number, reason: string): void {
 	db.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = ? WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").run(stamp(new Date(), true), reason, store.slug, repo, number);
+	withCardSavepoint(db, "pr-close", () => closeAutoCard(db, store.slug, prKey(repo, number)));
 }
 
 /** Snapshot fields fetched by `github-prs` poll; `undefined` preserves the stored column, `null` overwrites it with NULL. */
@@ -326,7 +327,11 @@ const SNAPSHOT_COLUMNS = [
 	["headSha", "head_sha"],
 ] as const;
 
-/** Cache fetched PR snapshot fields onto existing `pr_watches` rows (open or closed). Never inserts. */
+/**
+ * Cache fetched PR snapshot fields onto existing `pr_watches` rows (open or closed). Never inserts. Each snapshot
+ * that matched a watch then applies the PR card rule to the stored row, in a savepoint, on every sync: a card missed
+ * by an earlier failed write is written by the next one [R6, D6].
+ */
 export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapshot[], at = new Date()): number {
 	if (snaps.length === 0) return 0;
 	const syncedAt = stamp(at, true);
@@ -336,9 +341,26 @@ export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapsh
 			for (const s of snaps) {
 				const fetched = SNAPSHOT_COLUMNS.filter(([field]) => s[field] !== undefined);
 				const sets = [...fetched.map(([, column]) => `${column} = ?`), "synced_at = ?"].join(", ");
-				changed += db
+				const n = db
 					.prepare(`UPDATE pr_watches SET ${sets} WHERE bot_slug = ? AND repo = ? AND number = ?`)
 					.run(...fetched.map(([field]) => s[field] ?? null), syncedAt, store.slug, repo, s.number).changes;
+				if (n === 0) continue;
+				changed += n;
+				const row = db
+					.prepare("SELECT pr_state, ci_state, review_verdict, head_sha, owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ?")
+					.get(store.slug, repo, s.number);
+				withCardSavepoint(db, "pr", () => {
+					const action = prCardAction(store.slug, repo, {
+						number: s.number,
+						prState: row.pr_state as string | null,
+						ciState: row.ci_state as string | null,
+						reviewVerdict: row.review_verdict as string | null,
+						headSha: row.head_sha as string | null,
+						owner: String(row.owner),
+					});
+					if ("close" in action) closeAutoCard(db, store.slug, prKey(repo, s.number), undefined, action.close);
+					else upsertAutoCard(db, store.slug, action.upsert);
+				});
 			}
 			return changed;
 		}),

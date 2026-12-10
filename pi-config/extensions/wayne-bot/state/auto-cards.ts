@@ -37,6 +37,48 @@ export function rowCardSpec(bot: string, id: string, row: Row, explicit?: Pick<A
 	return { sourceKey: key, eventKey: key, title: row.subject, kind: card.kind, status: card.status, owner: bot, links: row.link ? [row.link] : [] };
 }
 
+/** One watched PR's state as `syncPrSnapshots` reads it back from `pr_watches`; `owner` is the watch's owner. */
+export interface PrCardSnapshot {
+	number: number;
+	prState: string | null;
+	ciState: string | null;
+	reviewVerdict: string | null;
+	headSha: string | null;
+	owner: string;
+}
+
+/**
+ * The card action one PR snapshot implies [R6, D8, D17]: MERGED or CLOSED closes; a critical review or a failing CI
+ * opens (kind review when critical, else alert); otherwise the card closes with a clear key, so a later blocker on
+ * the same head reads as a new episode. A null field reads as `-` in every key.
+ */
+export function prCardAction(bot: string, repo: string, snap: PrCardSnapshot): { close: string } | { upsert: AutoCardSpec } {
+	const verdict = snap.reviewVerdict ?? "-";
+	const ci = snap.ciState ?? "-";
+	const head = snap.headSha ?? "-";
+	const clear = { close: `clear/${verdict}/${ci}@${head}` };
+	if (snap.prState === "MERGED" || snap.prState === "CLOSED") return clear;
+	const critical = snap.reviewVerdict === "critical";
+	const failing = snap.ciState === "FAILURE";
+	if (!critical && !failing) return clear;
+	const ref = `${repo}#${snap.number}`;
+	const blockers = [critical ? "critical review" : undefined, failing ? "CI failing" : undefined].filter(Boolean).join(", ");
+	return {
+		upsert: {
+			sourceKey: prKey(repo, snap.number),
+			eventKey: `${verdict}/${ci}@${head}`,
+			title: `${ref}: ${blockers}`,
+			kind: critical ? "review" : "alert",
+			status: "open",
+			owner: bot,
+			summary: `review ${verdict}, CI ${ci}`,
+			prRef: ref,
+			agentName: snap.owner,
+			refresh: true,
+		},
+	};
+}
+
 /**
  * The card one watched agent session carries: `agent:<bot>:<name>`, kind `work`, status `working`, owned by
  * `bot`, with `since` (or `"legacy"` when an imported entry lacks `since`) as the event key [D10].
