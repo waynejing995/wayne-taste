@@ -88,6 +88,7 @@ export const groups = [
 	{ label: "board auto agents", script: join(root, "tests", "board-auto-agents.test.mjs"), local: false, isolated: true },
 	{ label: "board auto schedule", script: join(root, "tests", "board-auto-schedule.test.mjs"), local: false, isolated: true },
 	{ label: "board auto pr", script: join(root, "tests", "board-auto-pr.test.mjs"), local: false, isolated: true },
+	{ label: "board auto pr shown", script: join(root, "tests", "board-auto-pr-shown.test.mjs"), local: false, isolated: true },
 	{ label: "board auto sync", script: join(root, "tests", "board-auto-sync.test.mjs"), local: false, isolated: true },
 	{ label: "board auto channel", script: join(root, "tests", "board-auto-channel.test.mjs"), local: false, isolated: true },
 	{ label: "bridge tokens", script: join(root, "tests", "bridge-tokens.test.mjs"), local: false },

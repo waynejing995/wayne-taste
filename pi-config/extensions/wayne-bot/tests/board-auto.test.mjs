@@ -304,14 +304,14 @@ try {
 		strictEqual(showCard(db, id).card.status, "open");
 		strictEqual(showCard(db, id).card.sourceEventKey, spec.eventKey);
 
-		// Dismissed card + closeAutoCard with new eventKey: stays dismissed, no event, no updated_at bump, updates source_event_key
+		// Dismissed card + closeAutoCard with new eventKey: stays dismissed, no event, no updated_at bump, source_event_key untouched
 		updateCard(db, BOTS, "trace-dev", id, { status: "dismissed" });
 		const dismissedAt = showCard(db, id).card.updatedAt;
 		const eventsBefore = db.prepare("SELECT COUNT(*) AS n FROM board_events").get().n;
 		strictEqual(closeAutoCard(db, "alfred", spec.sourceKey, "2026-01-05T00:00:00.000Z", "clear-2"), false);
 		const afterDismissedClose = showCard(db, id).card;
 		strictEqual(afterDismissedClose.status, "dismissed");
-		strictEqual(afterDismissedClose.sourceEventKey, "clear-2");
+		strictEqual(afterDismissedClose.sourceEventKey, spec.eventKey, "a benign clear must not touch a dismissed card's event key");
 		strictEqual(afterDismissedClose.updatedAt, dismissedAt);
 		strictEqual(db.prepare("SELECT COUNT(*) AS n FROM board_events").get().n, eventsBefore);
 
@@ -319,6 +319,41 @@ try {
 		strictEqual(closeAutoCard(db, "alfred", spec.sourceKey, "2026-01-06T00:00:00.000Z", "clear-2"), false);
 		deepStrictEqual(showCard(db, id).card, afterDismissedClose);
 		strictEqual(db.prepare("SELECT COUNT(*) AS n FROM board_events").get().n, eventsBefore);
+		db.close();
+	});
+
+	await check("F3: closeAutoCard with an event key leaves a dismissed card's source_event_key unchanged", () => {
+		const { db } = freshBoard();
+		const spec = {
+			sourceKey: "pr:o/r#200",
+			eventKey: "blocker@sha200",
+			title: "PR #200",
+			kind: "review",
+			status: "open",
+			owner: "alfred",
+			prRef: "o/r#200",
+		};
+		const { id } = upsertAutoCard(db, "alfred", spec, "2026-01-01T00:00:00.000Z");
+		updateCard(db, BOTS, "trace-dev", id, { status: "dismissed" });
+		const before = showCard(db, id).card;
+		const eventsBefore = db.prepare("SELECT COUNT(*) AS n FROM board_events").get().n;
+
+		// A benign same-head close (CI went green, verdict cleared) must not rewrite the dismissed card's event key:
+		// the key it keeps is what keeps the card dismissed instead of reopened by later same-head progress.
+		strictEqual(closeAutoCard(db, "alfred", spec.sourceKey, "2026-01-02T00:00:00.000Z", "cleared@sha200"), false);
+		const after = showCard(db, id).card;
+		strictEqual(after.status, "dismissed");
+		strictEqual(after.sourceEventKey, before.sourceEventKey);
+		strictEqual(after.updatedAt, before.updatedAt);
+		strictEqual(db.prepare("SELECT COUNT(*) AS n FROM board_events").get().n, eventsBefore, "no event for a non-live card");
+
+		// A done card still records the close key: the F3 guard must not stop the done path.
+		const doneSpec = { ...spec, sourceKey: "pr:o/r#201" };
+		const doneId = upsertAutoCard(db, "alfred", doneSpec, "2026-01-01T00:00:00.000Z").id;
+		strictEqual(closeAutoCard(db, "alfred", doneSpec.sourceKey, "2026-01-02T00:00:00.000Z", "blocker@sha201"), true);
+		strictEqual(showCard(db, doneId).card.status, "done");
+		strictEqual(closeAutoCard(db, "alfred", doneSpec.sourceKey, "2026-01-03T00:00:00.000Z", "cleared@sha201"), false);
+		strictEqual(showCard(db, doneId).card.sourceEventKey, "cleared@sha201", "a done card records the close key");
 		db.close();
 	});
 

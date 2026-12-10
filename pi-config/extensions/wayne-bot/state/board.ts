@@ -343,7 +343,7 @@ export function upsertAutoCard(
 	return { id: current.id, outcome: "reopened" };
 }
 
-/** Moves a live automatic card to done inside the caller's transaction, optionally updating source_event_key. */
+/** Moves a live automatic card to done inside the caller's transaction. On a non-live card, only a `done` card records the close key; a `dismissed` card keeps its event key, so benign same-head progress cannot set up a reopen. */
 export function closeAutoCard(
 	db: TxDb,
 	author: string,
@@ -367,7 +367,7 @@ export function closeAutoCard(
 		);
 		return true;
 	}
-	if (eventKey !== undefined && eventKey !== current.sourceEventKey) {
+	if (eventKey !== undefined && current.status === "done" && eventKey !== current.sourceEventKey) {
 		db.prepare("UPDATE board_cards SET source_event_key = ? WHERE id = ?").run(eventKey, current.id);
 	}
 	return false;
@@ -572,14 +572,25 @@ export interface PrShownSnapshot {
 	syncedAt: string | null;
 }
 
-/** The one `pr_watches` row shown for `(repo, number)`, across all bots: the card `pr:<repo>#<n>` is global, so every reader and writer of its state goes through this one selection. */
+/**
+ * The one `pr_watches` row shown for `(repo, number)`, across all bots: the richest synced row, except that the
+ * newest synced MERGED/CLOSED row wins while it is not older than the richest row — a sparse merged poll from one
+ * bot must close the card a rich open row from another bot holds open, while a newer open row stays shown. The card
+ * `pr:<repo>#<n>` is global, so every reader and writer of its state goes through this one selection.
+ */
 export function prSnapshotFor(db: TxDb, repo: string, number: number): PrShownSnapshot | undefined {
-	const row = db
+	const richest = db
 		.prepare(
-			"SELECT pr_state, ci_state, review_verdict, head_sha, owner, bot_slug, synced_at FROM pr_watches WHERE repo = ? AND number = ? ORDER BY synced_at IS NULL, (ci_state IS NULL AND review_verdict IS NULL), synced_at DESC, closed_at IS NOT NULL LIMIT 1",
+			`SELECT pr_state, ci_state, review_verdict, head_sha, owner, bot_slug, synced_at FROM pr_watches WHERE repo = ? AND number = ? ORDER BY synced_at IS NULL, (ci_state IS NULL AND review_verdict IS NULL), synced_at DESC, closed_at IS NOT NULL LIMIT 1`,
 		)
 		.get(repo, number) as Row | undefined;
-	if (!row) return undefined;
+	if (!richest) return undefined;
+	const terminal = db
+		.prepare(
+			`SELECT pr_state, ci_state, review_verdict, head_sha, owner, bot_slug, synced_at FROM pr_watches WHERE repo = ? AND number = ? AND pr_state IN ('MERGED', 'CLOSED') AND synced_at IS NOT NULL ORDER BY synced_at DESC, bot_slug LIMIT 1`,
+		)
+		.get(repo, number) as Row | undefined;
+	const row = terminal && (richest.synced_at === null || String(terminal.synced_at) >= String(richest.synced_at)) ? terminal : richest;
 	return {
 		prState: row.pr_state,
 		ciState: row.ci_state,
@@ -591,7 +602,7 @@ export function prSnapshotFor(db: TxDb, repo: string, number: number): PrShownSn
 	};
 }
 
-/** The card's PR snapshot: the richest synced row wins, so a newer sparse row (an openPrs-only poll from another bot) never shadows its CI/review fields. */
+/** The card's PR snapshot: the row `prSnapshotFor` selects, so a sparse terminal poll closes what it must and a newer open row keeps the PR open. */
 function shownPr(db: DatabaseSync, prRef: string | null): ShownPr | null {
 	if (prRef === null) return null;
 	const hash = prRef.indexOf("#");
