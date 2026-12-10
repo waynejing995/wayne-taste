@@ -6,7 +6,7 @@
  */
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { botsRoot, SLUG } from "../bots/registry.ts";
 import { openState, stateDbPath } from "./db.ts";
 import { importLegacyBoard, isSqliteFile } from "./legacy-import.ts";
@@ -112,6 +112,10 @@ export function openBoard(opts: { root?: string; busyTimeoutMs: number; create: 
 	if (opts.create || hasLegacy) mkdirSync(dirname(file), { recursive: true });
 	if (hasLegacy || existsSync(file)) importLegacyBoard(root, { busyTimeoutMs: opts.busyTimeoutMs });
 	openState(root, { write: true, busyTimeoutMs: opts.busyTimeoutMs })!.close();
+	// Type-only import above: a value import evaluates node:sqlite at load, and Bun has no such built-in.
+	// Resolve the constructor here, the same way inbox/cli/sqlite.ts does, so importing the ledger never loads it.
+	const DatabaseSync = process.getBuiltinModule?.("node:sqlite")?.DatabaseSync;
+	if (!DatabaseSync) throw new Error("opening the board needs node:sqlite (node >= 22.13)");
 	const db = new DatabaseSync(file);
 	db.exec(`PRAGMA busy_timeout=${opts.busyTimeoutMs}`);
 	db.exec("PRAGMA synchronous=NORMAL");
