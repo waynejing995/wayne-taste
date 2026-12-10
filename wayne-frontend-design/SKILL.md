@@ -142,6 +142,12 @@ Never present a text-only plan as the checkpoint. Take the surviving sketches an
 - Fidelity stops at judgement. Full interaction and full state coverage are not required at this stage
 - Screenshot each with `references/agent-browser/`; present the images with a one-line Chinese label per direction (family, dials, what it optimises for)
 
+**Fast direction lane — ImageGen concepts (greenfield / new dashboard / full redesign).** When exploring divergent layout or visual tone for a greenfield page, new dashboard, marketing surface, or full-page redesign (NOT incremental edits inside an `Existing` design system) and the runtime exposes any image-generation capability (regardless of provider or tool), you may replace building 2–3 heavy throwaway HTML mocks in §C with **2–3 divergent generated concept visuals** first:
+
+- Specify each direction's layout hierarchy, component structure, density, and palette from the surviving §S sketches, then generate 2–3 concept images with whatever image-generation tool is available (fall back to HTML mocks if none is available).
+- Present the generated images with a one-line Chinese label per direction (family, dials, what it optimises for) and iterate until the user picks one direction at §D.
+- **Hard boundaries:** Generated visuals prove layout and visual direction ONLY — never real-data truncation, dense tables, or interaction ergonomics. Once one direction is picked, build only that direction against real data and the repository's design system (keeping §E's clickable switcher prototype for multi-step/feel-sensitive `Application` / `Operations` views). Skip ImageGen for incremental additions to an existing design-system page so off-system styling never leaks into implementation.
+
 **Reference images.** If the user supplies screenshots or a reference site, analyse it first — layout grammar, type scale, palette, component vocabulary, spacing rhythm — and state what you read. Then generate divergent directions informed by it. Do not silently clone it unless the user asked for a clone.
 
 Before showing, run the swap / squint / signature / token / sameness checks in `craft-foundations.md` §10. A mock that fails the sameness check is a default wearing a label.
