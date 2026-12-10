@@ -106,7 +106,9 @@ export function jobDefinition(job: Job): Job {
 export function readJobs(store: InboxStore): Job[] {
 	assertNoStrayRuntime(store);
 	const states = runStates(store);
-	const defs = readList(store, SCHEDULE_LIST) as unknown as Job[];
+	// A run field an older build wrote back into rules.yaml is not this job's state: schedule_state is, and a job
+	// with no row has none. Spreading the YAML value would let a planted next_fire drive the scheduler.
+	const defs = (readList(store, SCHEDULE_LIST) as unknown as Job[]).map(jobDefinition);
 	return defs.map((def) => {
 		const st = states.get(def.name);
 		return st ? { ...def, ...st } : def;

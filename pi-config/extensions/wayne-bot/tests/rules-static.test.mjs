@@ -36,6 +36,8 @@ const { pollGithub } = await jiti.import("../inbox/cli/github/poll.ts");
 const { readLive } = await jiti.import("../state/rows.ts");
 const { listAgentWatches, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
 const { runStates } = await jiti.import("../state/schedule.ts");
+const { importAll, status: dbStatus } = await jiti.import("../state/legacy-import.ts");
+const { dueJobs } = jobs;
 const { ackHints, doneHint, dueHints, listHints, putHint } = await jiti.import("../state/hints.ts");
 
 const RULES = [
@@ -222,7 +224,7 @@ try {
 		ok(!/next_fire|fires:|last_ok|streak|backoff_until/.test(yamlText), "a run field appeared in rules.yaml");
 	});
 
-	await check("D26: stray schedule run fields and agent_watch written back after import self-heal via rewriteRules, keeping .migrated and DB state", () => {
+	await check("D26: a read ignores stray schedule run fields and agent_watch, writes nothing, and warns once; bot db import strips them", () => {
 		const strayRoot = join(tmp, "bots-stray-heal");
 		const prof = makeBot(strayRoot, "healbot");
 		mkdirSync(prof.inbox, { recursive: true });
@@ -276,35 +278,81 @@ try {
 		};
 		let healedJobs;
 		let healedAgents;
+		let secondJobs;
 		try {
 			healedJobs = jobs.readJobs(s);
 			healedAgents = readAgents(s);
+			secondJobs = jobs.readJobs(s);
 		} finally {
 			process.stderr.write = origWrite;
 		}
 
 		strictEqual(healedJobs.length, 1);
+		strictEqual(healedJobs[0].fires, 1, "a planted YAML fires must not override schedule_state");
+		strictEqual(healedJobs[0].next_fire, "2026-12-10 08:00", "a planted YAML next_fire must not override schedule_state");
+		strictEqual(secondJobs[0].next_fire, "2026-12-10 08:00");
+		const due = dueJobs(healedJobs, new Date(2026, 11, 10, 9, 0));
+		strictEqual(due.length, 1);
+		strictEqual(due[0].job.next_fire, "2026-12-10 08:00", "the scheduler must use the DB next_fire, not the planted YAML one");
 		strictEqual(healedAgents.length, 1);
 		strictEqual(healedAgents[0].name, "orig");
 
-		const afterText = readFileSync(rf, "utf8");
-		ok(afterText.includes("# operator policy: keep this comment"), "comment lost");
-		ok(afterText.includes("auto-review"), "github rule lost");
-		ok(afterText.includes("name: tick"), "schedule job lost");
-		ok(!afterText.includes("next_fire"), "next_fire remained in rules.yaml");
-		ok(!afterText.includes("fires:"), "fires remained in rules.yaml");
-		ok(!afterText.includes("agent_watch"), "agent_watch remained in rules.yaml");
+		strictEqual(readFileSync(rf, "utf8"), planted, "a read rewrote rules.yaml");
+		ok(!readdirSync(prof.inbox).some((f) => f.startsWith("rules.yaml.stray-")), "a read wrote rules.yaml.stray-*");
+		strictEqual(readFileSync(`${rf}.migrated`, "utf8"), migratedBefore, "rules.yaml.migrated changed");
+		const warnings = stderr.split("\n").filter((line) => line.includes("warning:"));
+		strictEqual(warnings.length, 1, `expected one warning across two reads, got ${JSON.stringify(warnings)}`);
+		ok(warnings[0].includes(rf) && warnings[0].includes("agent_watch") && warnings[0].includes("schedule.next_fire") && warnings[0].includes("schedule.fires"), warnings[0]);
+		ok(warnings[0].includes("bin/bot db import"), warnings[0]);
+		ok(dbStatus(strayRoot).includes("rules.yaml:agent_watch") && dbStatus(strayRoot).includes("rules.yaml:schedule"), dbStatus(strayRoot));
 
+		deepStrictEqual(runStates(s), dbRunBefore);
+		deepStrictEqual(listAgentWatches(s), dbAgentsBefore);
+
+		const dry = importAll(strayRoot, { dryRun: true });
+		ok(dry.includes("would strip") && dry.includes("agent_watch") && dry.includes("schedule.next_fire"), dry);
+		strictEqual(readFileSync(rf, "utf8"), planted, "db import --dry-run wrote rules.yaml");
+		ok(!readdirSync(prof.inbox).some((f) => f.startsWith("rules.yaml.stray-")), "db import --dry-run wrote rules.yaml.stray-*");
+
+		stderr = "";
+		process.stderr.write = (chunk, ...rest) => {
+			stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+			return origWrite.call(process.stderr, chunk, ...rest);
+		};
+		let imported;
+		try {
+			imported = importAll(strayRoot);
+		} finally {
+			process.stderr.write = origWrite;
+		}
+		ok(imported.includes("stripped"), imported);
+		const stripped = readFileSync(rf, "utf8");
+		ok(stripped.includes("# operator policy: keep this comment"), "comment lost");
+		ok(stripped.includes("auto-review"), "github rule lost");
+		ok(stripped.includes("name: tick"), "schedule job lost");
+		ok(!stripped.includes("next_fire"), "next_fire remained in rules.yaml");
+		ok(!stripped.includes("fires:"), "fires remained in rules.yaml");
+		ok(!stripped.includes("agent_watch"), "agent_watch remained in rules.yaml");
 		const strayFile = readdirSync(prof.inbox).find((f) => f.startsWith("rules.yaml.stray-"));
 		ok(strayFile, "rules.yaml.stray-* backup not created");
 		strictEqual(readFileSync(join(prof.inbox, strayFile), "utf8"), planted);
 		strictEqual(readFileSync(`${rf}.migrated`, "utf8"), migratedBefore, "rules.yaml.migrated changed");
-
 		ok(stderr.includes("warning:") && stderr.includes(rf) && stderr.includes(strayFile), stderr);
-		ok(stderr.includes("agent_watch") && stderr.includes("schedule.next_fire") && stderr.includes("schedule.fires"), stderr);
-
 		deepStrictEqual(runStates(s), dbRunBefore);
 		deepStrictEqual(listAgentWatches(s), dbAgentsBefore);
+
+		stderr = "";
+		process.stderr.write = (chunk, ...rest) => {
+			stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+			return origWrite.call(process.stderr, chunk, ...rest);
+		};
+		try {
+			jobs.readJobs(s);
+		} finally {
+			process.stderr.write = origWrite;
+		}
+		strictEqual(stderr, "", `a clean rules.yaml still warned: ${stderr}`);
+		ok(!dbStatus(strayRoot).includes("rules.yaml:"), dbStatus(strayRoot));
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

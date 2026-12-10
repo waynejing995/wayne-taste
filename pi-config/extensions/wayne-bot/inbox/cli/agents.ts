@@ -30,7 +30,7 @@ export interface AgentEntry {
 	closing?: { at: string; ack: string; note: string };
 }
 
-/** The watched sessions in `agent_watches`; a rules.yaml that an older build planted `agent_watch` back into after the import is healed (kept as `rules.yaml.stray-<stamp>`, stripped, one warning). */
+/** The watched sessions in `agent_watches`. A rules.yaml that an older build planted `agent_watch` back into after the import is ignored (one warning); `bin/bot db import` strips it. */
 export function readAgents(store: InboxStore): AgentEntry[] {
 	assertNoStrayRuntime(store);
 	return listAgentWatches(store);

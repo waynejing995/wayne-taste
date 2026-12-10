@@ -234,7 +234,7 @@ const COMMANDS: Record<string, Command> = {
 		},
 	},
 	"db status": {
-		help: "Print the schema version, board import status, and each bot's imported kinds and unfenced legacy files.",
+		help: "Print the schema version, board import status, and each bot's imported kinds, unfenced legacy files, and stray rules.yaml runtime keys.",
 		run: () => dbStatus(botsRoot()),
 	},
 	"db export": {

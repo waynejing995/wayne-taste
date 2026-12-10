@@ -213,7 +213,7 @@ try {
 		releaseFire(store, "longjob", "2026-12-10T1200");
 	});
 
-	await check("U17: legacy import lifts agent_watch + run fields; planted runtime state after import self-heals on agent ls and schedule ls", async () => {
+	await check("U17: legacy import lifts agent_watch + run fields; planted runtime state after import is ignored on agent ls and schedule ls", async () => {
 		const legacyRules = [
 			"# operator comment",
 			"github:",
@@ -260,29 +260,25 @@ try {
 		ok(!cleaned.includes("last_ok"), "last_ok lifted from rules.yaml");
 		ok(existsSync(store.file("rules.yaml.migrated")), "rules.yaml.migrated backup created");
 
-		// Plant agent_watch back into rules.yaml -> agent ls self-heals, keeping .stray-* and stripping agent_watch.
+		// Plant agent_watch back into rules.yaml -> agent ls ignores it and writes nothing.
 		const migratedOriginal = readFileSync(store.file("rules.yaml.migrated"), "utf8");
 		const plantedAgent = `${cleaned}\nagent_watch:\n  - name: stray\n    mux: tern\n    pane: '1'\n`;
 		writeFileSync(store.file("rules.yaml"), plantedAgent);
 		const agentOut = await inbox(["agent", "ls"], store);
 		ok(agentOut.includes("legacy-a"), agentOut);
 		ok(!agentOut.includes("stray"), agentOut);
-		ok(!readFileSync(store.file("rules.yaml"), "utf8").includes("agent_watch"), "agent_watch must be stripped");
-		const stray1 = readdirSync(store.dir).find((f) => f.startsWith("rules.yaml.stray-"));
-		ok(stray1, "expected rules.yaml.stray-* for planted agent_watch");
-		strictEqual(readFileSync(store.file(stray1), "utf8"), plantedAgent);
+		strictEqual(readFileSync(store.file("rules.yaml"), "utf8"), plantedAgent, "agent ls rewrote rules.yaml");
+		ok(!readdirSync(store.dir).some((f) => f.startsWith("rules.yaml.stray-")), "agent ls wrote rules.yaml.stray-*");
 		strictEqual(readFileSync(store.file("rules.yaml.migrated"), "utf8"), migratedOriginal);
 
-		// Plant next_fire into schedule -> schedule ls self-heals, keeping .stray-* and stripping next_fire.
-		const plantedSchedule = readFileSync(store.file("rules.yaml"), "utf8").replace("every: 5", "every: 5\n    next_fire: '2026-12-10 13:00'");
+		// Plant next_fire into schedule -> schedule ls keeps the DB fire and writes nothing.
+		const plantedSchedule = plantedAgent.replace("every: 5", "every: 5\n    next_fire: '2026-12-10 13:00'");
 		writeFileSync(store.file("rules.yaml"), plantedSchedule);
 		const schedOut = await inbox(["schedule", "ls"], store);
 		ok(schedOut.includes("ping") && schedOut.includes("2026-12-10 12:00"), schedOut);
 		ok(!schedOut.includes("2026-12-10 13:00"), schedOut);
-		ok(!readFileSync(store.file("rules.yaml"), "utf8").includes("next_fire"), "next_fire must be stripped");
-		const strayFiles = readdirSync(store.dir).filter((f) => f.startsWith("rules.yaml.stray-"));
-		strictEqual(strayFiles.length, 2, `expected 2 stray backups, got ${JSON.stringify(strayFiles)}`);
-		ok(strayFiles.some((f) => readFileSync(store.file(f), "utf8") === plantedSchedule), "expected second stray backup to hold plantedSchedule");
+		strictEqual(readFileSync(store.file("rules.yaml"), "utf8"), plantedSchedule, "schedule ls rewrote rules.yaml");
+		ok(!readdirSync(store.dir).some((f) => f.startsWith("rules.yaml.stray-")), "schedule ls wrote rules.yaml.stray-*");
 		strictEqual(readFileSync(store.file("rules.yaml.migrated"), "utf8"), migratedOriginal);
 	});
 

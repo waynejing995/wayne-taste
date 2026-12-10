@@ -443,50 +443,88 @@ export function ensureBotImported(store: InboxStore, opts?: ImportOpts): void {
 	if (ordered.length > 0 && ordered.every((spec) => fenced(store, spec) !== undefined)) memo.add(key);
 }
 
+interface StrayRuntime {
+	agents: boolean;
+	schedule: boolean;
+	keys: string[];
+}
+
+/** Printed once per process for the same rules.yaml and key set, so a 15 s heartbeat does not repeat it. */
+const strayWarned = new Set<string>();
+
+/**
+ * The runtime keys an imported `agents` or `schedule` kind no longer owns. Empty when the kind is not imported,
+ * or when rules.yaml holds none of them: a reader ignores those keys, and only `stripStrayRuntime` removes them.
+ */
+function strayRuntime(store: InboxStore): StrayRuntime | undefined {
+	const file = store.file("rules.yaml");
+	if (!existsSync(file)) return undefined;
+	const data = parseYaml(readFileSync(file, "utf8")) ?? {};
+	if (!isObj(data)) return undefined;
+	const doc = YAML.parseDocument(readFileSync(file, "utf8"));
+	const agents = isImported(store, "agents") && "agent_watch" in data;
+	const schedule = isImported(store, "schedule");
+	const keys: string[] = [];
+	if (agents) keys.push(...(KINDS.find((k) => k.kind === "agents")?.rules?.(doc).lifted ?? []));
+	if (schedule) keys.push(...(KINDS.find((k) => k.kind === "schedule")?.rules?.(doc).lifted ?? []));
+	const unique = [...new Set(keys)];
+	return unique.length > 0 ? { agents, schedule, keys: unique } : undefined;
+}
+
 /**
  * Once `agents` or `schedule` is imported, a rules.yaml that again holds that runtime state was written by an
- * older build that missed the fence. Copies the current rules.yaml bytes to `rules.yaml.stray-<stamp>`, strips
- * those keys through `rewriteRules` (keeping comments, other rules, and any existing `rules.yaml.migrated`), and
- * prints one stderr warning naming the file, the stripped keys, and the kept copy; the database keeps its state.
+ * older build that missed the fence. The reader ignores those keys (the database keeps agent watches and run
+ * state) and prints one stderr warning naming the file, the keys, and `bin/bot db import`. It writes nothing:
+ * a runtime read must not rewrite rules.yaml. The same file and key set warns once per process.
  */
 export function assertNoStrayRuntime(store: InboxStore): void {
+	const found = strayRuntime(store);
+	if (!found) return;
 	const file = store.file("rules.yaml");
-	if (!existsSync(file)) return;
-	const strayKinds = (): { agents: boolean; schedule: boolean } | undefined => {
-		const data = parseYaml(readFileSync(file, "utf8")) ?? {};
-		if (typeof data !== "object" || Array.isArray(data)) return undefined;
-		const doc = data as Record<string, unknown>;
-		const agents = isImported(store, "agents") && "agent_watch" in doc;
-		const schedule =
-			isImported(store, "schedule") &&
-			Array.isArray(doc.schedule) &&
-			doc.schedule.some((job) => typeof job === "object" && job !== null && RUN_FIELDS.some((field) => field in job));
-		return agents || schedule ? { agents, schedule } : undefined;
-	};
-	if (!strayKinds()) return;
-	withRulesLock(store, () => {
-		if (!existsSync(file)) return;
-		const found = strayKinds();
-		if (!found) return;
+	const mark = `${file}\0${found.keys.join(",")}`;
+	if (strayWarned.has(mark)) return;
+	strayWarned.add(mark);
+	process.stderr.write(
+		`warning: ${file} holds runtime state (${found.keys.join(", ")}) written by an older wayne-bot build; ignored, the database keeps that state; bin/bot db import ${store.slug} strips it once every session runs the new build\n`,
+	);
+}
+
+/**
+ * Strip stray `agent_watch` and schedule run fields an older build wrote back after the import. Copies the
+ * current rules.yaml bytes to `rules.yaml.stray-<stamp>`, then strips those keys through `rewriteRules`
+ * (keeping comments, other rules, and any existing `rules.yaml.migrated`) and prints one stderr warning naming
+ * the file, the stripped keys, and the kept copy. A dry run reports the keys and writes nothing. Only
+ * `importAll` calls this: a runtime read never does.
+ */
+function stripStrayRuntime(store: InboxStore, dryRun: boolean): string | undefined {
+	const found = strayRuntime(store);
+	if (!found) return undefined;
+	const file = store.file("rules.yaml");
+	const keys = found.keys.join(", ");
+	if (dryRun) return `${store.slug}: would strip ${keys} from rules.yaml`;
+	return withRulesLock(store, () => {
+		const again = strayRuntime(store);
+		if (!again) return undefined;
 		const stray = strayPath(file);
 		copyFileSync(file, stray);
 		const edit = rewriteRules(store, (doc) => {
 			const lifted: string[] = [];
 			for (const kind of ["agents", "schedule"] as const) {
-				if (!found[kind]) continue;
+				if (!again[kind]) continue;
 				const res = KINDS.find((k) => k.kind === kind)?.rules?.(doc);
 				if (res) lifted.push(...res.lifted);
 			}
 			return { lifted };
 		});
-		const keys = [...new Set(edit.lifted)];
-		if (keys.length === 0) {
+		const stripped = [...new Set(edit.lifted)];
+		if (stripped.length === 0) {
 			rmSync(stray, { force: true });
-			return;
+			return undefined;
 		}
 		process.stderr.write(
-			`warning: ${file} held runtime state (${keys.join(", ")}) written by an older wayne-bot build; kept as ${stray} and stripped; the database keeps the imported state\n`,
+			`warning: ${file} held runtime state (${stripped.join(", ")}) written by an older wayne-bot build; kept as ${stray} and stripped; the database keeps the imported state\n`,
 		);
+		return `${store.slug}: stripped ${stripped.join(", ")} from rules.yaml`;
 	});
 }
 
@@ -760,6 +798,8 @@ export function importAll(root = botsRoot(), opts: { dryRun?: boolean; slugs?: s
 					lines.push(`${store.slug} ${spec.kind}: would import (${countsText(counts)})`);
 				}
 			}
+			const stray = stripStrayRuntime(store, true);
+			if (stray) lines.push(stray);
 			for (const l of unliftedPrRules(store, !isImported(store, "prs")))
 				unlifted.push(`unlifted ${store.slug} ${l.place}#${l.number}: ${l.reason}`);
 		} else {
@@ -768,6 +808,8 @@ export function importAll(root = botsRoot(), opts: { dryRun?: boolean; slugs?: s
 				const rep = importKind(store, spec);
 				lines.push(`${store.slug} ${spec.kind}: ${rep.inserted ? "imported" : "already imported"} (${countsText(rep.counts)})`);
 			}
+			const stray = stripStrayRuntime(store, false);
+			if (stray) lines.push(stray);
 			for (const l of unliftedPrRules(store, false))
 				unlifted.push(`unlifted ${store.slug} ${l.place}#${l.number}: ${l.reason}`);
 		}
@@ -782,8 +824,9 @@ function rulesRuntimeFlags(store: InboxStore): string[] {
 	const data = parseYaml(readFileSync(file, "utf8")) ?? {};
 	if (!isObj(data)) return [];
 	const out: string[] = [];
-	if (!isImported(store, "agents") && Array.isArray(data.agent_watch) && data.agent_watch.length > 0) out.push("rules.yaml:agent_watch");
-	if (!isImported(store, "schedule") && Array.isArray(data.schedule)) {
+	// Before the kind is imported these keys are the legacy source, not a stray write-back.
+	if (isImported(store, "agents") && Array.isArray(data.agent_watch) && data.agent_watch.length > 0) out.push("rules.yaml:agent_watch");
+	if (isImported(store, "schedule") && Array.isArray(data.schedule)) {
 		const hasRun = data.schedule.some((j) => isObj(j) && RUN_FIELDS.some((f) => f in j));
 		if (hasRun) out.push("rules.yaml:schedule");
 	}
