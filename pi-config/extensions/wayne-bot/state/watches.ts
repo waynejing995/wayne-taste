@@ -308,6 +308,13 @@ export interface PrSnapshot {
 	headSha?: string | null;
 }
 
+const SNAPSHOT_COLUMNS = [
+	["prState", "pr_state"],
+	["ciState", "ci_state"],
+	["reviewVerdict", "review_verdict"],
+	["headSha", "head_sha"],
+] as const;
+
 /** Cache fetched PR snapshot fields onto existing `pr_watches` rows (open or closed). Never inserts. */
 export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapshot[], at = new Date()): number {
 	if (snaps.length === 0) return 0;
@@ -316,29 +323,11 @@ export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapsh
 		withBotWrite(store, (db) => {
 			let changed = 0;
 			for (const s of snaps) {
-				const sets: string[] = [];
-				const params: Array<string | number | null> = [];
-				if (s.prState !== undefined) {
-					sets.push("pr_state = ?");
-					params.push(s.prState);
-				}
-				if (s.ciState !== undefined) {
-					sets.push("ci_state = ?");
-					params.push(s.ciState);
-				}
-				if (s.reviewVerdict !== undefined) {
-					sets.push("review_verdict = ?");
-					params.push(s.reviewVerdict);
-				}
-				if (s.headSha !== undefined) {
-					sets.push("head_sha = ?");
-					params.push(s.headSha);
-				}
-				sets.push("synced_at = ?");
-				params.push(syncedAt, store.slug, repo, s.number);
+				const fetched = SNAPSHOT_COLUMNS.filter(([field]) => s[field] !== undefined);
+				const sets = [...fetched.map(([, column]) => `${column} = ?`), "synced_at = ?"].join(", ");
 				changed += db
-					.prepare(`UPDATE pr_watches SET ${sets.join(", ")} WHERE bot_slug = ? AND repo = ? AND number = ?`)
-					.run(...params).changes;
+					.prepare(`UPDATE pr_watches SET ${sets} WHERE bot_slug = ? AND repo = ? AND number = ?`)
+					.run(...fetched.map(([field]) => s[field] ?? null), syncedAt, store.slug, repo, s.number).changes;
 			}
 			return changed;
 		}),
