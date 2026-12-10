@@ -9,19 +9,24 @@ import { register } from "node:module";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { PI } from "./host.mjs";
 import { stripTypeScriptSource } from "../bin/strip-types.mjs?source";
 
+/** Paths under pi's install for the aliases, relative to pi's root. */
 const ALIAS = {
-	"@earendil-works/pi-coding-agent": join(PI, "dist/index.js"),
-	"@earendil-works/pi-ai": join(PI, "node_modules/@earendil-works/pi-ai/dist/compat.js"),
-	typebox: join(PI, "node_modules/typebox/build/index.mjs"),
+	"@earendil-works/pi-coding-agent": "dist/index.js",
+	"@earendil-works/pi-ai": "node_modules/@earendil-works/pi-ai/dist/compat.js",
+	typebox: "node_modules/typebox/build/index.mjs",
 };
 
+// pi is located on the first aliased import only: a child that never imports pi (a bin/* CLI, or one run with
+// PI_CODING_AGENT_DIR pointing at a temp agent dir) must not fail on host.mjs's pi lookup.
+let pi;
+
 export async function resolve(specifier, context, next) {
-	const target = ALIAS[specifier];
-	if (target) return { url: pathToFileURL(target).href, shortCircuit: true };
-	return next(specifier, context);
+	const rel = ALIAS[specifier];
+	if (!rel) return next(specifier, context);
+	pi ??= (await import("./host.mjs")).PI;
+	return { url: pathToFileURL(join(pi, rel)).href, shortCircuit: true };
 }
 
 export async function load(url, context, next) {
