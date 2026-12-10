@@ -7,12 +7,13 @@
  * row is already durable and the target's next tick delivers it.
  */
 import type { DatabaseSync } from "node:sqlite";
-import { BotConfigError, listBots } from "../bots/registry.ts";
+import { BotConfigError, botsRoot, listBots } from "../bots/registry.ts";
 import { type RingOutcome, ringBell } from "./bell.ts";
-import { addComment, BoardError, CARD_KINDS, CARD_STATUSES, type CardKind, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, wakeDelivered } from "../state/board.ts";
+import { drainInbound, reconcileAutoCards } from "../state/auto-cards.ts";
+import { addComment, BoardError, CARD_KINDS, CARD_STATUSES, closeAutoCard, type CardKind, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, upsertAutoCard, wakeDelivered } from "../state/board.ts";
 
 const BUSY_TIMEOUT_MS = 5000;
-const USAGE = "Usage: board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, list, show, update, comment";
+const USAGE = "Usage: board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, list, show, update, comment, auto";
 
 interface OptSpec {
 	/** Takes no value; present means "true". */
@@ -252,6 +253,64 @@ function comment(p: Parsed): Promise<string> {
 	});
 }
 
+/** The author of an automatic card: `--author`, else `$WAYNE_BOT`, else `human`. It must be an existing bot, and it owns the card. */
+function autoAuthor(p: Parsed, bots: ReadonlySet<string>): string {
+	const author = opt(p, "author") ?? (process.env.WAYNE_BOT || "human");
+	if (!bots.has(author)) throw new BoardError(`author ${author} is not a bot`);
+	return author;
+}
+
+function autoUpsert(p: Parsed): string {
+	const kind = kindOf(opt(p, "kind"));
+	const status = statusOf(opt(p, "status"));
+	if (kind === undefined) throw new BoardError("auto upsert requires --kind");
+	if (status === undefined || (status !== "open" && status !== "working" && status !== "waiting")) {
+		throw new BoardError(`auto card status must be open, working, or waiting, got ${status ?? ""}`);
+	}
+	const title = opt(p, "title");
+	const key = opt(p, "key");
+	const event = opt(p, "event");
+	if (!title?.trim() || !key?.trim() || !event?.trim()) throw new BoardError("auto upsert requires --key, --event and --title");
+	const bots = new Set(listBots().flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
+	const author = autoAuthor(p, bots);
+	const db = openWriter();
+	try {
+		const result = upsertAutoCard(db, author, {
+			sourceKey: key,
+			eventKey: event,
+			title,
+			kind,
+			status,
+			owner: author,
+			summary: opt(p, "summary"),
+			links: linksOf(p) ?? [],
+		});
+		return `auto ${result.outcome} #${result.id} ${key}`;
+	} finally {
+		db.close();
+	}
+}
+
+function autoClose(p: Parsed): string {
+	const key = opt(p, "key");
+	if (!key?.trim()) throw new BoardError("auto close requires --key");
+	const bots = new Set(listBots().flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
+	const author = autoAuthor(p, bots);
+	const db = openWriter();
+	try {
+		return closeAutoCard(db, author, key) ? `auto closed ${key}` : `auto unchanged ${key}`;
+	} finally {
+		db.close();
+	}
+}
+
+function autoSync(p: Parsed): string {
+	const root = botsRoot();
+	const dryRun = opt(p, "dry-run") !== undefined;
+	const drained = dryRun ? [] : drainInbound(root);
+	return [...drained, ...reconcileAutoCards(root, { dryRun })].join("\n");
+}
+
 const AUTHOR: Record<string, OptSpec> = { author: {} };
 const VERBS: Record<string, Verb> = {
 	create: {
@@ -267,6 +326,18 @@ const VERBS: Record<string, Verb> = {
 		run: update,
 	},
 	comment: { args: ["id", "body..."], opts: { ...AUTHOR }, run: comment },
+	auto: {
+		args: ["sub"],
+		opts: { key: {}, event: {}, title: {}, kind: {}, status: {}, summary: {}, link: { repeat: true }, "dry-run": { flag: true }, ...AUTHOR },
+		run: (p) => {
+			const sub = p.args[0];
+			if (sub === "upsert") return autoUpsert(p);
+			if (sub === "close") return autoClose(p);
+			if (sub === "drain") return drainInbound(botsRoot()).join("\n");
+			if (sub === "sync") return autoSync(p);
+			throw new BoardError(`No such command 'auto ${sub ?? ""}'.\n\n${USAGE}`);
+		},
+	},
 };
 
 /** Run one command line; the stdout text, or a thrown BoardError. */

@@ -255,6 +255,7 @@ export const MIGRATE_V3 = `
 ALTER TABLE board_cards ADD COLUMN source_key TEXT;
 ALTER TABLE board_cards ADD COLUMN source_event_key TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS board_cards_source_key ON board_cards(source_key) WHERE source_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS board_inbound (id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL);
 `;
 
 /** Copies `board_cards`'s sqlite_sequence row across the rebuild, including a missing row when the table was empty. */

@@ -1,0 +1,433 @@
+/**
+ * U33, U35, U36, U40 (I6): reconcile, `bin/board auto`, and inbound drain.
+ *
+ *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) WAYNE_BOT_PEERS_DIR=$(mktemp -d) node tests/board-auto-sync.test.mjs
+ */
+import { createHash } from "node:crypto";
+import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import fc from "fast-check";
+import { createJiti } from "./host.mjs";
+import { makeBot } from "./helpers/bot-fixture.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const bin = join(dirname(here), "bin", "board");
+
+const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-board-auto-sync-"));
+process.env.HOME = join(tmp, "home");
+mkdirSync(process.env.HOME, { recursive: true });
+process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
+process.env.WAYNE_BOT_PEERS_DIR = join(tmp, "peers");
+delete process.env.WAYNE_BOT;
+delete process.env.WAYNE_BOT_INBOX;
+
+const jiti = createJiti(import.meta.url, { interopDefault: true });
+const { reconcileAutoCards, drainInbound, threadKey } = await jiti.import("../state/auto-cards.ts");
+const { openBoard, listCards, upsertAutoCard, closeAutoCard, createCard, updateCard } = await jiti.import("../state/board.ts");
+const { openState, stateDbPath } = await jiti.import("../state/db.ts");
+const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
+
+const BOTS = new Set(["alfred", "trace-dev", "engai"]);
+const KEYS = ["k1", "k2", "k3"];
+const EVENTS = ["e1", "e2", "e3", "clear"];
+const KINDS = ["work", "decision", "alert", "review", "routine"];
+const LIVE_STATUSES = ["open", "working", "waiting"];
+
+let failed = 0;
+async function check(label, fn) {
+	try {
+		await fn();
+		console.log(`PASS ${label}`);
+	} catch (e) {
+		failed++;
+		console.log(`FAIL ${label}\n${e instanceof Error ? e.stack ?? e.message : e}`);
+	}
+}
+
+function sha256(file) {
+	return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+function board(args, { root, author, env = {} } = {}) {
+	const childEnv = { ...process.env, ...env, WAYNE_BOTS_DIR: root ?? process.env.WAYNE_BOTS_DIR };
+	delete childEnv.WAYNE_BOT;
+	delete childEnv.WAYNE_BOT_INBOX;
+	if (author !== undefined) childEnv.WAYNE_BOT = author;
+	return new Promise((resolve, reject) => {
+		const child = spawn(bin, args, { env: childEnv });
+		let stdout = "";
+		let stderr = "";
+		child.stdout.setEncoding("utf8").on("data", (c) => (stdout += c));
+		child.stderr.setEncoding("utf8").on("data", (c) => (stderr += c));
+		child.on("error", reject);
+		child.on("close", (status) => resolve({ status, stdout, stderr }));
+	});
+}
+
+function cardsOf(root) {
+	const db = openBoard({ root, busyTimeoutMs: 5000, create: false });
+	if (!db) return [];
+	try {
+		return listCards(db, { all: true });
+	} finally {
+		db.close();
+	}
+}
+
+function sql(root, text, ...params) {
+	const db = openState(root, { write: true, busyTimeoutMs: 5000 });
+	try {
+		return db.prepare(text).run(...params);
+	} finally {
+		db.close();
+	}
+}
+
+function seedBot(root, slug, rules) {
+	const bot = makeBot(root, slug);
+	mkdirSync(bot.inbox, { recursive: true });
+	if (rules !== undefined) writeFileSync(join(bot.inbox, "rules.yaml"), rules);
+	return bot;
+}
+
+/** One live or archived inbox row, written by raw SQL so no card hook runs. */
+function insertRow(root, { bot, id, key, subject, tag, archived = 0, link = "" }) {
+	sql(
+		root,
+		`INSERT INTO inbox_rows (bot_slug, id, key, subject, first_seen, source, tag, action, state, owner, note, link, archived, archive_seq)
+		 VALUES (?, ?, ?, ?, '2026-01-01T00:00:00.000Z', 'test', ?, 'do', 'open', ?, '', ?, ?, ?)`,
+		bot,
+		id,
+		key,
+		subject,
+		tag,
+		bot,
+		link,
+		archived,
+		archived ? id : null,
+	);
+}
+
+function insertWatch(root, bot, entry, ord = 0) {
+	sql(root, "INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, ?, ?)", bot, entry.name, ord, JSON.stringify(entry));
+}
+
+function insertPr(root, bot, { repo, number, owner, prState, ciState, reviewVerdict, headSha }) {
+	sql(
+		root,
+		`INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at, pr_state, ci_state, review_verdict, head_sha)
+		 VALUES (?, ?, ?, ?, '', '2026-01-01T00:00:00.000Z', ?, ?, ?, ?)`,
+		bot,
+		repo,
+		number,
+		owner,
+		prState,
+		ciState,
+		reviewVerdict,
+		headSha,
+	);
+}
+
+function insertInbound(root, id, body) {
+	sql(root, "INSERT INTO board_inbound (id, body, created_at) VALUES (?, ?, ?)", id, JSON.stringify(body), "2026-01-01T00:00:00.000Z");
+}
+
+function inboundLeft(root) {
+	const db = openBoard({ root, busyTimeoutMs: 5000, create: false });
+	try {
+		return db.prepare("SELECT id FROM board_inbound ORDER BY id").all().map((r) => r.id);
+	} finally {
+		db.close();
+	}
+}
+
+try {
+	await check("U40: drain applies inbound rows in id order, one transaction each, and leaves a failing row", () => {
+		const root = join(tmp, "u40");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+		seedBot(root, "wayne");
+		const logs = [];
+		const orig = console.error;
+		console.error = (...args) => logs.push(args.join(" "));
+		try {
+			insertInbound(root, "0002-bad", { type: "root", by: "wayne", teamId: "t", channelId: "c", rootId: "r-bad", title: "bad author", author: "ghost" });
+			insertInbound(root, "0001-wayne", { type: "root", by: "wayne", teamId: "t", channelId: "c1", rootId: "r1", title: "Wayne asked", link: "https://teams/1", author: "wayne" });
+			insertInbound(root, "0003-bot", { type: "root", by: "bot", teamId: "t", channelId: "c2", rootId: "r2", title: "Need a call", board: "decision", author: "alfred" });
+			insertInbound(root, "0004-resolved", { type: "resolved", teamId: "t", channelId: "c2", rootId: "r2", author: "alfred" });
+			insertInbound(root, "0001-wayne-replay", { type: "root", by: "wayne", teamId: "t", channelId: "c1", rootId: "r1", title: "Wayne asked again", author: "wayne" });
+
+			const lines = drainInbound(root);
+			ok(lines.some((l) => l.includes("did upsert") && l.includes(threadKey("c1", "r1"))), lines.join("\n"));
+			ok(lines.some((l) => l.includes(threadKey("c2", "r2"))), lines.join("\n"));
+			deepStrictEqual(inboundLeft(root), ["0002-bad"]);
+			ok(logs.some((l) => l.includes("wayne-bot: inbound 0002-bad failed:") && l.includes("ghost")), logs.join("\n"));
+
+			const cards = cardsOf(root);
+			const wayne = cards.find((c) => c.sourceKey === threadKey("c1", "r1"));
+			ok(wayne, "wayne root card");
+			strictEqual(wayne.kind, "work");
+			strictEqual(wayne.status, "working");
+			strictEqual(wayne.owner, "wayne");
+			strictEqual(wayne.createdBy, "wayne");
+			strictEqual(wayne.sourceEventKey, "r1");
+			deepStrictEqual(wayne.links, ["https://teams/1"]);
+			strictEqual(cards.filter((c) => c.sourceKey === threadKey("c1", "r1")).length, 1, "replayed id is one card");
+
+			const bot = cards.find((c) => c.sourceKey === threadKey("c2", "r2"));
+			ok(bot, "bot decision card");
+			strictEqual(bot.kind, "decision");
+			strictEqual(bot.status, "done", "resolved closes the card");
+			strictEqual(bot.owner, "alfred");
+		} finally {
+			console.error = orig;
+		}
+	});
+
+	await check("U40: a row left behind is applied by bin/board auto sync; dry-run drains nothing", async () => {
+		const root = join(tmp, "u40-cli");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+		const db = openBoard({ root, busyTimeoutMs: 5000, create: true });
+		db.close();
+		insertInbound(root, "0009-left", { type: "root", by: "bot", teamId: "t", channelId: "c9", rootId: "r9", title: "left behind", board: "alert", author: "alfred" });
+		const file = stateDbPath(root);
+		const before = sha256(file);
+
+		const dry = await board(["auto", "sync", "--dry-run"], { root });
+		strictEqual(dry.status, 0, dry.stderr);
+		strictEqual(sha256(file), before, "dry-run must not drain");
+		deepStrictEqual(inboundLeft(root), ["0009-left"]);
+
+		const sync = await board(["auto", "sync"], { root });
+		strictEqual(sync.status, 0, sync.stderr);
+		ok(sync.stdout.includes(threadKey("c9", "r9")), sync.stdout);
+		deepStrictEqual(inboundLeft(root), []);
+		const card = cardsOf(root).find((c) => c.sourceKey === threadKey("c9", "r9"));
+		ok(card, "left-behind row became a card");
+		strictEqual(card.kind, "alert");
+		strictEqual(card.status, "open");
+		strictEqual(card.owner, "alfred");
+	});
+
+	await check("U33: reconcile repairs rows, watches and PRs; a second sync is a no-op; dry-run leaves bytes and rules.yaml", () => {
+		const root = join(tmp, "u33");
+		mkdirSync(root, { recursive: true });
+		const alfred = seedBot(root, "alfred", "schedule:\n  - name: nightly\n    board: routine\n    action:\n      kind: shell\n      argv: ['echo', 'ok']\n");
+		seedBot(root, "trace-dev");
+		const rulesFile = join(alfred.inbox, "rules.yaml");
+		const rulesBefore = sha256(rulesFile);
+
+		insertRow(root, { bot: "alfred", id: 1, key: "ask:1", subject: "Ship it?", tag: "ask-wayne", archived: 1 });
+		insertRow(root, { bot: "alfred", id: 2, key: "ask:2", subject: "Which branch?", tag: "ask-wayne" });
+		insertRow(root, { bot: "alfred", id: 3, key: "schedule:nightly:2026-11-10T1200", subject: "nightly 2026-11-10T1200", tag: "schedule" });
+		insertRow(root, { bot: "trace-dev", id: 1, key: "gone:1", subject: "gone", tag: "ask-wayne", archived: 1 });
+		insertWatch(root, "alfred", { name: "build", mux: "tmux", host: "local", pane: "1", goal: "build the thing", since: "2026-01-01T00:00:00Z" });
+		insertWatch(root, "alfred", { name: "old", mux: "tmux", host: "local", pane: "2", goal: "stopping", since: "2026-01-01T00:00:00Z", closing: { at: "t", ack: "a", note: "n" } });
+		insertPr(root, "alfred", { repo: "o/r", number: 7, owner: "alfred", prState: "OPEN", ciState: "SUCCESS", reviewVerdict: "critical", headSha: "abc" });
+
+		const db = openBoard({ root, busyTimeoutMs: 5000, create: true });
+		try {
+			upsertAutoCard(db, "alfred", { sourceKey: "inbox-row:alfred:1", eventKey: "inbox-row:alfred:1", title: "Ship it?", kind: "decision", status: "waiting", owner: "alfred" });
+			upsertAutoCard(db, "trace-dev", { sourceKey: "inbox-row:trace-dev:9", eventKey: "inbox-row:trace-dev:9", title: "missing row", kind: "decision", status: "waiting", owner: "trace-dev" });
+			upsertAutoCard(db, "alfred", { sourceKey: "agent:alfred:old", eventKey: "2026-01-01T00:00:00Z", title: "stopping", kind: "work", status: "working", owner: "alfred", agentName: "old" });
+			upsertAutoCard(db, "alfred", { sourceKey: "agent:alfred:ghost", eventKey: "legacy", title: "no watch", kind: "work", status: "working", owner: "alfred", agentName: "ghost" });
+		} finally {
+			db.close();
+		}
+
+		const file = stateDbPath(root);
+		const before = sha256(file);
+		const dry = reconcileAutoCards(root, { dryRun: true });
+		strictEqual(sha256(file), before, "dry-run leaves the database bytes");
+		strictEqual(sha256(rulesFile), rulesBefore, "dry-run leaves rules.yaml");
+		ok(dry.every((l) => l.startsWith("would ")), dry.join("\n"));
+		ok(dry.some((l) => l.includes("close inbox-row:alfred:1")), dry.join("\n"));
+		ok(dry.some((l) => l.includes("upsert inbox-row:alfred:2")), dry.join("\n"));
+		ok(dry.some((l) => l.includes("close inbox-row:trace-dev:9")), dry.join("\n"));
+		ok(dry.some((l) => l.includes("close agent:alfred:ghost")), dry.join("\n"));
+		ok(dry.some((l) => l.includes("upsert inbox-row:alfred:3")), dry.join("\n"));
+		ok(dry.some((l) => l.includes("upsert pr:o/r#7")), dry.join("\n"));
+
+		const did = reconcileAutoCards(root, { dryRun: false });
+		ok(did.every((l) => l.startsWith("did ")), did.join("\n"));
+		const cards = cardsOf(root);
+		const byKey = (k) => cards.find((c) => c.sourceKey === k);
+		strictEqual(byKey("inbox-row:alfred:1").status, "done");
+		strictEqual(byKey("inbox-row:trace-dev:9").status, "done");
+		const ask = byKey("inbox-row:alfred:2");
+		strictEqual(ask.kind, "decision");
+		strictEqual(ask.status, "waiting");
+		strictEqual(ask.owner, "alfred");
+		const sched = byKey("inbox-row:alfred:3");
+		strictEqual(sched.kind, "routine");
+		strictEqual(sched.status, "working");
+		strictEqual(byKey("agent:alfred:ghost").status, "done");
+		strictEqual(byKey("agent:alfred:old").status, "done");
+		const build = byKey("agent:alfred:build");
+		ok(build, "live watch opens a card");
+		strictEqual(build.status, "working");
+		strictEqual(build.kind, "work");
+		const pr = byKey("pr:o/r#7");
+		ok(pr, "blocked PR opens a review card");
+		strictEqual(pr.kind, "review");
+		strictEqual(pr.status, "open");
+
+		const again = reconcileAutoCards(root, { dryRun: false });
+		deepStrictEqual(again, []);
+		strictEqual(sha256(rulesFile), rulesBefore);
+	});
+
+	await check("U33: dry-run with an unimported legacy schedule state leaves rules.yaml and the database unchanged", () => {
+		const root = join(tmp, "u33-legacy");
+		mkdirSync(root, { recursive: true });
+		const alfred = seedBot(
+			root,
+			"alfred",
+			"schedule:\n  - name: nightly\n    board: decision\n    next_fire: '2026-11-10 12:00'\n    action:\n      kind: shell\n      argv: ['echo', 'ok']\n",
+		);
+		const rulesFile = join(alfred.inbox, "rules.yaml");
+		const rulesBefore = readFileSync(rulesFile, "utf8");
+		insertRow(root, { bot: "alfred", id: 1, key: "schedule:nightly:2026-11-10T1200", subject: "nightly fire", tag: "schedule" });
+		const file = stateDbPath(root);
+		const before = sha256(file);
+		const lines = reconcileAutoCards(root, { dryRun: true });
+		strictEqual(sha256(file), before);
+		strictEqual(readFileSync(rulesFile, "utf8"), rulesBefore, "legacy schedule state stays in rules.yaml");
+		ok(lines.some((l) => l.startsWith("would upsert inbox-row:alfred:1")), lines.join("\n"));
+		strictEqual(cardsOf(root).length, 0, "dry-run writes no card");
+	});
+
+	await check("U35: auto upsert twice is one card; auto close marks it done; a bad kind exits 1 and writes nothing", async () => {
+		const root = join(tmp, "u35");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+
+		const bad = await board(["auto", "upsert", "--key", "k", "--event", "e", "--title", "T", "--kind", "nope", "--status", "open", "--author", "alfred"], { root });
+		strictEqual(bad.status, 1, bad.stdout);
+		ok(bad.stderr.startsWith("Error:"), bad.stderr);
+		ok(!existsSync(stateDbPath(root)), "bad kind must not create the database");
+
+		const first = await board(["auto", "upsert", "--key", "teams-thread:c:r", "--event", "r", "--title", "Need a call", "--kind", "decision", "--status", "waiting", "--author", "alfred", "--link", "https://teams/r"], { root });
+		strictEqual(first.status, 0, first.stderr);
+		ok(first.stdout.startsWith("auto created #"), first.stdout);
+		const second = await board(["auto", "upsert", "--key", "teams-thread:c:r", "--event", "r", "--title", "Need a call", "--kind", "decision", "--status", "waiting", "--author", "alfred"], { root });
+		strictEqual(second.status, 0, second.stderr);
+		ok(second.stdout.includes("auto kept #"), second.stdout);
+		strictEqual(cardsOf(root).length, 1);
+		const card = cardsOf(root)[0];
+		strictEqual(card.owner, "alfred");
+		strictEqual(card.createdBy, "alfred");
+		deepStrictEqual(card.links, ["https://teams/r"]);
+
+		const stranger = await board(["auto", "upsert", "--key", "k2", "--event", "e", "--title", "T", "--kind", "work", "--status", "open", "--author", "ghost"], { root });
+		strictEqual(stranger.status, 1, stranger.stdout);
+		ok(stranger.stderr.includes("not a bot"), stranger.stderr);
+		strictEqual(cardsOf(root).length, 1);
+
+		const closed = await board(["auto", "close", "--key", "teams-thread:c:r", "--author", "alfred"], { root });
+		strictEqual(closed.status, 0, closed.stderr);
+		ok(closed.stdout.includes("auto closed teams-thread:c:r"), closed.stdout);
+		strictEqual(cardsOf(root)[0].status, "done");
+	});
+
+	await check("U36: reconcile steps keep the auto-card invariants (40 runs)", () => {
+		const opArb = fc.oneof(
+			fc.record({
+				type: fc.constant("upsert"),
+				key: fc.constantFrom(...KEYS),
+				eventKey: fc.constantFrom(...EVENTS),
+				kind: fc.constantFrom(...KINDS),
+				status: fc.constantFrom(...LIVE_STATUSES),
+				refresh: fc.boolean(),
+				summary: fc.constantFrom("s1", "s2"),
+			}),
+			fc.record({
+				type: fc.constant("close"),
+				key: fc.constantFrom(...KEYS),
+				eventKey: fc.option(fc.constantFrom(...EVENTS), { nil: undefined }),
+			}),
+			fc.record({ type: fc.constant("dismiss"), key: fc.constantFrom(...KEYS) }),
+			fc.record({
+				type: fc.constant("manual"),
+				key: fc.constantFrom(...KEYS),
+				owner: fc.constantFrom("alfred", "engai"),
+				status: fc.constantFrom("open", "working", "waiting", "done"),
+			}),
+			fc.record({ type: fc.constant("reconcile") }),
+		);
+		let seq = 0;
+		fc.assert(
+			fc.property(fc.array(opArb, { minLength: 5, maxLength: 30 }), (ops) => {
+				const root = join(tmp, `u36-${seq++}`);
+				mkdirSync(root, { recursive: true });
+				seedBot(root, "alfred");
+				const db = openBoard({ root, busyTimeoutMs: 5000, create: true });
+				try {
+					createCard(db, BOTS, "alfred", { title: "manual 1", owner: "alfred" });
+					sql(root, "INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES ('alfred', 'w1', 0, ?)", JSON.stringify({ name: "w1", goal: "watch", since: "e1" }));
+					let prevCount = db.prepare("SELECT COUNT(*) AS n FROM board_cards").get().n;
+					for (const op of ops) {
+						const before = db.prepare("SELECT id, status, source_key, source_event_key FROM board_cards ORDER BY id").all();
+						const manualBefore = before.filter((r) => r.source_key === null);
+						const terminal = op.type === "reconcile" ? before.filter((r) => r.source_key !== null && (r.status === "done" || r.status === "dismissed")) : [];
+						if (op.type === "upsert") {
+							upsertAutoCard(db, "alfred", {
+								sourceKey: op.key,
+								eventKey: op.eventKey,
+								title: `Card ${op.key}`,
+								kind: op.kind,
+								status: op.status,
+								owner: "alfred",
+								summary: op.summary,
+								refresh: op.refresh,
+							});
+						} else if (op.type === "close") {
+							closeAutoCard(db, "alfred", op.key, undefined, op.eventKey);
+						} else if (op.type === "dismiss") {
+							const row = before.find((r) => r.source_key === op.key);
+							if (row) updateCard(db, BOTS, "trace-dev", row.id, { status: "dismissed" });
+						} else if (op.type === "manual") {
+							const row = before.find((r) => r.source_key === op.key);
+							if (row) updateCard(db, BOTS, "trace-dev", row.id, { owner: op.owner, status: op.status });
+						} else {
+							db.exec("UPDATE inbox_rows SET archived = 1, archive_seq = id WHERE bot_slug = 'alfred' AND key = 'ask:live'");
+							db.prepare("DELETE FROM agent_watches WHERE bot_slug = 'alfred' AND name = 'gone'").run();
+							const first = reconcileAutoCards(root, { dryRun: false });
+							const second = reconcileAutoCards(root, { dryRun: false });
+							deepStrictEqual(second, [], `second reconcile changed: ${second.join(", ")} after ${first.join(", ")}`);
+						}
+						const after = db.prepare("SELECT id, status, source_key, source_event_key, title, owner, kind FROM board_cards ORDER BY id").all();
+						ok(after.length >= prevCount, `count shrank from ${prevCount} to ${after.length}`);
+						prevCount = after.length;
+						const counts = new Map();
+						for (const row of after) if (row.source_key !== null) counts.set(row.source_key, (counts.get(row.source_key) ?? 0) + 1);
+						for (const [k, n] of counts) strictEqual(n, 1, `duplicate key ${k}`);
+						deepStrictEqual(
+							after.filter((r) => r.source_key === null).map((r) => r.id),
+							manualBefore.map((r) => r.id),
+						);
+						for (const old of terminal) {
+							const now = after.find((r) => r.id === old.id);
+							if (now && now.source_event_key === old.source_event_key) {
+								ok(now.status === "done" || now.status === "dismissed", `terminal card ${old.id} left ${old.status} for ${now.status}`);
+							}
+						}
+					}
+				} finally {
+					db.close();
+				}
+			}),
+			{ numRuns: 40 },
+		);
+	});
+} finally {
+	rmSync(tmp, { recursive: true, force: true });
+}
+
+console.log(failed === 0 ? "\nall green" : `\n${failed} check(s) failed`);
+process.exit(failed === 0 ? 0 : 1);

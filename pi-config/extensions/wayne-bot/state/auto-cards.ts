@@ -3,9 +3,14 @@
  * an inbox row — maps to the card that follows it. The state machine that applies a spec lives in board.ts;
  * rowTx applies this mapping at its write boundaries [D7].
  */
+import { BotConfigError, listBots } from "../bots/registry.ts";
 import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { InboxError, type Row } from "../inbox/cli/ledger.ts";
-import type { AutoCardSpec } from "./board.ts";
+import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
+import { storeForBot } from "../inbox/cli/store.ts";
+import { closeAutoCard, upsertAutoCard, type AutoCardOutcome, type AutoCardSpec, type TxDb } from "./board.ts";
+import { withRead, withWrite, type SqliteDb } from "./db.ts";
+import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 
 /** One inbox row's card: `inbox-row:<bot>:<id>`, live and archived rows alike. */
 export const rowKey = (bot: string, id: string): string => `inbox-row:${bot}:${id}`;
@@ -100,4 +105,186 @@ export function scheduleBoard(job: { name: string; board?: unknown }): "decision
 	if (job.board === undefined) return undefined;
 	if (job.board === "decision" || job.board === "routine") return job.board;
 	throw new InboxError(`schedule ${job.name}: board must be decision or routine, got ${String(job.board)}`);
+}
+
+const SCHEDULE_ROW = /^schedule:([^:]+):/;
+
+/** The `board` tag of each bot's schedule jobs, read from rules.yaml before any state connection opens. A bot with no profile has none. */
+function scheduleTags(root: string): Map<string, Map<string, "decision" | "routine">> {
+	const tags = new Map<string, Map<string, "decision" | "routine">>();
+	for (const bot of listBots(root)) {
+		if (bot instanceof BotConfigError) continue;
+		const jobs = new Map<string, "decision" | "routine">();
+		for (const item of readList(storeForBot(bot), SCHEDULE_LIST)) {
+			const board = scheduleBoard({ name: String(item.name ?? ""), board: item.board });
+			if (board && typeof item.name === "string") jobs.set(item.name, board);
+		}
+		tags.set(bot.slug, jobs);
+	}
+	return tags;
+}
+
+/** The explicit card a live `schedule:<job>:<fire>` row carries when that bot's job is tagged. */
+function scheduleExplicit(tags: Map<string, Map<string, "decision" | "routine">>, bot: string, key: string): Pick<AutoCardSpec, "kind" | "status"> | undefined {
+	const name = SCHEDULE_ROW.exec(key)?.[1];
+	const board = name === undefined ? undefined : tags.get(bot)?.get(name);
+	if (board === "decision") return { kind: "decision", status: "waiting" };
+	if (board === "routine") return { kind: "routine", status: "working" };
+	return undefined;
+}
+
+interface Planned {
+	op: "upsert" | "close";
+	key: string;
+	apply: (db: TxDb) => { id: number; outcome: AutoCardOutcome } | boolean;
+}
+
+/** One line of a reconcile or drain: `would|did <op> <key> [#<id> <outcome>]`. */
+function planLine(dryRun: boolean, op: "upsert" | "close", key: string, result?: { id: number; outcome: AutoCardOutcome } | boolean): string {
+	const head = `${dryRun ? "would" : "did"} ${op} ${key}`;
+	if (result === undefined || typeof result === "boolean") return head;
+	return `${head} #${result.id} ${result.outcome}`;
+}
+
+/**
+ * Replay the auto-card rules over stored state in one pass [R12]. Schedule tags are read from each bot's rules.yaml
+ * first (a bot with no profile has none); the pass then uses one connection and raw SQL only. A dry run opens a read
+ * connection, computes the same plan and writes nothing.
+ */
+export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): string[] {
+	const tags = scheduleTags(root);
+	const run = (db: SqliteDb): string[] => {
+		const plans: Planned[] = [];
+		const live = new Map<string, Set<string>>();
+		for (const row of db.prepare("SELECT bot_slug, id, key, subject, tag, link, archived FROM inbox_rows").all()) {
+			const bot = String(row.bot_slug);
+			const id = String(row.id);
+			if (Number(row.archived) === 0) {
+				const ids = live.get(bot) ?? new Set<string>();
+				ids.add(id);
+				live.set(bot, ids);
+				const spec = rowCardSpec(
+					bot,
+					id,
+					{ subject: String(row.subject), tag: String(row.tag), link: String(row.link) },
+					scheduleExplicit(tags, bot, String(row.key)),
+				);
+				if (spec) plans.push({ op: "upsert", key: spec.sourceKey, apply: (tx) => upsertAutoCard(tx, bot, spec) });
+			}
+		}
+		for (const card of db.prepare("SELECT source_key, owner FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND source_key LIKE 'inbox-row:%'").all()) {
+			const key = String(card.source_key);
+			const [, bot, id] = key.split(":");
+			if (!live.get(bot)?.has(id)) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, String(card.owner ?? bot), key) });
+		}
+		const watched = new Set<string>();
+		for (const row of db.prepare("SELECT bot_slug, name, body FROM agent_watches ORDER BY bot_slug, ord").all()) {
+			const bot = String(row.bot_slug);
+			const entry = JSON.parse(String(row.body)) as AgentEntry;
+			const key = agentKey(bot, String(row.name));
+			watched.add(key);
+			if (entry.closing) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
+			else {
+				const spec = agentCardSpec(bot, entry);
+				plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, bot, spec) });
+			}
+		}
+		for (const card of db.prepare("SELECT source_key, owner FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND source_key LIKE 'agent:%'").all()) {
+			const key = String(card.source_key);
+			if (watched.has(key)) continue;
+			const bot = key.split(":")[1] ?? "";
+			plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, String(card.owner ?? bot), key) });
+		}
+		for (const row of db.prepare("SELECT bot_slug, repo, number, owner, pr_state, ci_state, review_verdict, head_sha FROM pr_watches").all()) {
+			const bot = String(row.bot_slug);
+			const repo = String(row.repo);
+			const number = Number(row.number);
+			const action = prCardAction(bot, repo, {
+				number,
+				prState: row.pr_state as string | null,
+				ciState: row.ci_state as string | null,
+				reviewVerdict: row.review_verdict as string | null,
+				headSha: row.head_sha as string | null,
+				owner: String(row.owner),
+			});
+			const key = prKey(repo, number);
+			if ("close" in action) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key, undefined, action.close) });
+			else plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, bot, action.upsert) });
+		}
+		if (opts.dryRun) return plans.map((p) => planLine(true, p.op, p.key));
+		const lines: string[] = [];
+		for (const p of plans) {
+			const result = p.apply(db);
+			if (p.op === "close" && result === false) continue;
+			if (p.op === "upsert" && typeof result === "object" && (result.outcome === "kept" || result.outcome === "ignored")) continue;
+			lines.push(planLine(false, p.op, p.key, result));
+		}
+		return lines;
+	};
+	return opts.dryRun ? withRead(root, [], run) : withWrite(root, run);
+}
+
+/** One personal-channel event as `board_inbound` stores it: the delivery plus the bot that applies it. */
+export type InboundBody = ChannelBoardDelivery & { author: string };
+
+const BOT_BOARD: Record<string, Pick<AutoCardSpec, "kind" | "status">> = {
+	decision: { kind: "decision", status: "waiting" },
+	work: { kind: "work", status: "working" },
+	routine: { kind: "routine", status: "working" },
+	alert: { kind: "alert", status: "open" },
+	review: { kind: "review", status: "open" },
+};
+
+/**
+ * The card action one personal-channel event implies [D19]: a root by Wayne is work/working; a root by the bot takes
+ * its `board` kind; resolved closes. The author owns the card.
+ */
+export function channelCardAction(e: InboundBody): { close: string } | { upsert: AutoCardSpec } {
+	const key = threadKey(e.channelId, e.rootId);
+	if (e.type === "resolved") return { close: key };
+	const card = e.by === "wayne" ? { kind: "work" as const, status: "working" as const } : (BOT_BOARD[e.board ?? "decision"] ?? BOT_BOARD.decision);
+	return {
+		upsert: {
+			sourceKey: key,
+			eventKey: e.rootId,
+			title: e.title,
+			kind: card.kind,
+			status: card.status,
+			owner: e.author,
+			links: e.link ? [e.link] : [],
+		},
+	};
+}
+
+/** Apply one inbound row and delete it in the caller's transaction. The author must be an existing bot. */
+function applyInbound(db: SqliteDb, bots: ReadonlySet<string>, id: string, body: InboundBody): string {
+	if (!bots.has(body.author)) throw new InboxError(`author ${body.author} is not a bot`);
+	const action = channelCardAction(body);
+	const key = threadKey(body.channelId, body.rootId);
+	const line =
+		"close" in action
+			? planLine(false, "close", key, closeAutoCard(db, body.author, key))
+			: planLine(false, "upsert", key, upsertAutoCard(db, body.author, action.upsert));
+	db.prepare("DELETE FROM board_inbound WHERE id = ?").run(id);
+	return line;
+}
+
+/**
+ * Apply each `board_inbound` row in id order, one transaction per row: the card write and the delete commit together.
+ * A row whose apply throws is logged and stays; later rows still apply [D19].
+ */
+export function drainInbound(root: string): string[] {
+	const bots = new Set(listBots(root).flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
+	const rows = withRead(root, [] as Array<{ id: string; body: string }>, (db) =>
+		db.prepare("SELECT id, body FROM board_inbound ORDER BY id").all().map((r) => ({ id: String(r.id), body: String(r.body) })),
+	);
+	const lines: string[] = [];
+	for (const row of rows) {
+		try {
+			lines.push(withWrite(root, (db) => applyInbound(db, bots, row.id, JSON.parse(row.body) as InboundBody)));
+		} catch (e) {
+			console.error(`wayne-bot: inbound ${row.id} failed: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	}
+	return lines;
 }
