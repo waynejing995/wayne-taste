@@ -10,6 +10,8 @@ import { clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from ".
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
+import { agentCardSpec, agentKey } from "./auto-cards.ts";
+import { closeAutoCard, upsertAutoCard, withCardSavepoint } from "./board.ts";
 import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
 function readLegacyAgents(store: InboxStore): AgentEntry[] {
@@ -61,6 +63,11 @@ export function putAgentWatch(store: InboxStore, entry: AgentEntry, opts?: { app
 		db.prepare(
 			`INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, COALESCE((SELECT MAX(ord) + 1 FROM agent_watches WHERE bot_slug = ?), 0), ?) ${conflict}`,
 		).run(store.slug, name, store.slug, body);
+		if (entry.closing) {
+			withCardSavepoint(db, "agent-close", () => closeAutoCard(db, store.slug, agentKey(store.slug, name)));
+		} else {
+			withCardSavepoint(db, "agent", () => upsertAutoCard(db, store.slug, agentCardSpec(store.slug, entry)));
+		}
 	});
 }
 
@@ -74,7 +81,11 @@ export function removeAgentWatch(store: InboxStore, name: string, since?: string
 			since !== undefined
 				? db.prepare("DELETE FROM agent_watches WHERE bot_slug = ? AND name = ? AND json_extract(body, '$.since') = ?").run(store.slug, name, since)
 				: db.prepare("DELETE FROM agent_watches WHERE bot_slug = ? AND name = ?").run(store.slug, name);
-		return r.changes > 0;
+		if (r.changes > 0) {
+			withCardSavepoint(db, "agent-close", () => closeAutoCard(db, store.slug, agentKey(store.slug, name)));
+			return true;
+		}
+		return false;
 	});
 }
 

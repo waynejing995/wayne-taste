@@ -3,6 +3,7 @@
  * an inbox row — maps to the card that follows it. The state machine that applies a spec lives in board.ts;
  * rowTx applies this mapping at its write boundaries [D7].
  */
+import type { AgentEntry } from "../inbox/cli/agents.ts";
 import type { Row } from "../inbox/cli/ledger.ts";
 import type { AutoCardSpec } from "./board.ts";
 
@@ -34,4 +35,20 @@ export function rowCardSpec(bot: string, id: string, row: Row, explicit?: Pick<A
 	if (!card) return undefined;
 	const key = rowKey(bot, id);
 	return { sourceKey: key, eventKey: key, title: row.subject, kind: card.kind, status: card.status, owner: bot, links: row.link ? [row.link] : [] };
+}
+
+/**
+ * The card one watched agent session carries: `agent:<bot>:<name>`, kind `work`, status `working`, owned by
+ * `bot`, with `since` (or `"legacy"` when an imported entry lacks `since`) as the event key [D10].
+ */
+export function agentCardSpec(bot: string, entry: AgentEntry): AutoCardSpec {
+	return {
+		sourceKey: agentKey(bot, entry.name),
+		eventKey: entry.since ?? "legacy",
+		title: entry.goal || entry.name,
+		kind: "work",
+		status: "working",
+		owner: bot,
+		agentName: entry.name,
+	};
 }
