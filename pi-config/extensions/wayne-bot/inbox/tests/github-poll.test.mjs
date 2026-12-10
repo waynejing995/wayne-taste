@@ -74,6 +74,21 @@ function hashDir(dir) {
 	return out;
 }
 
+const EMPTY_SHA256 = createHash("sha256").update("").digest("hex");
+
+/**
+ * `hashDir` minus SQLite's own sidecars. A read-only connection to a WAL database whose `-wal`/`-shm` are absent
+ * creates both and cannot remove them on close, so `-shm` (the wal-index cache) and an empty `-wal` are not data.
+ * A `-wal` with bytes is data and stays in the comparison, as does the main database.
+ */
+function dataHashes(dir) {
+	const files = hashDir(dir);
+	for (const [key, sha] of Object.entries(files)) {
+		if (key.endsWith(".sqlite-shm") || (key.endsWith(".sqlite-wal") && sha === EMPTY_SHA256)) delete files[key];
+	}
+	return files;
+}
+
 const okJson = (data) => ({ code: 0, stdout: JSON.stringify(data), stderr: "" });
 const failRes = (code, stderr) => ({ code, stdout: "", stderr });
 
@@ -755,8 +770,8 @@ await check("U18: !pr_opened and event: review do not activate events scope; eve
 	strictEqual(out, "github:event:ev1 -> skip unmatched");
 });
 
-// U19: dry run across PR, notifications, and events changes no file sha256 and creates no github.json
-await check("U19: dryRun previews rules across all three feeds without writing any file or creating github.json", async (dir, store) => {
+// U19: dry run across PR, notifications, and events changes no data file sha256 and creates no github.json
+await check("U19: dryRun previews rules across all three feeds without writing any data or creating github.json", async (dir, store) => {
 	writeRules(
 		dir,
 		`github:
@@ -776,7 +791,7 @@ await check("U19: dryRun previews rules across all three feeds without writing a
 `,
 	);
 	// Dry run when github.json does NOT exist: notifications seeds (0 events), PR feed runs against 24h fallback, events seeds (0 events)
-	const beforeNoCursor = hashDir(dir);
+	const beforeNoCursor = dataHashes(dir);
 	const execSeed = async (args) => {
 		if (args[0] === "pr" && args.includes("all")) {
 			return okJson([
@@ -803,7 +818,7 @@ await check("U19: dryRun previews rules across all three feeds without writing a
 		"github:o/r#9:review:2 -> would skip ignore",
 	]);
 	ok(!existsSync(store.file("cursors", "github.json")), "dry run must not create github.json");
-	deepStrictEqual(hashDir(dir), beforeNoCursor);
+	deepStrictEqual(dataHashes(dir), beforeNoCursor);
 
 	// Also test dryRun when cursors exist so notifications + events items are previewed too
 	writeCursor(store, {
@@ -812,7 +827,7 @@ await check("U19: dryRun previews rules across all three feeds without writing a
 		notifications: "2026-12-08T10:00:00Z",
 		events: { "o/r": "ts:2026-12-08T10:00:00.000Z" },
 	});
-	const beforeWithCursor = hashDir(dir);
+	const beforeWithCursor = dataHashes(dir);
 	const dryOut2 = await pollGithub(store, {
 		dryRun: true,
 		exec: async (args) => {
@@ -846,7 +861,7 @@ await check("U19: dryRun previews rules across all three feeds without writing a
 		"github:notif:n9:2026-12-08T11:00:00Z -> would notify notif-mention",
 		"github:event:ev9 -> would do pr-opened",
 	]);
-	deepStrictEqual(hashDir(dir), beforeWithCursor);
+	deepStrictEqual(dataHashes(dir), beforeWithCursor);
 });
 
 // U20: failing scope's stderr with ghp_ token is redacted in InboxError
