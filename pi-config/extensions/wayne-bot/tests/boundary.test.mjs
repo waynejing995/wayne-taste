@@ -43,6 +43,7 @@ const ALLOWED_M365_EXPORTS = new Set([
 	"pi-ext-m365/rules-block",
 	"pi-ext-m365/teams-digest",
 	"pi-ext-m365/board",
+	"pi-ext-m365/channel-hooks",
 ]);
 
 await check("U21: wayne-bot has zero relative imports into ../m365 and only declared pi-ext-m365/* subpaths", () => {
@@ -128,7 +129,7 @@ await check("U30: no file under remote/ opens the board (SQL, openBoard, node:sq
 	}
 });
 
-await check("U21: m365 package.json exports matches the six-entry map and digest-surface exports exact symbols", async () => {
+await check("U21: m365 package.json exports matches the seven-entry map and digest-surface exports exact symbols", async () => {
 	const pkg = JSON.parse(readFileSync(join(M365, "package.json"), "utf8"));
 	deepStrictEqual(pkg.exports, {
 		".": "./index.ts",
@@ -137,6 +138,7 @@ await check("U21: m365 package.json exports matches the six-entry map and digest
 		"./rules-block": "./core/rules-block.ts",
 		"./teams-digest": "./teams/digest-surface.ts",
 		"./board": "./teams/board.ts",
+		"./channel-hooks": "./teams/channel-hooks.ts",
 	});
 	await import("../bin/strip-types.mjs");
 	const surface = await import("pi-ext-m365/teams-digest");

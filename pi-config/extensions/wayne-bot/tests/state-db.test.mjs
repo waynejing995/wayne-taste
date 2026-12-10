@@ -100,6 +100,7 @@ try {
 			"board_cards",
 			"board_comments",
 			"board_events",
+			"board_inbound",
 			"board_wakes",
 			"bot_imports",
 			"cursors",
@@ -111,9 +112,9 @@ try {
 			"schedule_state",
 			"thens",
 		]);
-		// Bot-scoped tables start their primary key with bot_slug. The board is shared, inbox_rows and hints use an
+		// Bot-scoped tables start their primary key with bot_slug. The board and its inbound queue are shared, inbox_rows and hints use an
 		// integer key (checked by the index test below), and meta is the one key-value table.
-		const unscoped = new Set(["meta", "board_cards", "board_comments", "board_events", "board_wakes", "inbox_rows", "hints"]);
+		const unscoped = new Set(["meta", "board_cards", "board_comments", "board_events", "board_inbound", "board_wakes", "inbox_rows", "hints"]);
 		for (const t of tables.filter((t) => !unscoped.has(t))) {
 			const pk = withRead(root, [], (db) => db.prepare(`PRAGMA table_info(${t})`).all().filter((c) => Number(c.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk)));
 			strictEqual(pk[0]?.name, "bot_slug", `${t}: primary key must start with bot_slug`);

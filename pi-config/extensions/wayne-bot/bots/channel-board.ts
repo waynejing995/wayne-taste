@@ -7,7 +7,7 @@ import { homeBot } from "../bots/home.ts";
 import { botsRoot, defaultBotSlug } from "../bots/registry.ts";
 import { channelCardAction, type InboundBody } from "../state/auto-cards.ts";
 import { withWrite } from "../state/db.ts";
-import { startBoardAuto, type BoardRun } from "./auto-child.ts";
+import { startBoardAuto, type BoardRun } from "./board-auto-child.ts";
 
 /** `bin/board auto` argv for one delivery, or undefined when the event names no card action. */
 export function channelBoardArgs(e: ChannelBoardDelivery, author: string): string[] | undefined {

@@ -21,7 +21,7 @@ delete process.env.WAYNE_BOT;
 delete process.env.WAYNE_BOT_INBOX;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { channelBoardArgs, registerChannelBoardListener } = await jiti.import("../board/auto-listener.ts");
+const { channelBoardArgs, registerChannelBoardListener } = await jiti.import("../bots/channel-board.ts");
 const { onChannelBoardEvent, emitChannelBoardEvent } = await jiti.import("pi-ext-m365/channel-hooks");
 const { withRead, withWrite } = await jiti.import("../state/db.ts");
 const { syncHome, releaseHome, configureHome } = await jiti.import("../bots/home.ts");

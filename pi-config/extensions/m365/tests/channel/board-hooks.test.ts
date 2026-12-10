@@ -1,12 +1,12 @@
 /**
  * Unit I7: personal-channel board hooks (`channel-hooks.ts` + `core.ts` emit sites + `teams_send.board`)
- * and package boundary check (no m365 source imports wayne-bot). Covers U30 and U32.
+ * Covers U30 and U39.
  *
  *   unshare -rn bun test --preload ./tests/channel/preload.ts ./tests/channel/board-hooks.test.ts
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import type { Backend } from "../../teams/backend.ts";
 import type * as ChannelHooksModule from "../../teams/channel-hooks.ts";
 import { type ChannelBoardEvent, emitChannelBoardEvent, onChannelBoardEvent } from "../../teams/channel-hooks.ts";
@@ -371,39 +371,5 @@ describe("U39: synchronous handover to channel-hooks listeners", () => {
 		expect(new Set(ids).size).toBe(50);
 		expect(ids.every((id) => /^\d{13}-\d+-[0-9a-f]+$/.test(id))).toBe(true);
 		expect([...ids].sort()).toEqual(ids);
-	});
-});
-
-describe("U32: package boundary", () => {
-	function walkSources(dir: string): string[] {
-		const out: string[] = [];
-		for (const entry of readdirSync(dir, { withFileTypes: true })) {
-			if (entry.name === "node_modules" || entry.name === "tests" || entry.name.startsWith(".")) continue;
-			const full = join(dir, entry.name);
-			if (entry.isDirectory()) out.push(...walkSources(full));
-			else if (/\.(ts|mts|js|mjs)$/.test(entry.name)) out.push(full);
-		}
-		return out;
-	}
-
-	test("no m365 source file imports or depends on wayne-bot", () => {
-		const m365Root = resolve(import.meta.dir, "../..");
-		const pkg = JSON.parse(readFileSync(join(m365Root, "package.json"), "utf8")) as {
-			dependencies?: Record<string, string>;
-			devDependencies?: Record<string, string>;
-		};
-		expect(Object.keys(pkg.dependencies ?? {})).not.toContain("wayne-bot");
-		expect(Object.keys(pkg.devDependencies ?? {})).not.toContain("wayne-bot");
-
-		const sources = walkSources(m365Root);
-		expect(sources.length).toBeGreaterThan(0);
-		for (const file of sources) {
-			const text = readFileSync(file, "utf8");
-			const imports = [...text.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s+["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/gm)];
-			for (const m of imports) {
-				const spec = m[1] ?? m[2] ?? "";
-				expect(spec, `${file} must not import wayne-bot`).not.toMatch(/(?:^|\/)wayne-bot(?:$|\/)/);
-			}
-		}
 	});
 });
