@@ -1,6 +1,6 @@
 /**
  * Rewrite one program-kept top-level list of the hand-written rules.yaml (`teams_watch`, or the `schedule` job
- * definitions that wayne-bot's config verbs edit) in place, leaving every other byte as the user wrote it.
+ * definitions the inbox config verbs edit) in place, leaving every other byte as the user wrote it.
  *
  * The block is the key line, the indented or column-0 `- ` lines under it, and blank lines between them, plus the
  * program's own header comment when it sits right above the key. A column-0 comment or key ends it, and so do blank
