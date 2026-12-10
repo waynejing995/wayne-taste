@@ -327,13 +327,15 @@ function journalMode(db: SqliteDb): string {
 /**
  * A connection to the state database. A writer creates the root and the file, switches to WAL and migrates; a read
  * of a missing file, or of one whose schema a concurrent writer is still creating (`user_version` 0), gets
- * `undefined`, so no read creates anything.
+ * `undefined`, so no read creates anything. A read opens the file read-only, so closing it cannot checkpoint the
+ * WAL. The read path's pragmas (busy_timeout, synchronous, foreign_keys, user_version) are all connection
+ * settings or queries, valid on a read-only connection.
  */
 export function openState(root: string, opts: { write: boolean; busyTimeoutMs?: number }): SqliteDb | undefined {
 	const file = stateDbPath(root);
 	if (!opts.write && !existsSync(file)) return undefined;
 	if (opts.write) mkdirSync(root, { recursive: true });
-	const db = guard(mapped(() => openSqlite(file)));
+	const db = guard(mapped(() => openSqlite(file, { readOnly: !opts.write })));
 	try {
 		// INBOX_LOCK_WAIT_MS is the lock wait every inbox connection uses; 12 s unless the env or the caller says otherwise.
 		const busy = opts.busyTimeoutMs ?? Number(process.env.INBOX_LOCK_WAIT_MS ?? 12_000);

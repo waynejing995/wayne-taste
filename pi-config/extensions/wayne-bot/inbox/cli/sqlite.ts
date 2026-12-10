@@ -31,19 +31,26 @@ interface RawDb {
 	close(): void;
 }
 
-type RawDbConstructor = new (file: string) => RawDb;
+type RawDbConstructor = new (file: string, opts?: Record<string, boolean>) => RawDb;
 
-let driver: RawDbConstructor | undefined;
+/** The two drivers spell the read-only flag differently: node `readOnly`, bun `readonly`. */
+interface Driver {
+	ctor: RawDbConstructor;
+	readOnlyKey: "readOnly" | "readonly";
+}
 
-function loadDriver(): RawDbConstructor {
+let driver: Driver | undefined;
+
+function loadDriver(): Driver {
 	if (driver) return driver;
 	const fromNode = process.getBuiltinModule?.("node:sqlite")?.DatabaseSync;
 	if (fromNode) {
-		driver = fromNode as RawDbConstructor;
+		driver = { ctor: fromNode as RawDbConstructor, readOnlyKey: "readOnly" };
 		return driver;
 	}
 	try {
-		driver = createRequire(import.meta.url)("bun:sqlite").Database as RawDbConstructor;
+		const ctor = createRequire(import.meta.url)("bun:sqlite").Database as RawDbConstructor;
+		driver = { ctor, readOnlyKey: "readonly" };
 	} catch {
 		throw new Error("no SQLite driver: need node:sqlite (node >= 22.13) or bun:sqlite");
 	}
@@ -62,10 +69,10 @@ function wrapStatement(st: RawStatement): SqliteStatement {
 	};
 }
 
-/** Open (creating) the SQLite file on the runtime's driver. Throws when neither driver loads. */
-export function openSqlite(file: string): SqliteDb {
-	const Database = loadDriver();
-	const db = new Database(file);
+/** Open (creating) the SQLite file on the runtime's driver. `readOnly` opens a connection that cannot write, so closing it never checkpoints the WAL. Throws when neither driver loads. */
+export function openSqlite(file: string, opts: { readOnly?: boolean } = {}): SqliteDb {
+	const { ctor: Database, readOnlyKey } = loadDriver();
+	const db = opts.readOnly ? new Database(file, { [readOnlyKey]: true }) : new Database(file);
 	return {
 		exec: (sql) => {
 			db.exec(sql);

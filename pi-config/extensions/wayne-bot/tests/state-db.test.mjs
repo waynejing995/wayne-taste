@@ -6,7 +6,8 @@
  */
 import { deepStrictEqual, ok, strictEqual, throws } from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -34,6 +35,8 @@ async function check(label, fn) {
 const EXT_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const HOOK = join(EXT_ROOT, "bin", "strip-types.mjs");
 const DB_URL = pathToFileURL(join(EXT_ROOT, "state", "db.ts")).href;
+
+const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 /** A child that opens `root` as a writer, then runs one BEGIN IMMEDIATE/COMMIT, once the parent says go. */
 const RACER_CODE = [
@@ -289,6 +292,67 @@ try {
 			const results = await openRace(join(tmp, `race-${round}`));
 			for (const [i, r] of results.entries()) strictEqual(r.status, 0, `round ${round}, child ${i}: ${r.err.trim()}`);
 		}
+	});
+
+	// F6 (review): a read connection must be read-only, so closing it can never checkpoint uncheckpointed WAL frames
+	// into the main file and delete the -wal. Each check gets its own copy: the writer stays open while the trio is
+	// copied, so a copy holds uncheckpointed frames and no other connection — a read-write open of it is the last closer.
+
+	/** Builds a copy of a v3 state DB holding uncheckpointed WAL frames, with no other connection open on it. */
+	function makeWalCopy(name) {
+		const fresh = join(tmp, `f6-fresh-${name}`);
+		const writer = openState(fresh, { write: true });
+		try {
+			writer.exec("PRAGMA wal_autocheckpoint=0");
+			writer.exec("BEGIN IMMEDIATE");
+			const insert = writer.prepare("INSERT INTO board_inbound (id, body, created_at) VALUES (?, '{}', '2026-12-11T00:00:00Z')");
+			for (let i = 0; i < 20; i++) insert.run(`f6-${name}-${i}`);
+			writer.exec("COMMIT");
+			ok(existsSync(`${stateDbPath(fresh)}-wal`), "setup: the writes left no -wal file (autocheckpoint ran)");
+			const copy = join(tmp, `f6-copy-${name}`);
+			mkdirSync(copy);
+			for (const suffix of ["", "-wal", "-shm"]) copyFileSync(stateDbPath(fresh) + suffix, join(copy, "wayne-bot.sqlite" + suffix));
+			return copy;
+		} finally {
+			writer.close();
+		}
+	}
+
+	await check("F6: withRead on a DB with uncheckpointed WAL frames changes neither the main file nor -wal", () => {
+		const main = join(makeWalCopy("read"), "wayne-bot.sqlite");
+		const wal = `${main}-wal`;
+		const mainBefore = sha256(main);
+		const walBefore = sha256(wal);
+		const seen = withRead(dirname(main), -1, (db) => Number(db.prepare("SELECT COUNT(*) AS n FROM board_inbound").get().n));
+		strictEqual(seen, 20, "the reader did not see the uncheckpointed rows");
+		ok(existsSync(wal), "the read removed the -wal file");
+		strictEqual(sha256(main), mainBefore, "the read changed the main file");
+		strictEqual(sha256(wal), walBefore, "the read changed the -wal file");
+	});
+
+	await check("F6: bin/board auto sync --dry-run on that copy leaves both files byte-identical", async () => {
+		const copy = makeWalCopy("dryrun");
+		const main = join(copy, "wayne-bot.sqlite");
+		const wal = `${main}-wal`;
+		const mainBefore = sha256(main);
+		const walBefore = sha256(wal);
+		const childEnv = { ...process.env, WAYNE_BOTS_DIR: copy };
+		delete childEnv.WAYNE_BOT;
+		delete childEnv.WAYNE_BOT_INBOX;
+		delete childEnv.WAYNE_INBOX_DIR;
+		const run = await new Promise((resolve, reject) => {
+			const child = spawn(join(EXT_ROOT, "bin", "board"), ["auto", "sync", "--dry-run"], { env: childEnv });
+			let stdout = "";
+			let stderr = "";
+			child.stdout.setEncoding("utf8").on("data", (c) => (stdout += c));
+			child.stderr.setEncoding("utf8").on("data", (c) => (stderr += c));
+			child.on("error", reject);
+			child.on("close", (status) => resolve({ status, stdout, stderr }));
+		});
+		strictEqual(run.status, 0, `exit ${run.status}\nstdout: ${run.stdout.trim()}\nstderr: ${run.stderr.trim()}`);
+		ok(existsSync(wal), "the dry run removed the -wal file");
+		strictEqual(sha256(main), mainBefore, "the dry run changed the main file");
+		strictEqual(sha256(wal), walBefore, "the dry run changed the -wal file");
 	});
 
 } finally {
