@@ -12,6 +12,7 @@ import { readLive } from "../state/rows.ts";
 import { InboxError, parseYaml } from "../inbox/cli/ledger.ts";
 import { ownerAmong, storeForBot } from "../inbox/cli/store.ts";
 import { syncColleagues } from "./colleagues.ts";
+import { removeBot } from "./remove.ts";
 import { BotConfigError, BotNotFound, botsRoot, createBot, editBot, expandHome, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
 
 type Opt = { help?: string; required?: boolean; flag?: boolean };
@@ -239,6 +240,14 @@ const COMMANDS: Record<string, Command> = {
 	},
 	enable: { help: "Turn a bot on; the heartbeat hosts it again on its next tick.", args: ["slug"], run: (p) => setEnabled(p.args[0], true) },
 	disable: { help: "Turn a bot off; its host closes on the heartbeat's next tick.", args: ["slug"], run: (p) => setEnabled(p.args[0], false) },
+	rm: {
+		help: "Remove a disabled bot's profile dir. Refuses while it is enabled, holds a lease, has unarchived inbox rows, is the default bot, or owns a shared inbox. Without --yes prints what it would remove.",
+		args: ["slug"],
+		opts: {
+			yes: { help: "remove the profile dir (default: print the plan)", flag: true },
+		},
+		run: (p) => removeBot(p.args[0], { yes: p.opts.yes === "true" }),
+	},
 	"db import": {
 		help: "Import the board and bots' legacy files into wayne-bot.sqlite. --dry-run prints counts and writes nothing.",
 		args: ["slug...?"],

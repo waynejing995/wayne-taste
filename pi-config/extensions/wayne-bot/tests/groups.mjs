@@ -22,6 +22,7 @@ export const groups = [
 	{ label: "bot cli", script: join(root, "tests", "bot-cli.test.mjs"), local: false },
 	{ label: "bot db", script: join(root, "tests", "bot-db.test.mjs"), local: false, isolated: true },
 	{ label: "bot clock", script: join(root, "tests", "clock.test.mjs"), local: false },
+	{ label: "bot rm", script: join(root, "tests", "bot-rm.test.mjs"), local: false, isolated: true },
 	{ label: "state db", script: join(root, "tests", "state-db.test.mjs"), local: false, isolated: true },
 	{ label: "state import", script: join(root, "tests", "state-import.test.mjs"), local: false, isolated: true },
 	{ label: "state search", script: join(root, "tests", "state-search.prop.test.mjs"), local: false, isolated: true },
