@@ -17,6 +17,7 @@ const { withBotRead, withRead } = await jiti.import("../state/db.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { InboxError } = await jiti.import("../inbox/cli/ledger.ts");
 const {
+	fenceSource,
 	importKind,
 	isImported,
 	registerKind,
@@ -173,6 +174,23 @@ try {
 		strictEqual(readFileSync(store.file("a.json"), "utf8"), `${tombstoneLine("a.json")}\n`);
 		strictEqual(sha256(readFileSync(store.file("a.json.migrated"))), imported);
 		ok(record(store, "rows")?.fenced_at, "the rerun did not finish the fence");
+	});
+
+	await check("fence: a pre-existing .migrated backup whose bytes differ from the imported source fails naming the backup", () => {
+		const store = fresh("fencebak");
+		const original = `${JSON.stringify([{ id: 1 }])}\n`;
+		writeFileSync(store.file("a.json"), original);
+		writeFileSync(store.file("a.json.migrated"), `${JSON.stringify([{ id: 9 }])}\n`);
+		throws(
+			() => fenceSource(store.file("a.json"), sha256(original)),
+			(e) => e instanceof InboxError && e.message.includes(`${store.file("a.json")}.migrated exists and does not hold the bytes imported from a.json`),
+		);
+		strictEqual(readFileSync(store.file("a.json"), "utf8"), original, "a mismatched backup must not tombstone the source");
+		// Matching bytes are accepted: the source is tombstoned and the backup stays a hard link of it.
+		writeFileSync(store.file("a.json.migrated"), original);
+		fenceSource(store.file("a.json"), sha256(original));
+		strictEqual(readFileSync(store.file("a.json"), "utf8"), `${tombstoneLine("a.json")}\n`);
+		strictEqual(statSync(store.file("a.json.migrated")).nlink, 1, "an existing backup must not be re-linked");
 	});
 
 	await check("U6: removing a key keeps comments outside it and key order; the first rewrite links the original bytes; a no-op writes nothing", () => {

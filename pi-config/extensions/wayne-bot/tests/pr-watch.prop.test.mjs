@@ -20,7 +20,7 @@ const MODULE = dirname(dirname(fileURLToPath(import.meta.url)));
 const INBOX_BIN = join(MODULE, "bin", "inbox");
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { addEvent, firstMatch, loadRules, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
+const { addEvent, firstMatch, InboxError, loadRules, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { listPrWatches, PR_RULES, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
 
@@ -300,6 +300,12 @@ await check("U22: watchPr refuses 0 and 1.5 and a blank owner; unwatchPr refuses
 	throws(() => watchPr(store, PLACE, 1.5, "ada"), numberMsg(1.5));
 	throws(() => watchPr(store, PLACE, 1, "  "), (e) => e instanceof Error && e.message === "owner must not be empty");
 	throws(() => unwatchPr(store, PLACE, 0), numberMsg(0));
+	deepStrictEqual(listPrWatches(store, true), [], "a refusal writes no watch");
+});
+
+await check("watchPr on a rules.yaml without a github section names the repo instead of a TypeError", () => {
+	const store = fresh("watch-no-github", "schedule: []\n");
+	throws(() => watchPr(store, PLACE, 7, "ada"), (e) => e instanceof InboxError && e.message === `${PLACE} is not a github place in rules.yaml; add it there first`);
 	deepStrictEqual(listPrWatches(store, true), [], "a refusal writes no watch");
 });
 

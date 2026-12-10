@@ -147,6 +147,13 @@ await check("migration refuses the default live directory", async () => {
 	ok(result.status !== 0 && result.stderr.includes("--dir is required"), result.stderr);
 });
 
+await check("migrate-facts refuses a --dir without --bot", async () => {
+	const { spawnSync } = await import("node:child_process");
+	const script = new URL("../cli/migrate-facts.ts", import.meta.url);
+	const result = spawnSync(process.execPath, ["--no-warnings", "--experimental-strip-types", script.pathname, "--dir", process.env.WAYNE_INBOX_DIR], { encoding: "utf8" });
+	ok(result.status !== 0 && result.stderr.includes("--bot is required"), result.stderr);
+});
+
 await check("migrate-facts --dry-run reports the refusals and counts a real run gets", async () => {
 	const { spawnSync } = await import("node:child_process");
 	const script = new URL("../cli/migrate-facts.ts", import.meta.url);

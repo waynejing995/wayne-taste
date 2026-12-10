@@ -20,7 +20,7 @@ import { makeBot } from "./helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { stateDbPath, withRead } = await jiti.import("../state/db.ts");
-const { exportBot, importAll, status: dbStatus, tombstoneLine } = await jiti.import("../state/legacy-import.ts");
+const { KINDS, exportBot, importAll, importKind, importLegacyBoard, status: dbStatus, tombstoneLine } = await jiti.import("../state/legacy-import.ts");
 const { readLive, readArchive } = await jiti.import("../state/rows.ts");
 const { listThens } = await jiti.import("../state/thens.ts");
 const { getCursor, putCursor } = await jiti.import("../state/cursors.ts");
@@ -341,6 +341,371 @@ await check("U46: held lease on alfred makes `bot db import` exit 1 naming alfre
 	} finally {
 		child.kill("SIGTERM");
 		await new Promise((resolve) => child.on("close", resolve));
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+const CANONICAL_42 = `    - when: { number: 42, event: review, actor: auto-review }
+      action: do
+      tag: pr-review
+      owner: sess1
+    - when: { number: 42, event: check, state: [FAILURE, TIMED_OUT, CANCELLED] }
+      action: do
+      tag: ci-failed
+      owner: sess1
+    - when: { number: 42, event: merged }
+      action: log
+      tag: pr-merged`;
+
+/** A WAL database whose last committed row lives only in the -wal sidecar, so a copy that drops it under-counts. */
+function walDb(file, ddl, insert) {
+	const db = new DatabaseSync(file);
+	db.exec(`PRAGMA journal_mode=WAL; ${ddl}`);
+	db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+	insert(db);
+	return db;
+}
+
+await check("dry-run copies -wal sidecars: uncheckpointed board and inbox rows are counted, and a Wave 1 inbox.sqlite is read from a temp copy", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-wal-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	mkdirSync(home, { recursive: true });
+	const bot = makeBot(root, "alfred");
+	mkdirSync(bot.inbox, { recursive: true });
+	writeFileSync(join(bot.inbox, "rules.yaml"), "schedule: []\n");
+	const board = walDb(join(root, "board.sqlite"), `
+CREATE TABLE cards (id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', owner TEXT, watchers TEXT NOT NULL DEFAULT '[]', links TEXT NOT NULL DEFAULT '[]', summary TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE comments (id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, mentions TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL);
+CREATE TABLE board_events (id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL, kind TEXT NOT NULL, actor TEXT NOT NULL, comment_id INTEGER, payload TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL);
+CREATE TABLE wakes (id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, target_bot TEXT NOT NULL, card_id INTEGER NOT NULL, created_at TEXT NOT NULL, delivered_at TEXT);
+`, (db) => db.prepare("INSERT INTO cards (id, title, created_by, created_at, updated_at) VALUES (1, 'wal card', 'wayne', '2026-12-08 10:00', '2026-12-08 10:00')").run());
+	const inbox = walDb(join(bot.inbox, "inbox.sqlite"), `
+CREATE TABLE rows (seq INTEGER PRIMARY KEY AUTOINCREMENT, id INTEGER NOT NULL, key TEXT NOT NULL, subject TEXT NOT NULL, first_seen TEXT NOT NULL, source TEXT NOT NULL, tag TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL, owner TEXT NOT NULL, note TEXT NOT NULL, link TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0, archive_seq INTEGER);
+`, (db) => db.prepare("INSERT INTO rows (id, key, subject, first_seen, source, tag, action, state, owner, note, link) VALUES (1, 'k', 's', '2026-12-07 09:00', 'test', 't', 'notify', 'open', '', 'n', '')").run());
+	try {
+		const before = tree(tmp);
+		const dry = runBot(root, home, ["db", "import", "--dry-run"]);
+		strictEqual(dry.status, 0, dry.stderr);
+		ok(dry.stdout.includes("board: would import (1 cards, 0 comments, 0 events, 0 wakes)"), dry.stdout);
+		ok(dry.stdout.includes("alfred rows: would import (1 live, 0 archive)"), dry.stdout);
+		deepStrictEqual(tree(tmp), before, "--dry-run must not checkpoint or otherwise touch the WAL sources");
+		ok(!dry.stdout.includes("unlifted"), dry.stdout);
+	} finally {
+		board.close();
+		inbox.close();
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("import reports a leading non-canonical when.number rule and a when.number rule left below a broad rule", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-unlifted-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	mkdirSync(home, { recursive: true });
+	const bot = makeBot(root, "alfred");
+	mkdirSync(bot.inbox, { recursive: true });
+	writeFileSync(join(bot.inbox, "rules.yaml"), `github:
+  org/repo:
+    - when: { number: 7, event: review }
+      action: do
+      tag: pr-review
+      owner: sess1
+    - when: { event: review }
+      action: do
+      tag: pr-review
+    - when: { number: 8, event: review }
+      action: do
+      tag: pr-review
+      owner: sess1
+`);
+	try {
+		const imp = runBot(root, home, ["db", "import"]);
+		strictEqual(imp.status, 0, imp.stderr);
+		ok(imp.stdout.includes("unlifted alfred org/repo#7: not the canonical watch rules"), imp.stdout);
+		ok(imp.stdout.includes("unlifted alfred org/repo#8: a rule without `number` sits above it"), imp.stdout);
+		// #7's prefix was consumed, so the rules.yaml keeps every rule and the watch was not created.
+		const rules = readFileSync(join(bot.inbox, "rules.yaml"), "utf8");
+		ok(rules.includes("number: 7"), rules);
+		ok(!existsSync(stateDbPath(root)) || withRead(root, 0, (db) => Number(db.prepare("SELECT count(*) AS n FROM pr_watches WHERE bot_slug = 'alfred'").get().n)) === 0);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("a bot without rules.yaml imports and reports unfenced: none; an empty bots root prints no bots", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-norules-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	const empty = join(tmp, "empty");
+	mkdirSync(home, { recursive: true });
+	mkdirSync(empty, { recursive: true });
+	const bot = makeBot(root, "alfred");
+	mkdirSync(bot.inbox, { recursive: true });
+	try {
+		const none = runBot(empty, home, ["db", "import"]);
+		strictEqual(none.status, 0, none.stderr);
+		strictEqual(none.stdout.trim(), `no bots under ${empty}`);
+
+		const imp = runBot(root, home, ["db", "import"]);
+		strictEqual(imp.status, 0, imp.stderr);
+		ok(imp.stdout.includes("alfred rows: imported (0 live, 0 archive)"), imp.stdout);
+		ok(!imp.stdout.includes("unlifted"), imp.stdout);
+		const st = runBot(root, home, ["db", "status"]);
+		strictEqual(st.status, 0, st.stderr);
+		ok(st.stdout.includes("unfenced: none"), st.stdout);
+		ok(!st.stdout.includes("rules.yaml"), st.stdout);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("a broken bot.yaml fails bot db import and is listed by bot db status, which continues", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-broken-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	mkdirSync(home, { recursive: true });
+	const good = makeBot(root, "alfred");
+	mkdirSync(good.inbox, { recursive: true });
+	writeFileSync(join(good.inbox, "rules.yaml"), "schedule: []\n");
+	const bad = makeBot(root, "zed");
+	writeFileSync(join(bad.home, "bot.yaml"), "id: [\n");
+	try {
+		const imp = runBot(root, home, ["db", "import"]);
+		strictEqual(imp.status, 1, `expected exit 1, got ${imp.status}: ${imp.stdout}`);
+		ok(imp.stderr.includes(join(bad.home, "bot.yaml")), imp.stderr);
+		ok(!existsSync(stateDbPath(root)), "a broken profile must fail before any import writes");
+
+		const st = runBot(root, home, ["db", "status"]);
+		strictEqual(st.status, 0, st.stderr);
+		ok(st.stdout.includes(`broken: ${join(bad.home, "bot.yaml")}`), st.stdout);
+		ok(st.stdout.includes("bot alfred"), st.stdout);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("two enabled bots sharing an inbox: bot db status names the owner error and continues", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-shared-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	const shared = join(tmp, "shared");
+	mkdirSync(home, { recursive: true });
+	mkdirSync(shared, { recursive: true });
+	makeBot(root, "alfred", { inbox: shared });
+	makeBot(root, "zed", { inbox: shared });
+	const other = makeBot(root, "other");
+	mkdirSync(other.inbox, { recursive: true });
+	try {
+		const st = runBot(root, home, ["db", "status"]);
+		strictEqual(st.status, 0, st.stderr);
+		ok(st.stdout.includes("bot alfred:"), st.stdout);
+		ok(st.stdout.includes("shared by enabled bots alfred, zed"), st.stdout);
+		ok(st.stdout.includes("bot zed:"), st.stdout);
+		ok(st.stdout.includes("bot other"), st.stdout);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("pre-import status reports rules.yaml:prs only for a canonical leading triple", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-prsflag-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	mkdirSync(home, { recursive: true });
+	const broad = makeBot(root, "alfred");
+	mkdirSync(broad.inbox, { recursive: true });
+	writeFileSync(join(broad.inbox, "rules.yaml"), `github:
+  org/repo:
+    - when: { event: review }
+      action: do
+      tag: pr-review
+`);
+	const ownerless = makeBot(root, "zed");
+	mkdirSync(ownerless.inbox, { recursive: true });
+	writeFileSync(join(ownerless.inbox, "rules.yaml"), `github:
+  org/repo:
+    - when: { number: 7, event: review, actor: auto-review }
+      action: do
+      tag: pr-review
+    - when: { number: 7, event: check, state: [FAILURE, TIMED_OUT, CANCELLED] }
+      action: do
+      tag: ci-failed
+    - when: { number: 7, event: merged }
+      action: log
+      tag: pr-merged
+`);
+	const canonical = makeBot(root, "canon");
+	mkdirSync(canonical.inbox, { recursive: true });
+	writeFileSync(join(canonical.inbox, "rules.yaml"), `github:\n  org/repo:\n${CANONICAL_42}\n`);
+	try {
+		const st = runBot(root, home, ["db", "status"]);
+		strictEqual(st.status, 0, st.stderr);
+		const block = (slug) => st.stdout.split(/^bot /m).find((b) => b.startsWith(slug)) ?? "";
+		ok(!block("alfred").includes("rules.yaml:prs"), block("alfred"));
+		ok(!block("zed").includes("rules.yaml:prs"), block("zed"));
+		ok(block("canon").includes("rules.yaml:prs"), block("canon"));
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("a crash after the board commit: dry-run and import say already imported, and status flags the unfenced file", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-boardcrash-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	mkdirSync(home, { recursive: true });
+	makeBot(root, "alfred");
+	seedLegacyBoard(root);
+	const legacy = join(root, "board.sqlite");
+	try {
+		throws(() => importLegacyBoard(root, { onStep: (step) => { if (step === "after-commit") throw new Error("crash-after-commit"); } }), /crash-after-commit/);
+		ok(!readFileSync(legacy, "utf8").startsWith("# moved to "), "the crash must leave board.sqlite unfenced");
+
+		const st = runBot(root, home, ["db", "status"]);
+		strictEqual(st.status, 0, st.stderr);
+		ok(st.stdout.includes("board: imported (1 cards, 1 comments, 0 events, 0 wakes) [unfenced: board.sqlite]"), st.stdout);
+
+		const dry = runBot(root, home, ["db", "import", "--dry-run"]);
+		strictEqual(dry.status, 0, dry.stderr);
+		ok(dry.stdout.includes("board: already imported (1 cards, 1 comments, 0 events, 0 wakes)"), dry.stdout);
+		ok(!readFileSync(legacy, "utf8").startsWith("# moved to "), "dry-run must not finish the fence");
+
+		const imp = runBot(root, home, ["db", "import"]);
+		strictEqual(imp.status, 0, imp.stderr);
+		ok(imp.stdout.includes("board: already imported (1 cards, 1 comments, 0 events, 0 wakes)"), imp.stdout);
+		strictEqual(readFileSync(legacy, "utf8"), `${tombstoneLine("board.sqlite")}\n`);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("status omits [unfenced: board.sqlite] when no legacy board exists, and flags a kind committed but not fenced", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-unfenced-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	mkdirSync(home, { recursive: true });
+	const bot = makeBot(root, "alfred");
+	mkdirSync(bot.inbox, { recursive: true });
+	writeFileSync(join(bot.inbox, "ledger.tsv"), `${LEDGER_HEADER}1\tk1\ts1\t2026-12-07 09:00\ttest\tt\tnotify\topen\t\tn\t\n`);
+	writeFileSync(join(bot.inbox, "rules.yaml"), "schedule: []\n");
+	try {
+		const bare = runBot(root, home, ["db", "status"]);
+		strictEqual(bare.status, 0, bare.stderr);
+		ok(bare.stdout.includes("board: not imported"), bare.stdout);
+		ok(!bare.stdout.includes("[unfenced: board.sqlite]"), bare.stdout);
+
+		const rows = KINDS.find((k) => k.kind === "rows");
+		throws(
+			() => importKind(openStore(bot.inbox, "alfred", root), rows, { onStep: (step) => { if (step === "after-commit") throw new Error("crash-after-commit"); } }),
+			/crash-after-commit/,
+		);
+		const st = runBot(root, home, ["db", "status"]);
+		strictEqual(st.status, 0, st.stderr);
+		ok(/rows: imported \(1 live, 0 archive\) \(unfenced\)/.test(st.stdout), st.stdout);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("a second import, and its dry-run, report already imported", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-again-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	mkdirSync(home, { recursive: true });
+	const bot = makeBot(root, "alfred");
+	mkdirSync(bot.inbox, { recursive: true });
+	writeFileSync(join(bot.inbox, "ledger.tsv"), `${LEDGER_HEADER}1\tk1\ts1\t2026-12-07 09:00\ttest\tt\tnotify\topen\t\tn\t\n`);
+	writeFileSync(join(bot.inbox, "rules.yaml"), "schedule: []\n");
+	seedLegacyBoard(root);
+	try {
+		const first = runBot(root, home, ["db", "import"]);
+		strictEqual(first.status, 0, first.stderr);
+		// The fence has tombstoned board.sqlite, so a dry-run no longer sees a board source to report.
+		writeFileSync(join(root, "board.sqlite"), readFileSync(join(root, "board.sqlite.migrated")));
+		const dry = runBot(root, home, ["db", "import", "--dry-run"]);
+		strictEqual(dry.status, 0, dry.stderr);
+		ok(dry.stdout.includes("board: already imported (1 cards, 1 comments, 0 events, 0 wakes)"), dry.stdout);
+		ok(dry.stdout.includes("alfred rows: already imported (1 live, 0 archive)"), dry.stdout);
+		ok(dry.stdout.includes("alfred thens: already imported (0 thens)"), dry.stdout);
+		ok(!readFileSync(join(root, "board.sqlite"), "utf8").startsWith("# moved to "), "dry-run must not re-fence the restored board");
+		const again = runBot(root, home, ["db", "import"]);
+		strictEqual(again.status, 0, again.stderr);
+		ok(again.stdout.includes("board: already imported (1 cards, 1 comments, 0 events, 0 wakes)"), again.stdout);
+		ok(again.stdout.includes("alfred rows: already imported (1 live, 0 archive)"), again.stdout);
+		ok(again.stdout.includes("alfred prs: already imported (0 prs)"), again.stdout);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+await check("export refuses a file path, synthesizes rules.yaml, recreates github and a removed repo, and leaves an unrun job untouched", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-export-"));
+	const root = join(tmp, "bots");
+	const home = join(tmp, "home");
+	mkdirSync(home, { recursive: true });
+	const bot = makeBot(root, "alfred");
+	mkdirSync(bot.inbox, { recursive: true });
+	writeFileSync(join(bot.inbox, "rules.yaml"), `schedule:
+  - name: poll
+    action: { kind: shell, argv: ["true"] }
+    every: 5
+  - name: idle
+    action: { kind: shell, argv: ["true"] }
+    every: 60
+`);
+	const store = openStore(bot.inbox, "alfred", root);
+	try {
+		patchRunState(store, "poll", () => ({ fires: 3 }));
+		writeFileSync(join(bot.inbox, "rules.yaml"), "github:\n  org/repo:\n    - action: ignore\n  org/other:\n    - action: ignore\n");
+		watchPr(store, "org/repo", 10, "sessA", "open pr");
+		watchPr(store, "org/other", 11, "sessB", "other pr");
+		writeFileSync(join(bot.inbox, "rules.yaml"), `schedule:
+  - name: poll
+    action: { kind: shell, argv: ["true"] }
+    every: 5
+  - name: idle
+    action: { kind: shell, argv: ["true"] }
+    every: 60
+`);
+
+		const fileTarget = join(tmp, "not-a-dir");
+		writeFileSync(fileTarget, "x");
+		throws(() => exportBot(store, fileTarget), (e) => e instanceof InboxError && e.message === `${fileTarget} is not a directory`);
+
+		// No rules.yaml at all: the export synthesizes one, github map included.
+		const bare = makeBot(root, "bare");
+		mkdirSync(bare.inbox, { recursive: true });
+		writeFileSync(join(bare.inbox, "rules.yaml"), "github:\n  org/repo:\n    - action: ignore\n");
+		const bareStore = openStore(bare.inbox, "bare", root);
+		watchPr(bareStore, "org/repo", 12, "sessC", "bare pr");
+		rmSync(join(bare.inbox, "rules.yaml"));
+		const bareDir = join(tmp, "bare-export");
+		exportBot(bareStore, bareDir);
+		const bareRules = YAML.parse(readFileSync(join(bareDir, "rules.yaml"), "utf8"));
+		strictEqual(bareRules.github["org/repo"].length, 3);
+
+		// github removed, and one watched repo removed: both are recreated; the unrun job stays clean.
+		writeFileSync(join(bot.inbox, "rules.yaml"), `schedule:
+  - name: poll
+    action: { kind: shell, argv: ["true"] }
+    every: 5
+  - name: idle
+    action: { kind: shell, argv: ["true"] }
+    every: 60
+github:
+  org/repo:
+    - action: ignore
+`);
+		const dir = join(tmp, "export");
+		exportBot(store, dir);
+		const doc = YAML.parse(readFileSync(join(dir, "rules.yaml"), "utf8"));
+		strictEqual(doc.github["org/repo"].length, 4, "the triple is prepended to the existing repo list");
+		strictEqual(doc.github["org/other"].length, 3, "a repo absent from rules.yaml is recreated");
+		strictEqual(doc.schedule.find((j) => j.name === "poll").fires, 3);
+		ok(!("fires" in doc.schedule.find((j) => j.name === "idle")), "an unrun job must not gain run fields");
+		ok(!("last" in doc.schedule.find((j) => j.name === "idle")));
+	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
 });

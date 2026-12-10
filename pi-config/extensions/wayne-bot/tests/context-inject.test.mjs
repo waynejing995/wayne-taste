@@ -12,6 +12,8 @@ import { makeBot } from "./helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
+const { stateDbPath } = await jiti.import("../state/db.ts");
 const { upsertFact } = await jiti.import("../inbox/cli/facts.ts");
 const { putAgentWatch, watchPr } = await jiti.import("../state/watches.ts");
 const { dueHints, listHints, putHint } = await jiti.import("../state/hints.ts");
@@ -308,6 +310,46 @@ try {
 		ok(!res.hintsText.includes(text), "the full hint text must not fit");
 		deepStrictEqual(res.hints, [{ id: due.id, dueAt: due.dueAt }]);
 		ok(res.content.includes(res.hintsText));
+	});
+
+	// Two due hints where the oldest alone exceeds the cap: it is clamped, the count of hints left out is named.
+	await check("U24: an oversized first hint among two due hints is clamped and names the 1 of 2 shown", () => {
+		const { store } = freshBot("u24-two-hints");
+		putHint(store, { key: "long", text: "z".repeat(2500), dueAt: "2020-01-01 00:00" });
+		putHint(store, { key: "short", text: "Second reminder", dueAt: "2020-01-02 00:00" });
+		const res = renderContext(store, new Date(2026, 11, 10, 12, 0), undefined);
+		ok(res);
+		ok(res.hintsText.length <= 2000, `hintsText length ${res.hintsText.length} > 2000`);
+		ok(res.hintsText.startsWith("Hints:\n- [hint long] "), res.hintsText.slice(0, 40));
+		ok(res.hintsText.endsWith("\n… 1 of 2 hints shown"), res.hintsText.slice(-40));
+		ok(!res.hintsText.includes("Second reminder"), "the hint left out is not rendered");
+		strictEqual(res.hints.length, 1);
+		strictEqual(res.hints[0].id, dueHints(store, new Date(2026, 11, 10, 12, 0))[0].id);
+	});
+
+	// agent_end ack that fails (the DB is write-locked past the 200 ms budget) warns and never throws out of the hook.
+	await check("U25: agent_end with a write-locked state DB warns and fails open", async () => {
+		const { profile, store } = freshBot("u25-end-locked");
+		putHint(store, { key: "locked-hint", text: "Pending", dueAt: "2020-01-01 00:00" });
+		const [due] = dueHints(store, new Date());
+		const branch = [{ type: "custom_message", customType: "wayne-bot-context", details: { bot: "u25-end-locked", hints: [{ id: due.id, dueAt: due.dueAt }] } }];
+		const { fire } = makeFakePi(() => profile);
+		const ctx = { agent: { kind: "main" }, hasUI: true, sessionManager: { getBranch: () => branch } };
+
+		const locker = openSqlite(stateDbPath(store.root));
+		const warns = [];
+		const origWarn = console.warn;
+		console.warn = (...a) => warns.push(a.join(" "));
+		try {
+			locker.exec("BEGIN IMMEDIATE");
+			await fire("agent_end", {}, ctx);
+		} finally {
+			locker.exec("ROLLBACK");
+			locker.close();
+			console.warn = origWarn;
+		}
+		ok(warns.some((w) => /^wayne-bot context: u25-end-locked: .*locked/.test(w)), `expected a lock warning, got ${JSON.stringify(warns)}`);
+		strictEqual(listHints(store).length, 1, "the hint stays unacked after a failed ack");
 	});
 
 	// A custom message that is not this bot's context, and another bot's context entry, must not ack this store.

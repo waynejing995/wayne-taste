@@ -412,6 +412,16 @@ try {
 		strictEqual(job.last_ok, undefined);
 		ok(job.next_fire && job.next_fire !== "2026-12-10 12:00");
 	});
+
+	await check("patchRunState writes nothing and returns undefined when the change returns undefined", () => {
+		const store = fresh("patch-noop");
+		patchRunState(store, "steady", () => ({ next_fire: "2026-12-10 12:00", fires: 3 }));
+		const before = runStates(store).get("steady");
+		strictEqual(patchRunState(store, "steady", () => undefined), undefined);
+		deepStrictEqual(runStates(store).get("steady"), before, "schedule_state left as it was");
+		strictEqual(patchRunState(store, "absent", () => undefined), undefined);
+		strictEqual(runStates(store).has("absent"), false, "no row inserted for a no-op on a missing job");
+	});
 } finally {
 	if (savedBot === undefined) delete process.env.WAYNE_BOT;
 	else process.env.WAYNE_BOT = savedBot;

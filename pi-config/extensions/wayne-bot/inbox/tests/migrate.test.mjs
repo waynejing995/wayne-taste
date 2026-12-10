@@ -17,6 +17,7 @@ const ROOT = join(HERE, "..", "..");
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../cli/main.ts");
 const { readJobs } = await jiti.import("../cli/jobs.ts");
+const { patchRunState, runStates } = await jiti.import("../../state/schedule.ts");
 const { stamp } = await jiti.import("../cli/ledger.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
 
@@ -123,6 +124,44 @@ await check("a pre-native digest job with bash tools migrates to native inbox to
 	if ((await run("rules-migrate")) !== "rules.yaml already current") throw new Error("second run migrated again");
 });
 
+
+await check("rules-migrate with no teams-digest job in schedule reports already current", async () => {
+	const file = join(home, "rules.yaml");
+	writeFileSync(file, "schedule: []\n");
+	const before = readFileSync(file, "utf8");
+	if ((await run("rules-migrate")) !== "rules.yaml already current") throw new Error("empty schedule was rewritten");
+	if (readFileSync(file, "utf8") !== before) throw new Error("rules.yaml changed");
+});
+
+await check("a teams-digest job without tools gets the template tools", async () => {
+	const file = join(home, "rules.yaml");
+	const { tools: _tools, ...withoutTools } = templateJob;
+	writeFileSync(file, YAML.stringify({ schedule: [{ ...withoutTools, action: { kind: "digest", text: "stale text" } }] }));
+	const out = await run("rules-migrate");
+	const job = YAML.parse(readFileSync(file, "utf8"), { version: "1.1" }).schedule.find((item) => item.name === "teams-digest");
+	if (out !== "migrated teams-digest") throw new Error(`output ${JSON.stringify(out)}`);
+	if (JSON.stringify(job.tools) !== JSON.stringify(templateJob.tools)) throw new Error(`tools ${JSON.stringify(job.tools)}`);
+});
+
+await check("rules-migrate keeps the other jobs in schedule unchanged", async () => {
+	const file = join(home, "rules.yaml");
+	const other = { name: "nightly-sync", enabled: true, every: 60, action: { kind: "shell", argv: ["echo", "hi"] }, timeout: 30 };
+	writeFileSync(file, YAML.stringify({ schedule: [{ name: "teams-digest", action: { kind: "prompt", text: "Read watched chats." }, enabled: true }, other] }));
+	const out = await run("rules-migrate");
+	const schedule = YAML.parse(readFileSync(file, "utf8"), { version: "1.1" }).schedule;
+	if (!out.startsWith("migrated teams-digest")) throw new Error(`output ${JSON.stringify(out)}`);
+	if (JSON.stringify(schedule.find((item) => item.name === "nightly-sync")) !== JSON.stringify(other)) throw new Error(`other job changed: ${JSON.stringify(schedule)}`);
+	if (schedule.length !== 2) throw new Error(`schedule length ${schedule.length}`);
+});
+
+await check("rules-migrate keeps a backfill_since already in run state", async () => {
+	const file = join(home, "rules.yaml");
+	writeFileSync(file, LEGACY);
+	patchRunState(store, "teams-digest", () => ({ backfill_since: "2026-11-01 00:00" }));
+	await run("rules-migrate");
+	const state = runStates(store).get("teams-digest");
+	if (state?.backfill_since !== "2026-11-01 00:00") throw new Error(`backfill_since overwritten: ${state?.backfill_since}`);
+});
 
 await check("running migrate-rules.ts directly never claims a migration it did not write", () => {
 	const file = join(home, "rules.yaml");
