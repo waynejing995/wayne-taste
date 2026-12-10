@@ -79,7 +79,7 @@ export interface AskMeta {
 
 export type BridgeRequest =
 	| { verb: "whoami"; from?: string }
-	| { verb: "list"; from?: string; status?: string; owner?: string; all?: boolean }
+	| { verb: "list"; from?: string; status?: string; owner?: string; kind?: string; all?: boolean }
 	| { verb: "show"; from?: string; id: number }
 	| {
 			verb: "create";
@@ -90,7 +90,10 @@ export type BridgeRequest =
 			links?: string[];
 			summary?: string;
 			status?: string;
-	  }
+			kind?: string;
+			agentName?: string;
+			prRef?: string;
+		}
 	| {
 			verb: "update";
 			from?: string;
@@ -101,7 +104,10 @@ export type BridgeRequest =
 			watchers?: string[];
 			links?: string[];
 			summary?: string;
-	  }
+			kind?: string;
+			agentName?: string;
+			prRef?: string;
+		}
 	| { verb: "comment"; from?: string; id: number; body: string }
 	| {
 			verb: "ask";
@@ -209,15 +215,17 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 			return from !== undefined ? { verb: "whoami", from } : { verb: "whoami" };
 		}
 		case "list": {
-			assertAllowedKeys(obj, { from: true, status: true, owner: true, all: true });
+			assertAllowedKeys(obj, { from: true, status: true, owner: true, kind: true, all: true });
 			const status = optionalString(obj.status, "status");
 			const owner = optionalString(obj.owner, "owner");
+			const kind = optionalString(obj.kind, "kind");
 			const all = optionalBoolean(obj.all, "all");
 			return {
 				verb: "list",
 				...(from !== undefined ? { from } : {}),
 				...(status !== undefined ? { status } : {}),
 				...(owner !== undefined ? { owner } : {}),
+				...(kind !== undefined ? { kind } : {}),
 				...(all !== undefined ? { all } : {}),
 			};
 		}
@@ -227,13 +235,16 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 			return { verb: "show", ...(from !== undefined ? { from } : {}), id };
 		}
 		case "create": {
-			assertAllowedKeys(obj, { from: true, title: true, owner: true, watchers: true, links: true, summary: true, status: true });
+			assertAllowedKeys(obj, { from: true, title: true, owner: true, watchers: true, links: true, summary: true, status: true, kind: true, agentName: true, prRef: true });
 			const title = requireNonEmptyString(obj.title, "title");
 			const owner = optionalString(obj.owner, "owner");
 			const watchers = optionalStringArray(obj.watchers, "watchers");
 			const links = optionalStringArray(obj.links, "links");
 			const summary = optionalString(obj.summary, "summary", true);
 			const status = optionalString(obj.status, "status");
+			const kind = optionalString(obj.kind, "kind");
+			const agentName = optionalString(obj.agentName, "agentName");
+			const prRef = optionalString(obj.prRef, "prRef");
 			return {
 				verb: "create",
 				...(from !== undefined ? { from } : {}),
@@ -243,10 +254,13 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 				...(links !== undefined ? { links } : {}),
 				...(summary !== undefined ? { summary } : {}),
 				...(status !== undefined ? { status } : {}),
+				...(kind !== undefined ? { kind } : {}),
+				...(agentName !== undefined ? { agentName } : {}),
+				...(prRef !== undefined ? { prRef } : {}),
 			};
 		}
 		case "update": {
-			assertAllowedKeys(obj, { from: true, id: true, title: true, status: true, owner: true, watchers: true, links: true, summary: true });
+			assertAllowedKeys(obj, { from: true, id: true, title: true, status: true, owner: true, watchers: true, links: true, summary: true, kind: true, agentName: true, prRef: true });
 			const id = requirePositiveInt(obj.id, "id");
 			const title = obj.title === undefined ? undefined : requireNonEmptyString(obj.title, "title");
 			const status = optionalString(obj.status, "status");
@@ -254,6 +268,9 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 			const watchers = optionalStringArray(obj.watchers, "watchers");
 			const links = optionalStringArray(obj.links, "links");
 			const summary = optionalString(obj.summary, "summary", true);
+			const kind = optionalString(obj.kind, "kind", true);
+			const agentName = optionalString(obj.agentName, "agentName", true);
+			const prRef = optionalString(obj.prRef, "prRef", true);
 			return {
 				verb: "update",
 				...(from !== undefined ? { from } : {}),
@@ -264,6 +281,9 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 				...(watchers !== undefined ? { watchers } : {}),
 				...(links !== undefined ? { links } : {}),
 				...(summary !== undefined ? { summary } : {}),
+				...(kind !== undefined ? { kind } : {}),
+				...(agentName !== undefined ? { agentName } : {}),
+				...(prRef !== undefined ? { prRef } : {}),
 			};
 		}
 		case "comment": {
@@ -343,6 +363,7 @@ export function boardArgv(req: Exclude<BridgeRequest, { verb: "whoami" | "ask" }
 			const argv = ["list"];
 			if (req.status !== undefined) argv.push("--status", req.status);
 			if (req.owner !== undefined) argv.push("--owner", req.owner);
+			if (req.kind !== undefined) argv.push("--kind", req.kind);
 			if (req.all === true) argv.push("--all");
 			return argv;
 		}
@@ -357,6 +378,9 @@ export function boardArgv(req: Exclude<BridgeRequest, { verb: "whoami" | "ask" }
 			}
 			if (req.summary !== undefined) argv.push("--summary", req.summary);
 			if (req.status !== undefined) argv.push("--status", req.status);
+			if (req.kind !== undefined) argv.push("--kind", req.kind);
+			if (req.agentName !== undefined) argv.push("--agent", req.agentName);
+			if (req.prRef !== undefined) argv.push("--pr", req.prRef);
 			argv.push("--author", author, "--", req.title);
 			return argv;
 		}
@@ -370,6 +394,9 @@ export function boardArgv(req: Exclude<BridgeRequest, { verb: "whoami" | "ask" }
 				for (const l of req.links) argv.push("--link", l);
 			}
 			if (req.summary !== undefined) argv.push("--summary", req.summary);
+			if (req.kind !== undefined) argv.push("--kind", req.kind);
+			if (req.agentName !== undefined) argv.push("--agent", req.agentName);
+			if (req.prRef !== undefined) argv.push("--pr", req.prRef);
 			argv.push("--author", author, "--", String(req.id));
 			return argv;
 		}

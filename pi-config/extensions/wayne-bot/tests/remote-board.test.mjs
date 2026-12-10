@@ -186,6 +186,21 @@ try {
 		strictEqual(await who(["--from", "x"], { WAYNE_BRIDGE_FROM: "lbl" }), "trace-srdc:x\n");
 	});
 
+	await check("U9: remote-board --kind/--agent/--pr map to kind/agentName/prRef; list --kind filters; update --pr empty clears", async () => {
+		const id = createdId(exitIs(await client(["create", "--kind", "decision", "--agent", "a1", "--pr", "o/r#1", "--", "T"], base), 0).stdout);
+		const listed = exitIs(await client(["list", "--kind", "decision"], base), 0).stdout;
+		ok(listed.split("\n").some((l) => l.startsWith(`#${id}  open  decision  -  T`)), listed);
+		const other = exitIs(await client(["list", "--kind", "alert"], base), 0).stdout;
+		ok(!other.split("\n").some((l) => l.includes(`#${id}  `)), other);
+		const shown = exitIs(await client(["show", id], base), 0).stdout;
+		ok(shown.split("\n").includes("kind: decision"), shown);
+		ok(shown.split("\n").includes("agent: a1 (not watched)"), shown);
+		ok(shown.split("\n").includes("pr: o/r#1 (not watched)"), shown);
+		match(exitIs(await client(["update", id, "--pr", ""], base), 0).stdout, new RegExp(`^updated #${id}$`, "m"));
+		const afterClear = exitIs(await client(["show", id], base), 0).stdout;
+		ok(afterClear.split("\n").includes("pr: -"), afterClear);
+	});
+
 	await check("U17: an unreachable bridge exits 3 with the tunnel diagnostic on stderr, nothing on stdout, and no outcome-unknown line when nothing was sent", async () => {
 		const port = await closedPort();
 		const env = { WAYNE_BRIDGE_URL: `http://127.0.0.1:${port}`, WAYNE_BRIDGE_TOKEN_FILE: tokenFile };

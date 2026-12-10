@@ -461,6 +461,7 @@ try {
 			{ req: { verb: "list", status: "open" }, expected: ["list", "--status", "open"] },
 			{ req: { verb: "list", owner: "alfred" }, expected: ["list", "--owner", "alfred"] },
 			{ req: { verb: "list", all: true }, expected: ["list", "--all"] },
+			{ req: { verb: "list", kind: "decision" }, expected: ["list", "--kind", "decision"] },
 			{
 				req: { verb: "list", status: "waiting", owner: "alfred", all: true },
 				expected: ["list", "--status", "waiting", "--owner", "alfred", "--all"],
@@ -497,6 +498,10 @@ try {
 				],
 			},
 			{
+				req: { verb: "create", title: "Track", kind: "review", agentName: "a1", prRef: "o/r#7" },
+				expected: ["create", "--kind", "review", "--agent", "a1", "--pr", "o/r#7", "--author", author, "--", "Track"],
+			},
+			{
 				req: {
 					verb: "update",
 					id: 9,
@@ -528,6 +533,10 @@ try {
 					"--",
 					"9",
 				],
+			},
+			{
+				req: { verb: "update", id: 9, kind: "work", agentName: "a2", prRef: "" },
+				expected: ["update", "--kind", "work", "--agent", "a2", "--pr", "", "--author", author, "--", "9"],
 			},
 			{
 				req: { verb: "comment", id: 5, body: "--not-a-flag" },
@@ -750,6 +759,57 @@ try {
 			strictEqual(linkOnCard.json?.error, "links apply only with title");
 			const show4 = await runBoardBin(["show", "1"]);
 			ok(!show4.stdout.split("\n").some((l) => l.startsWith("#4 ")), show4.stdout);
+		} finally {
+			await srv.close();
+		}
+	});
+
+	await check("U9: bridge passes kind, agentName, prRef to bin/board; list --kind filters; update prRef empty clears; invalid kind returns the board error", async () => {
+		// Reset wayne-bot sqlite so card 1 is fresh for this check.
+		rmSync(join(root, "wayne-bot.sqlite"), { force: true });
+		rmSync(join(root, "wayne-bot.sqlite-wal"), { force: true });
+		rmSync(join(root, "wayne-bot.sqlite-shm"), { force: true });
+
+		const srv = await serveBridge({
+			port: 0,
+			deps: { runner: spawnBoard, root, bots: makeBots, log: (l) => allLogs.push(l) },
+		});
+		const post = (path, body) =>
+			sendHttp(srv.port, {
+				method: "POST",
+				path,
+				headers: {
+					Host: `127.0.0.1:${srv.port}`,
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify(body),
+			});
+		try {
+			const created = await post("/v1/create", { title: "review card", kind: "review", agentName: "a1", prRef: "o/r#7" });
+			strictEqual(created.status, 200, created.text);
+			match(created.json?.stdout ?? "", /^created #1$/m);
+
+			const listed = await post("/v1/list", { kind: "review" });
+			strictEqual(listed.status, 200, listed.text);
+			strictEqual(listed.json?.stdout.trim(), "#1  open  review  -  review card");
+
+			const otherKind = await post("/v1/list", { kind: "alert" });
+			strictEqual(otherKind.status, 200, otherKind.text);
+			strictEqual(otherKind.json?.stdout.trim(), "");
+
+			const cleared = await post("/v1/update", { id: 1, prRef: "" });
+			strictEqual(cleared.status, 200, cleared.text);
+			const shown = await runBoardBin(["show", "1"]);
+			strictEqual(shown.status, 0, shown.stderr);
+			ok(shown.stdout.split("\n").includes("kind: review"), shown.stdout);
+			ok(shown.stdout.split("\n").includes("agent: a1 (not watched)"), shown.stdout);
+			ok(shown.stdout.split("\n").includes("pr: -"), shown.stdout);
+
+			const bad = await post("/v1/create", { title: "x", kind: "bogus" });
+			strictEqual(bad.status, 422, bad.text);
+			strictEqual(bad.json?.ok, false);
+			ok((bad.json?.stderr ?? "").includes("unknown kind bogus"), bad.json?.stderr);
 		} finally {
 			await srv.close();
 		}
