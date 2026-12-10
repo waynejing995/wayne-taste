@@ -9,17 +9,24 @@
 import { readFile } from "node:fs/promises";
 import { register, stripTypeScriptTypes } from "node:module";
 
-if (!import.meta.url.includes("?hook")) register(`${import.meta.url}?hook`);
-
-export async function load(url, context, next) {
-	if (!url.endsWith(".ts")) return next(url, context);
-	const source = await readFile(new URL(url), "utf8");
-	let code;
+/** Type-strips one source, keeping positions. Transform mode only for syntax strip mode refuses. */
+export function stripTypeScriptSource(source) {
 	try {
-		code = stripTypeScriptTypes(source, { mode: "strip" });
+		return stripTypeScriptTypes(source, { mode: "strip" });
 	} catch (e) {
 		if (e?.code !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") throw e;
-		code = stripTypeScriptTypes(source, { mode: "transform" });
+		return stripTypeScriptTypes(source, { mode: "transform" });
 	}
-	return { format: "module", source: code, shortCircuit: true };
+}
+
+// `?source` is the library import (coverage-hooks). `?hook` is the registered loader. Either query must not register again.
+if (!import.meta.url.includes("?") && !globalThis[Symbol.for("wayne-bot.strip-types")]) {
+	globalThis[Symbol.for("wayne-bot.strip-types")] = true;
+	register(`${import.meta.url}?hook`);
+}
+
+export async function load(url, context, next) {
+	if (!url.endsWith(".ts") || context.source != null) return next(url, context);
+	const source = await readFile(new URL(url), "utf8");
+	return { format: "module", source: stripTypeScriptSource(source), shortCircuit: true };
 }
