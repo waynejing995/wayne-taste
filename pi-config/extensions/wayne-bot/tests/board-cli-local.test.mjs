@@ -97,7 +97,7 @@ try {
 		deepStrictEqual(create.stdout.trim().split("\n"), ["created #1", "wake alfred: queued (offline)"]);
 
 		const list = await board(["list"]);
-		strictEqual(list.stdout.trim(), "#1  open  alfred  T");
+		strictEqual(list.stdout.trim(), "#1  open  work  alfred  T");
 
 		const first = await board(["comment", "1", "--author", "trace-dev", "--", "@alfred first"]);
 		strictEqual(first.status, 0, first.stderr);
@@ -121,7 +121,7 @@ try {
 		strictEqual(done.stdout.trim(), "updated #1");
 
 		strictEqual((await board(["list"])).stdout, "");
-		strictEqual((await board(["list", "--all"])).stdout.trim(), "#1  done  alfred  T");
+		strictEqual((await board(["list", "--all"])).stdout.trim(), "#1  done  work  alfred  T");
 
 		const linked = await board(["update", "1", "--link", "a", "--link", "b"]);
 		strictEqual(linked.status, 0, linked.stderr);
@@ -134,6 +134,23 @@ try {
 		const mixed = await board(["update", "1", "--link", "a", "--link", ""]);
 		strictEqual(mixed.status, 1, mixed.stdout);
 		ok(mixed.stderr.startsWith("Error:"), mixed.stderr);
+	});
+
+	await check("U6: --kind/--agent/--pr round-trip; dismissed hides from list unless --all or --status; show prints not-watched lines", async () => {
+		const created = await board(["create", "--kind", "decision", "--agent", "a1", "--pr", "o/r#1", "--", "T"]);
+		strictEqual(created.status, 0, created.stderr);
+		ok(created.stdout.startsWith("created #"), created.stdout);
+		const id = created.stdout.match(/created #(\d+)/)[1];
+		strictEqual((await board(["list", "--kind", "decision"])).stdout.trim(), `#${id}  open  decision  -  T`);
+		const show = (await board(["show", id])).stdout.split("\n");
+		ok(show.includes("kind: decision"), show.join("\n"));
+		ok(show.includes("agent: a1 (not watched)"), show.join("\n"));
+		ok(show.includes("pr: o/r#1 (not watched)"), show.join("\n"));
+		const dropped = await board(["update", id, "--status", "dismissed"]);
+		strictEqual(dropped.status, 0, dropped.stderr);
+		strictEqual((await board(["list"])).stdout.includes(`#${id} `), false);
+		ok((await board(["list", "--all"])).stdout.includes(`#${id}  dismissed  decision  -  T`));
+		strictEqual((await board(["list", "--status", "dismissed"])).stdout.trim(), `#${id}  dismissed  decision  -  T`);
 	});
 
 	await check("U8: invalid input exits 1 with Error: and writes nothing; update --owner \"\" clears the owner", async () => {

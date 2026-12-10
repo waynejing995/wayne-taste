@@ -9,7 +9,8 @@ import { Type } from "typebox";
 import type { ToolContext, ToolDef } from "../core/tool.ts";
 
 const LAUNCHER = join(dirname(dirname(fileURLToPath(import.meta.url))), "bin", "board");
-const STATUSES = ["open", "working", "waiting", "done"] as const;
+const STATUSES = ["open", "working", "waiting", "done", "dismissed"] as const;
+const KINDS = ["work", "decision", "alert", "review", "routine"] as const;
 
 function board(args: string[], verb: string, signal?: AbortSignal): Promise<string> {
 	if (signal?.aborted) return Promise.reject(new Error(`board ${verb}: cancelled, nothing written`));
@@ -43,6 +44,12 @@ const statusSchema = (description: string) =>
 		{ description },
 	);
 
+const kindSchema = (description: string) =>
+	Type.Union(
+		KINDS.map((k) => Type.Literal(k)),
+		{ description },
+	);
+
 export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined | Promise<string | undefined>): ToolDef[] {
 	const authorFor = async (ctx: ToolContext) => (await botFor(ctx)) ?? (process.env.WAYNE_BOT || "human");
 	return [
@@ -57,6 +64,9 @@ export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined 
 				links: Type.Optional(Type.Array(Type.String(), { description: "Related URLs, PRs, or ticket refs" })),
 				summary: Type.Optional(Type.String({ description: "Longer context or acceptance criteria" })),
 				status: Type.Optional(statusSchema("Initial status (default: open)")),
+				kind: Type.Optional(kindSchema("Item type (default: work)")),
+				agentName: Type.Optional(Type.String({ description: "Watched agent session name this card tracks" })),
+				prRef: Type.Optional(Type.String({ description: "PR this card tracks, owner/repo#N" })),
 			}),
 			async execute(_id, p, signal, _onUpdate, ctx) {
 				const author = await authorFor(ctx);
@@ -71,6 +81,9 @@ export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined 
 								watchers,
 								summary: p.summary,
 								status: p.status as string | undefined,
+								kind: p.kind as string | undefined,
+								agent: p.agentName as string | undefined,
+								pr: p.prRef as string | undefined,
 								author,
 							}),
 							...links,
@@ -86,11 +99,12 @@ export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined 
 		{
 			name: "board_list",
 			label: "Board List",
-			description: "List cards on the shared local task board. Hides done cards unless all is true.",
+			description: "List cards on the shared local task board. Hides done and dismissed cards unless all is true or a status is given.",
 			parameters: Type.Object({
 				status: Type.Optional(statusSchema("Only cards in this status")),
 				owner: Type.Optional(Type.String({ description: "Only cards owned by this bot slug" })),
-				all: Type.Optional(Type.Boolean({ description: "Include done cards" })),
+				kind: Type.Optional(kindSchema("Only cards of this kind")),
+				all: Type.Optional(Type.Boolean({ description: "Include done and dismissed cards" })),
 			}),
 			async execute(_id, p, signal, _onUpdate, ctx) {
 				const author = await authorFor(ctx);
@@ -98,7 +112,7 @@ export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined 
 					await board(
 						[
 							"list",
-							...options({ status: p.status as string | undefined, owner: p.owner, author }),
+							...options({ status: p.status as string | undefined, owner: p.owner, kind: p.kind as string | undefined, author }),
 							...(p.all ? ["--all"] : []),
 						],
 						"list",
@@ -122,7 +136,7 @@ export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined 
 		{
 			name: "board_update",
 			label: "Board Update",
-			description: "Update a card's title, status, owner (empty string clears), watchers, links, or summary. Replaces watchers and links when given.",
+			description: "Update a card's title, status, owner (empty string clears), watchers, links, summary, kind, agent, or PR. Replaces watchers and links when given. Status dismissed rejects or ignores a card without deleting it.",
 			parameters: Type.Object({
 				id: Type.Integer({ minimum: 1, description: "Card id" }),
 				title: Type.Optional(Type.String({ description: "New title" })),
@@ -131,6 +145,9 @@ export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined 
 				watchers: Type.Optional(Type.Array(Type.String(), { description: "Replacement list of watcher bot slugs" })),
 				links: Type.Optional(Type.Array(Type.String(), { description: "Replacement list of links" })),
 				summary: Type.Optional(Type.String({ description: "New summary" })),
+				kind: Type.Optional(kindSchema("New item type")),
+				agentName: Type.Optional(Type.String({ description: "Watched agent session name this card tracks; empty string clears it" })),
+				prRef: Type.Optional(Type.String({ description: "PR this card tracks, owner/repo#N; empty string clears it" })),
 			}),
 			async execute(_id, p, signal, _onUpdate, ctx) {
 				const author = await authorFor(ctx);
@@ -146,6 +163,9 @@ export function makeBoardTools(botFor: (ctx: ToolContext) => string | undefined 
 								owner: p.owner,
 								watchers,
 								summary: p.summary,
+								kind: p.kind as string | undefined,
+								agent: p.agentName as string | undefined,
+								pr: p.prRef as string | undefined,
 								author,
 							}),
 							...links,

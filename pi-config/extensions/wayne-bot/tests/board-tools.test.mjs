@@ -90,8 +90,17 @@ try {
 		for (const name of ["board_create", "board_list", "board_update"]) {
 			const statusSchema = tools.get(name).parameters.properties.status;
 			const literals = (statusSchema.anyOf ?? []).map((s) => s.const);
-			deepStrictEqual(literals, ["open", "working", "waiting", "done"], `${name}.status union mismatch`);
+			deepStrictEqual(literals, ["open", "working", "waiting", "done", "dismissed"], `${name}.status union mismatch`);
 		}
+		for (const name of ["board_create", "board_update"]) {
+			const props = tools.get(name).parameters.properties;
+			for (const key of ["kind", "agentName", "prRef"]) {
+				ok(props[key], `${name} schema missing ${key}`);
+			}
+		}
+		ok(tools.get("board_list").parameters.properties.kind, "board_list schema missing kind");
+		ok(tools.get("board_list").description.includes("dismissed"), tools.get("board_list").description);
+		ok(tools.get("board_update").description.includes("dismissed"), tools.get("board_update").description);
 	});
 
 	await check("U10: board_create, board_list, board_update, board_show, and board_comment round trip with resolver author", async () => {
@@ -107,7 +116,7 @@ try {
 		match(created, /^created #1\nwake alfred: queued \(offline\)$/);
 
 		const listed = await call("board_list", { owner: "alfred" });
-		strictEqual(listed, "#1  open  alfred  --flag-title");
+		strictEqual(listed, "#1  open  work  alfred  --flag-title");
 
 		const updated = await call("board_update", {
 			id: 1,
@@ -127,6 +136,21 @@ try {
 		strictEqual(shownByTool.trim(), shownByCli.trim());
 		ok(shownByCli.includes("alfred "), `expected comment by alfred in:\n${shownByCli}`);
 		ok(shownByCli.includes(": --hello @trace-dev"), `expected comment body in:\n${shownByCli}`);
+	});
+
+	await check("U7: board_create and board_update map kind, agentName and prRef onto --kind/--agent/--pr", async () => {
+		const created = await call("board_create", { title: "tracked", kind: "review", agentName: "a1", prRef: "o/r#7" });
+		match(created, /^created #\d+/);
+		const id = Number(created.match(/created #(\d+)/)[1]);
+		const shown = await call("board_show", { id });
+		ok(shown.includes("kind: review"), shown);
+		ok(shown.includes("agent: a1 (not watched)"), shown);
+		ok(shown.includes("pr: o/r#7 (not watched)"), shown);
+		const cleared = await call("board_update", { id, agentName: "", prRef: "" });
+		match(cleared, /^updated #\d+/);
+		const after = await call("board_show", { id });
+		ok(after.includes("agent: -"), after);
+		ok(after.includes("pr: -"), after);
 	});
 
 	await check("U10: non-zero CLI exit surfaces as Error starting `board comment:`", async () => {

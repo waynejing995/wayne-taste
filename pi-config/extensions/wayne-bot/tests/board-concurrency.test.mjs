@@ -49,8 +49,8 @@ function childScript(author, owner, third) {
 	return [
 		"fail=0",
 		`for i in $(seq 1 10); do "$BOARD" create "card-${author}-$i" --owner ${owner} --author ${author} || fail=$((fail+1)); done`,
-		// `list` prints `#id  status  owner  title`; the child picks its own cards out of the concurrent noise by its title prefix.
-		`ids=$("$BOARD" list | awk -v p="card-${author}-" '$4 ~ "^"p {print substr($1, 2)}')`,
+		// `list` prints `#id  status  kind  owner  title`; the child picks its own cards out of the concurrent noise by its title prefix.
+		`ids=$("$BOARD" list | awk -v p="card-${author}-" '$5 ~ "^"p {print substr($1, 2)}')`,
 		`[ "$(echo $ids | wc -w)" -eq 10 ] || { echo "child ${author}: expected its 10 cards, got: $ids" >&2; exit 2; }`,
 		`for id in $ids; do "$BOARD" update "$id" --status working --author ${author} || fail=$((fail+1)); done`,
 		`for id in $ids; do "$BOARD" comment "$id" --author ${author} -- "@${third} please check #$id" || fail=$((fail+1)); done`,

@@ -11,8 +11,11 @@ import { botsRoot, SLUG } from "../bots/registry.ts";
 import { openState, stateDbPath } from "./db.ts";
 import { importLegacyBoard, isSqliteFile } from "./legacy-import.ts";
 
-export type CardStatus = "open" | "working" | "waiting" | "done";
-export const CARD_STATUSES: readonly CardStatus[] = ["open", "working", "waiting", "done"];
+export type CardStatus = "open" | "working" | "waiting" | "done" | "dismissed";
+export const CARD_STATUSES: readonly CardStatus[] = ["open", "working", "waiting", "done", "dismissed"];
+
+export type CardKind = "work" | "decision" | "alert" | "review" | "routine";
+export const CARD_KINDS: readonly CardKind[] = ["work", "decision", "alert", "review", "routine"];
 
 export interface Card {
 	id: number;
@@ -25,6 +28,9 @@ export interface Card {
 	createdBy: string;
 	createdAt: string;
 	updatedAt: string;
+	kind: CardKind;
+	agentName: string | null;
+	prRef: string | null;
 }
 
 export interface Comment {
@@ -109,7 +115,7 @@ export function extractMentions(body: string, bots: ReadonlySet<string>): { ment
 
 type Row = Record<string, any>;
 
-const CARD_COLUMNS = "id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at";
+const CARD_COLUMNS = "id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref";
 
 function rowToCard(row: Row): Card {
 	return {
@@ -123,6 +129,9 @@ function rowToCard(row: Row): Card {
 		createdBy: row.created_by,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
+		kind: row.kind,
+		agentName: row.agent_name,
+		prRef: row.pr_ref,
 	};
 }
 
@@ -160,6 +169,26 @@ function requireStatus(status: string): CardStatus {
 	return status as CardStatus;
 }
 
+function requireKind(kind: string): CardKind {
+	if (!(CARD_KINDS as readonly string[]).includes(kind)) throw new BoardError(`unknown kind ${kind}`);
+	return kind as CardKind;
+}
+
+const PR_REF = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]*$/;
+
+function requirePrRef(prRef: string): string {
+	if (!PR_REF.test(prRef)) throw new BoardError("pr must look like owner/repo#N");
+	return prRef;
+}
+
+/** A blank optional string is NULL; a given string is trimmed, then validated when it is a PR ref. */
+function optionalText(value: string | null | undefined, check?: (value: string) => string): string | null {
+	if (value === undefined || value === null) return null;
+	const trimmed = value.trim();
+	if (trimmed === "") return null;
+	return check ? check(trimmed) : trimmed;
+}
+
 function requireWatchers(bots: ReadonlySet<string>, watchers: string[]): string[] {
 	return watchers.map((w) => requireBot(bots, w, "watcher"));
 }
@@ -185,10 +214,13 @@ export function createCard(
 	db: DatabaseSync,
 	bots: ReadonlySet<string>,
 	author: string,
-	input: { title: string; owner?: string; watchers?: string[]; links?: string[]; summary?: string; status?: CardStatus },
+	input: { title: string; owner?: string; watchers?: string[]; links?: string[]; summary?: string; status?: CardStatus; kind?: CardKind; agentName?: string; prRef?: string },
 ): Change<Card> {
 	if (!input.title.trim()) throw new BoardError("title is empty");
 	const status = input.status === undefined ? "open" : requireStatus(input.status);
+	const kind = input.kind === undefined ? "work" : requireKind(input.kind);
+	const agentName = optionalText(input.agentName);
+	const prRef = optionalText(input.prRef, requirePrRef);
 	const owner = input.owner ? requireBot(bots, input.owner, "owner") : null;
 	const watchers = requireWatchers(bots, input.watchers ?? []);
 	const targets = wakeTargets(author, [owner, ...watchers]);
@@ -196,10 +228,12 @@ export function createCard(
 	db.exec("BEGIN IMMEDIATE");
 	try {
 		const res = db
-			.prepare("INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-			.run(input.title, status, owner, JSON.stringify(watchers), JSON.stringify(input.links ?? []), input.summary ?? "", author, now, now);
+			.prepare(
+				"INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			)
+			.run(input.title, status, owner, JSON.stringify(watchers), JSON.stringify(input.links ?? []), input.summary ?? "", author, now, now, kind, agentName, prRef);
 		const id = Number(res.lastInsertRowid);
-		const eventId = insertEvent(db, { cardId: id, kind: "created", actor: author, commentId: null, payload: { owner, status } }, targets, now);
+		const eventId = insertEvent(db, { cardId: id, kind: "created", actor: author, commentId: null, payload: { owner, status, kind } }, targets, now);
 		db.exec("COMMIT");
 		return { result: readCard(db, id), eventId, targets, ignoredMentions: [] };
 	} catch (e) {
@@ -213,10 +247,23 @@ export function updateCard(
 	bots: ReadonlySet<string>,
 	author: string,
 	id: number,
-	input: { title?: string; status?: CardStatus; owner?: string | null; watchers?: string[]; links?: string[]; summary?: string },
+	input: {
+		title?: string;
+		status?: CardStatus;
+		owner?: string | null;
+		watchers?: string[];
+		links?: string[];
+		summary?: string;
+		kind?: CardKind;
+		agentName?: string | null;
+		prRef?: string | null;
+	},
 ): Change<Card> {
 	if (input.title !== undefined && !input.title.trim()) throw new BoardError("title is empty");
 	const statusInput = input.status === undefined ? undefined : requireStatus(input.status);
+	const kindInput = input.kind === undefined ? undefined : requireKind(input.kind);
+	const agentInput = input.agentName === undefined ? undefined : optionalText(input.agentName);
+	const prInput = input.prRef === undefined ? undefined : optionalText(input.prRef, requirePrRef);
 	const ownerInput =
 		input.owner === undefined || input.owner === null || input.owner === "" ? (input.owner === undefined ? undefined : null) : requireBot(bots, input.owner, "owner");
 	const watchersInput = input.watchers === undefined ? undefined : requireWatchers(bots, input.watchers);
@@ -232,6 +279,9 @@ export function updateCard(
 		const watchers = watchersInput === undefined ? current.watchers : watchersInput;
 		const links = input.links ?? current.links;
 		const summary = input.summary ?? current.summary;
+		const kind = kindInput ?? current.kind;
+		const agentName = agentInput === undefined ? current.agentName : agentInput;
+		const prRef = prInput === undefined ? current.prRef : prInput;
 
 		const ownerChanged = owner !== current.owner;
 		const statusChanged = status !== current.status;
@@ -239,25 +289,29 @@ export function updateCard(
 			title !== current.title ||
 			JSON.stringify(links) !== JSON.stringify(current.links) ||
 			summary !== current.summary ||
-			JSON.stringify(watchers) !== JSON.stringify(current.watchers);
+			JSON.stringify(watchers) !== JSON.stringify(current.watchers) ||
+			kind !== current.kind ||
+			agentName !== current.agentName ||
+			prRef !== current.prRef;
 		if (!ownerChanged && !statusChanged && !quietChanged) {
 			db.exec("COMMIT");
 			return { result: current, eventId: null, targets: [], ignoredMentions: [] };
 		}
 
-		let kind: EventKind | null = null;
+		let eventKind: EventKind | null = null;
 		let payload: Record<string, unknown> = {};
 		if (ownerChanged) {
-			kind = "assigned";
+			eventKind = "assigned";
 			payload = { owner: [current.owner, owner], ...(statusChanged ? { status: [current.status, status] } : {}) };
 		} else if (statusChanged) {
-			kind = "status";
+			eventKind = "status";
 			payload = { status: [current.status, status] };
 		}
 		const targets = wakeTargets(author, [owner, ...watchers]);
-		db.prepare("UPDATE board_cards SET title = ?, status = ?, owner = ?, watchers = ?, links = ?, summary = ?, updated_at = ? WHERE id = ?")
-			.run(title, status, owner, JSON.stringify(watchers), JSON.stringify(links), summary, now, id);
-		const eventId = kind === null ? null : insertEvent(db, { cardId: id, kind, actor: author, commentId: null, payload }, targets, now);
+		db.prepare(
+			"UPDATE board_cards SET title = ?, status = ?, owner = ?, watchers = ?, links = ?, summary = ?, updated_at = ?, kind = ?, agent_name = ?, pr_ref = ? WHERE id = ?",
+		).run(title, status, owner, JSON.stringify(watchers), JSON.stringify(links), summary, now, kind, agentName, prRef, id);
+		const eventId = eventKind === null ? null : insertEvent(db, { cardId: id, kind: eventKind, actor: author, commentId: null, payload }, targets, now);
 		db.exec("COMMIT");
 		return { result: readCard(db, id), eventId, targets, ignoredMentions: [] };
 	} catch (e) {
@@ -288,10 +342,10 @@ export function addComment(db: DatabaseSync, bots: ReadonlySet<string>, author: 
 	}
 }
 
-export function listCards(db: DatabaseSync, filter: { status?: CardStatus; owner?: string; all?: boolean }): Card[] {
+export function listCards(db: DatabaseSync, filter: { status?: CardStatus; owner?: string; kind?: CardKind; all?: boolean }): Card[] {
 	const where: string[] = [];
 	const params: unknown[] = [];
-	if (!filter.all) where.push("status != 'done'");
+	if (!filter.all && filter.status === undefined) where.push("status NOT IN ('done', 'dismissed')");
 	if (filter.status !== undefined) {
 		where.push("status = ?");
 		params.push(filter.status);
@@ -300,17 +354,55 @@ export function listCards(db: DatabaseSync, filter: { status?: CardStatus; owner
 		where.push("owner = ?");
 		params.push(filter.owner);
 	}
+	if (filter.kind !== undefined) {
+		where.push("kind = ?");
+		params.push(filter.kind);
+	}
 	const sql = `SELECT ${CARD_COLUMNS} FROM board_cards${where.length ? " WHERE " + where.join(" AND ") : ""} ORDER BY updated_at DESC, id DESC`;
 	return (db.prepare(sql).all(...params) as Row[]).map(rowToCard);
 }
 
-export function showCard(db: DatabaseSync, id: number): { card: Card; comments: Comment[]; pending: Array<{ targetBot: string; eventId: number }> } {
+export interface ShownAgent {
+	botSlug: string;
+	body: Record<string, unknown>;
+}
+
+export interface ShownPr {
+	state: string | null;
+	ci: string | null;
+	review: string | null;
+	headSha: string | null;
+	syncedAt: string | null;
+}
+
+function shownAgent(db: DatabaseSync, name: string | null): ShownAgent | null {
+	if (name === null) return null;
+	const row = db.prepare("SELECT bot_slug, body FROM agent_watches WHERE name = ? ORDER BY bot_slug, ord LIMIT 1").get(name) as Row | undefined;
+	if (!row) return null;
+	return { botSlug: row.bot_slug, body: JSON.parse(row.body) };
+}
+
+function shownPr(db: DatabaseSync, prRef: string | null): ShownPr | null {
+	if (prRef === null) return null;
+	const row = db
+		.prepare(
+			"SELECT pr_state, ci_state, review_verdict, head_sha, synced_at FROM pr_watches WHERE repo || '#' || number = ? ORDER BY synced_at IS NULL, synced_at DESC, closed_at IS NOT NULL LIMIT 1",
+		)
+		.get(prRef) as Row | undefined;
+	if (!row) return null;
+	return { state: row.pr_state, ci: row.ci_state, review: row.review_verdict, headSha: row.head_sha, syncedAt: row.synced_at };
+}
+
+export function showCard(
+	db: DatabaseSync,
+	id: number,
+): { card: Card; comments: Comment[]; pending: Array<{ targetBot: string; eventId: number }>; agent: ShownAgent | null; pr: ShownPr | null } {
 	const card = readCard(db, id);
 	const comments = (db.prepare("SELECT id, card_id, author, body, mentions, created_at FROM board_comments WHERE card_id = ? ORDER BY id").all(id) as Row[]).map(rowToComment);
 	const pending = (
 		db.prepare("SELECT target_bot, event_id FROM board_wakes WHERE card_id = ? AND delivered_at IS NULL ORDER BY id").all(id) as Row[]
 	).map((row) => ({ targetBot: row.target_bot, eventId: Number(row.event_id) }));
-	return { card, comments, pending };
+	return { card, comments, pending, agent: shownAgent(db, card.agentName), pr: shownPr(db, card.prRef) };
 }
 
 export function pendingWakes(db: DatabaseSync, targetBot: string): PendingWake[] {
@@ -320,7 +412,7 @@ export function pendingWakes(db: DatabaseSync, targetBot: string): PendingWake[]
 			SELECT
 				w.id AS wake_id, w.event_id, w.target_bot, w.card_id,
 				e.kind, e.actor, e.payload, e.created_at AS event_at,
-				c.title, c.status, c.owner, c.watchers, c.links, c.summary, c.created_by, c.created_at AS card_created_at, c.updated_at,
+				c.title, c.status, c.owner, c.watchers, c.links, c.summary, c.created_by, c.created_at AS card_created_at, c.updated_at, c.kind AS card_kind, c.agent_name, c.pr_ref,
 				cm.id AS comment_id, cm.card_id AS comment_card_id, cm.author AS comment_author, cm.body AS comment_body, cm.mentions AS comment_mentions, cm.created_at AS comment_created_at
 			FROM board_wakes w
 			JOIN board_events e ON e.id = w.event_id
@@ -349,6 +441,9 @@ export function pendingWakes(db: DatabaseSync, targetBot: string): PendingWake[]
 			created_by: row.created_by,
 			created_at: row.card_created_at,
 			updated_at: row.updated_at,
+			kind: row.card_kind,
+			agent_name: row.agent_name,
+			pr_ref: row.pr_ref,
 		}),
 		comment: row.comment_id === null ? null : rowToComment({
 			id: row.comment_id,

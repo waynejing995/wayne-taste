@@ -107,7 +107,7 @@ try {
 		ok(c1.eventId);
 		deepStrictEqual(c1.targets, ["alfred", "engai"]);
 		strictEqual(kind(c1.eventId), "created");
-		deepStrictEqual(payload(c1.eventId), { owner: "alfred", status: "open" });
+		deepStrictEqual(payload(c1.eventId), { owner: "alfred", status: "open", kind: "work" });
 		strictEqual(count(db, "board_events"), 1);
 		strictEqual(count(db, "board_wakes"), 2);
 
@@ -271,6 +271,79 @@ try {
 		db.close();
 	});
 
+	await check("U5: kind, agent and pr round-trip; dismissed wakes; kind edits are quiet; list hides done and dismissed", () => {
+		const { db } = freshBoard();
+		const created = createCard(db, BOTS, "trace-dev", { title: "Decide", kind: "decision", agentName: "  a1  ", prRef: "o/r#1" });
+		strictEqual(created.result.kind, "decision");
+		strictEqual(created.result.agentName, "a1");
+		strictEqual(created.result.prRef, "o/r#1");
+		const watched = createCard(db, BOTS, "trace-dev", { title: "owned", owner: "alfred", kind: "decision" });
+		deepStrictEqual(JSON.parse(db.prepare("SELECT payload FROM board_events WHERE id = ?").get(watched.eventId).payload), {
+			owner: "alfred",
+			status: "open",
+			kind: "decision",
+		});
+		const def = createCard(db, BOTS, "alfred", { title: "plain", agentName: "   ", prRef: "" });
+		strictEqual(def.result.kind, "work");
+		strictEqual(def.result.agentName, null);
+		strictEqual(def.result.prRef, null);
+		throws(() => createCard(db, BOTS, "alfred", { title: "bad kind", kind: "nope" }), BoardError);
+		throws(() => createCard(db, BOTS, "alfred", { title: "bad pr", prRef: "o/r" }), BoardError);
+		throws(() => createCard(db, BOTS, "alfred", { title: "bad pr", prRef: "o/r#0" }), BoardError);
+
+		const owned = createCard(db, BOTS, "trace-dev", { title: "drop me", owner: "alfred", kind: "alert" });
+		const dismissed = updateCard(db, BOTS, "trace-dev", owned.result.id, { status: "dismissed" });
+		ok(dismissed.eventId);
+		strictEqual(db.prepare("SELECT kind FROM board_events WHERE id = ?").get(dismissed.eventId).kind, "status");
+		deepStrictEqual(dismissed.targets, ["alfred"]);
+
+		const ev0 = count(db, "board_events");
+		const w0 = count(db, "board_wakes");
+		const quiet = updateCard(db, BOTS, "trace-dev", created.result.id, { kind: "review", agentName: "a2", prRef: "o/r#2" });
+		strictEqual(quiet.eventId, null);
+		strictEqual(quiet.result.kind, "review");
+		strictEqual(quiet.result.agentName, "a2");
+		strictEqual(quiet.result.prRef, "o/r#2");
+		const cleared = updateCard(db, BOTS, "trace-dev", created.result.id, { agentName: "", prRef: null });
+		strictEqual(cleared.eventId, null);
+		strictEqual(cleared.result.agentName, null);
+		strictEqual(cleared.result.prRef, null);
+		strictEqual(count(db, "board_events"), ev0);
+		strictEqual(count(db, "board_wakes"), w0);
+
+		createCard(db, BOTS, "alfred", { title: "finished", status: "done", kind: "work" });
+		const hidden = listCards(db, {}).map((c) => c.title);
+		ok(!hidden.includes("drop me") && !hidden.includes("finished"), hidden.join(","));
+		ok(hidden.includes("Decide") && hidden.includes("plain"));
+		ok(listCards(db, { all: true }).some((c) => c.status === "dismissed"));
+		ok(listCards(db, { all: true }).some((c) => c.status === "done"));
+		deepStrictEqual(listCards(db, { status: "dismissed" }).map((c) => c.title), ["drop me"]);
+		deepStrictEqual(listCards(db, { status: "done" }).map((c) => c.title), ["finished"]);
+		deepStrictEqual(listCards(db, { kind: "alert" }).map((c) => c.title), []);
+		deepStrictEqual(listCards(db, { kind: "alert", all: true }).map((c) => c.title), ["drop me"]);
+
+		db.prepare(
+			"INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at, closed_at, pr_state, ci_state, review_verdict, head_sha, synced_at) VALUES ('alfred', 'o/r', 2, 'alfred', '', 't', 'closed', 'old', 'fail', 'old', 'aaa', '2020-01-01T00:00:00.000Z')",
+		).run();
+		db.prepare(
+			"INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at, pr_state, ci_state, review_verdict, head_sha, synced_at) VALUES ('trace-dev', 'o/r', 2, 'trace-dev', '', 't', 'open', 'pass', 'approve', 'bbb', '2026-01-02T00:00:00.000Z')",
+		).run();
+		updateCard(db, BOTS, "trace-dev", created.result.id, { prRef: "o/r#2", agentName: "a1" });
+		db.prepare("INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES ('trace-dev', 'a1', 1, ?)").run(JSON.stringify({ mux: "tmux", host: "h", extra: 1 }));
+		db.prepare("INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES ('alfred', 'a1', 0, ?)").run(JSON.stringify({ mux: "tern", pane: "1", phase: "idle" }));
+		const shown = showCard(db, created.result.id);
+		deepStrictEqual(shown.pr, { state: "open", ci: "pass", review: "approve", headSha: "bbb", syncedAt: "2026-01-02T00:00:00.000Z" });
+		deepStrictEqual(shown.agent, { botSlug: "alfred", body: { mux: "tern", pane: "1", phase: "idle" } });
+		strictEqual(showCard(db, def.result.id).agent, null);
+		strictEqual(showCard(db, def.result.id).pr, null);
+
+		const wakes = pendingWakes(db, "alfred");
+		const dismissedWake = wakes.find((w) => w.cardId === owned.result.id);
+		ok(dismissedWake, "owner wake for dismissed card");
+		strictEqual(dismissedWake.card.kind, "alert");
+		db.close();
+	});
+
 	await check("U20: a newer schema version is read, not migrated", () => {
 		const { root, db } = freshBoard();
 		createCard(db, BOTS, "alfred", { title: "future-proof", owner: "trace-dev" });
@@ -288,7 +361,7 @@ try {
 		const pend = pendingWakes(db2, "trace-dev");
 		strictEqual(pend.length, 2);
 		strictEqual(pend[0].kind, "created");
-		deepStrictEqual(pend[0].payload, { owner: "trace-dev", status: "open" });
+		deepStrictEqual(pend[0].payload, { owner: "trace-dev", status: "open", kind: "work" });
 		strictEqual(pend[1].kind, "future");
 		ok(pend[1].comment === null);
 		strictEqual(markDelivered(db2, pend.map((p) => p.wakeId), "2026-02-02T00:00:00.000Z"), 2);

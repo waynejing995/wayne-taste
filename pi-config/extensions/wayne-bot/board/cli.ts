@@ -9,7 +9,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { BotConfigError, listBots } from "../bots/registry.ts";
 import { type RingOutcome, ringBell } from "./bell.ts";
-import { addComment, BoardError, CARD_STATUSES, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, wakeDelivered } from "../state/board.ts";
+import { addComment, BoardError, CARD_KINDS, CARD_STATUSES, type CardKind, type CardStatus, type Change, createCard, listCards, openBoard, showCard, updateCard, wakeDelivered } from "../state/board.ts";
 
 const BUSY_TIMEOUT_MS = 5000;
 const USAGE = "Usage: board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, list, show, update, comment";
@@ -89,6 +89,30 @@ function statusOf(raw: string | undefined): CardStatus | undefined {
 	return raw as CardStatus;
 }
 
+function kindOf(raw: string | undefined): CardKind | undefined {
+	if (raw === undefined) return undefined;
+	if (!(CARD_KINDS as readonly string[]).includes(raw)) throw new BoardError(`unknown kind ${raw}`);
+	return raw as CardKind;
+}
+
+const AGENT_FIELDS = ["mux", "host", "pane", "phase", "since"] as const;
+
+function agentLine(name: string | null, agent: { botSlug: string; body: Record<string, unknown> } | null): string {
+	if (name === null) return "agent: -";
+	if (agent === null) return `agent: ${name} (not watched)`;
+	const fields = AGENT_FIELDS.filter((key) => Object.hasOwn(agent.body, key)).map((key) => `${key}=${agent.body[key]}`);
+	return `agent: ${name} [watched by ${agent.botSlug}: ${fields.join(" ")}]`;
+}
+
+function prLine(
+	ref: string | null,
+	pr: { state: string | null; ci: string | null; review: string | null; headSha: string | null; syncedAt: string | null } | null,
+): string {
+	if (ref === null) return "pr: -";
+	if (pr === null) return `pr: ${ref} (not watched)`;
+	return `pr: ${ref} [${pr.state ?? "-"} · ci ${pr.ci ?? "-"} · review ${pr.review ?? "-"} · synced ${pr.syncedAt ?? "-"}]`;
+}
+
 function cardId(raw: string): number {
 	if (!/^[1-9][0-9]*$/.test(raw)) throw new BoardError(`card id must be a positive number, got '${raw}'`);
 	return Number(raw);
@@ -147,6 +171,9 @@ function create(p: Parsed): Promise<string> {
 		links: linksOf(p),
 		summary: opt(p, "summary"),
 		status: statusOf(opt(p, "status")),
+		kind: kindOf(opt(p, "kind")),
+		agentName: opt(p, "agent"),
+		prRef: opt(p, "pr"),
 	};
 	return commit(p, (db, bots, author) => {
 		const change = createCard(db, bots, author, input);
@@ -159,8 +186,8 @@ function list(p: Parsed): string {
 	const db = openBoard({ busyTimeoutMs: BUSY_TIMEOUT_MS, create: false });
 	if (db === undefined) return "no board yet";
 	try {
-		const cards = listCards(db, { status, owner: opt(p, "owner"), all: opt(p, "all") !== undefined });
-		return cards.map((c) => `#${c.id}  ${c.status}  ${c.owner ?? "-"}  ${c.title}`).join("\n");
+		const cards = listCards(db, { status, owner: opt(p, "owner"), kind: kindOf(opt(p, "kind")), all: opt(p, "all") !== undefined });
+		return cards.map((c) => `#${c.id}  ${c.status}  ${c.kind}  ${c.owner ?? "-"}  ${c.title}`).join("\n");
 	} finally {
 		db.close();
 	}
@@ -171,14 +198,17 @@ function show(p: Parsed): string {
 	const db = openBoard({ busyTimeoutMs: BUSY_TIMEOUT_MS, create: false });
 	if (db === undefined) throw new BoardError(`no card #${id}`);
 	try {
-		const { card, comments, pending } = showCard(db, id);
+		const { card, comments, pending, agent, pr } = showCard(db, id);
 		const lines = [
 			`#${card.id} ${card.title}`,
 			`status: ${card.status}`,
+			`kind: ${card.kind}`,
 			`owner: ${card.owner ?? "-"}`,
 			`watchers: ${card.watchers.join(", ") || "-"}`,
 			`links: ${card.links.join(", ") || "-"}`,
 			`summary: ${card.summary || "-"}`,
+			agentLine(card.agentName, agent),
+			prLine(card.prRef, pr),
 			`created ${card.createdAt} by ${card.createdBy}`,
 			`updated ${card.updatedAt}`,
 			comments.length ? "comments:" : "comments: none",
@@ -201,6 +231,9 @@ function update(p: Parsed): Promise<string> {
 		watchers: opt(p, "watchers")?.split(",").map((s) => s.trim()).filter((s) => s !== ""),
 		links: linksOf(p),
 		summary: opt(p, "summary"),
+		kind: kindOf(opt(p, "kind")),
+		agentName: opt(p, "agent"),
+		prRef: opt(p, "pr"),
 	};
 	return commit(p, (db, bots, author) => {
 		const change = updateCard(db, bots, author, id, input);
@@ -221,14 +254,14 @@ const AUTHOR: Record<string, OptSpec> = { author: {} };
 const VERBS: Record<string, Verb> = {
 	create: {
 		args: ["title"],
-		opts: { owner: {}, watchers: {}, link: { repeat: true }, summary: {}, status: {}, ...AUTHOR },
+		opts: { owner: {}, watchers: {}, link: { repeat: true }, summary: {}, status: {}, kind: {}, agent: {}, pr: {}, ...AUTHOR },
 		run: create,
 	},
-	list: { args: [], opts: { status: {}, owner: {}, all: { flag: true }, ...AUTHOR }, run: list },
+	list: { args: [], opts: { status: {}, owner: {}, kind: {}, all: { flag: true }, ...AUTHOR }, run: list },
 	show: { args: ["id"], opts: { ...AUTHOR }, run: show },
 	update: {
 		args: ["id"],
-		opts: { title: {}, status: {}, owner: {}, watchers: {}, link: { repeat: true }, summary: {}, ...AUTHOR },
+		opts: { title: {}, status: {}, owner: {}, watchers: {}, link: { repeat: true }, summary: {}, kind: {}, agent: {}, pr: {}, ...AUTHOR },
 		run: update,
 	},
 	comment: { args: ["id", "body..."], opts: { ...AUTHOR }, run: comment },
