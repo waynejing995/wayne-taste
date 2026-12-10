@@ -5,20 +5,9 @@
 import { onChannelBoardEvent, type ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 import { homeBot } from "../bots/home.ts";
 import { botsRoot, defaultBotSlug } from "../bots/registry.ts";
-import { channelCardAction, type InboundBody } from "../state/auto-cards.ts";
+import { type InboundBody } from "../state/auto-cards.ts";
 import { withWrite } from "../state/db.ts";
 import { startBoardAuto, type BoardRun } from "./board-auto-child.ts";
-
-/** `bin/board auto` argv for one delivery, or undefined when the event names no card action. */
-export function channelBoardArgs(e: ChannelBoardDelivery, author: string): string[] | undefined {
-	const action = channelCardAction({ ...e, author });
-	if ("close" in action) return ["auto", "close", "--key", action.close, "--author", author];
-	const spec = action.upsert;
-	const args = ["auto", "upsert", "--key", spec.sourceKey, "--event", spec.eventKey, "--title", spec.title, "--kind", spec.kind, "--status", spec.status];
-	for (const link of spec.links ?? []) args.push("--link", link);
-	args.push("--author", author);
-	return args;
-}
 
 /** Register the channel-board listener. `run` replaces the `bin/board` child in tests. Returns unsubscribe. */
 export function registerChannelBoardListener(opts?: {

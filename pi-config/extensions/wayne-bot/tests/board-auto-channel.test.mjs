@@ -21,7 +21,7 @@ delete process.env.WAYNE_BOT;
 delete process.env.WAYNE_BOT_INBOX;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { channelBoardArgs, registerChannelBoardListener } = await jiti.import("../bots/channel-board.ts");
+const { registerChannelBoardListener } = await jiti.import("../bots/channel-board.ts");
 const { onChannelBoardEvent, emitChannelBoardEvent } = await jiti.import("pi-ext-m365/channel-hooks");
 const { withRead, withWrite } = await jiti.import("../state/db.ts");
 const { syncHome, releaseHome, configureHome } = await jiti.import("../bots/home.ts");
@@ -80,57 +80,6 @@ function emit(event) {
 const wayneRoot = { type: "root", by: "wayne", teamId: "t", channelId: "c", rootId: "r1", title: "Ship it" };
 
 try {
-	await check("U31: channelBoardArgs maps a wayne root, a bot root and a resolve", () => {
-		deepStrictEqual(channelBoardArgs({ ...wayneRoot, id: "e1" }, "wayne"), [
-			"auto",
-			"upsert",
-			"--key",
-			"teams-thread:c:r1",
-			"--event",
-			"r1",
-			"--title",
-			"Ship it",
-			"--kind",
-			"work",
-			"--status",
-			"working",
-			"--author",
-			"wayne",
-		]);
-		deepStrictEqual(
-			channelBoardArgs(
-				{ type: "root", by: "bot", id: "e2", teamId: "t", channelId: "c", rootId: "r2", title: "Posted", board: "alert", link: "https://teams/r2" },
-				"alfred",
-			),
-			[
-				"auto",
-				"upsert",
-				"--key",
-				"teams-thread:c:r2",
-				"--event",
-				"r2",
-				"--title",
-				"Posted",
-				"--kind",
-				"alert",
-				"--status",
-				"open",
-				"--link",
-				"https://teams/r2",
-				"--author",
-				"alfred",
-			],
-		);
-		deepStrictEqual(channelBoardArgs({ type: "resolved", id: "e3", teamId: "t", channelId: "c", rootId: "r1" }, "wayne"), [
-			"auto",
-			"close",
-			"--key",
-			"teams-thread:c:r1",
-			"--author",
-			"wayne",
-		]);
-	});
-
 	await check("U31: each event is one inbound row when the listener returns, and one drain child", () => {
 		releaseHome();
 		delete process.env.WAYNE_BOT;
