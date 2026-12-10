@@ -91,6 +91,14 @@ function listen(slug, onConnection) {
 }
 
 try {
+	await check("board list --kind bogus rejects on an empty root before opening a board", async () => {
+		const empty = join(tmp, "empty-bots");
+		const r = await board(["list", "--kind", "bogus"], { env: { WAYNE_BOTS_DIR: empty, HOME: join(tmp, "empty-home") } });
+		strictEqual(r.status, 1, r.stdout);
+		ok(r.stderr.includes("unknown kind bogus"), r.stderr);
+		ok(!r.stdout.includes("no board yet"), r.stdout);
+	});
+
 	await check("U7: create, list, comment, show, update, and list --all through bin/board", async () => {
 		const create = await board(["create", "T", "--owner", "alfred", "--author", "trace-dev"]);
 		strictEqual(create.status, 0, create.stderr);

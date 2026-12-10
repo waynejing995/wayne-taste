@@ -139,6 +139,50 @@ try {
 		ok(existsSync(join(home("wayne"), "bot.yaml")), "profile dir must stay");
 	});
 
+	await check("bot rm: another bot's inbox or home nested under this home is refused and neither dir is deleted", async () => {
+		const nestRoot = join(tmp, "nest-bots");
+		const alphaHome = join(nestRoot, "alpha");
+		const betaInbox = join(alphaHome, "beta-inbox");
+		const gammaHome = join(alphaHome, "gamma");
+		createBot("alpha", { name: "Alpha" }, nestRoot);
+		createBot("beta", { name: "Beta", inbox: betaInbox }, nestRoot);
+		// gamma's home is its inbox, and that path sits inside alpha's home, so both checks name the same dir.
+		createBot("gamma", { name: "Gamma", inbox: gammaHome }, nestRoot);
+		for (const slug of ["alpha", "beta", "gamma"]) {
+			const yaml = join(nestRoot, slug, "bot.yaml");
+			writeFileSync(yaml, readFileSync(yaml, "utf8").replace("enabled: true", "enabled: false"));
+		}
+		mkdirSync(gammaHome, { recursive: true });
+		writeFileSync(join(betaInbox, "marker"), "keep");
+		writeFileSync(join(gammaHome, "marker"), "keep");
+		await removeBot("alpha", { yes: true }, { root: nestRoot, ...noLeases }).then(
+			() => {
+				throw new Error("expected refusal");
+			},
+			(e) => {
+				ok(e.message.includes("refuses to remove alpha"), e.message);
+				ok(e.message.includes("beta") && e.message.includes(`inbox ${betaInbox}`), e.message);
+				ok(e.message.includes("gamma") && e.message.includes(`inbox ${gammaHome}`), e.message);
+			},
+		);
+		ok(existsSync(join(alphaHome, "bot.yaml")), "alpha profile dir must stay");
+		ok(existsSync(join(betaInbox, "marker")), "nested inbox must stay");
+		ok(existsSync(join(gammaHome, "marker")), "nested gamma inbox must stay");
+		ok(existsSync(join(nestRoot, "gamma", "bot.yaml")), "gamma profile dir must stay");
+		ok(existsSync(join(nestRoot, "beta", "bot.yaml")), "beta profile dir must stay");
+	});
+
+	await check("bot rm: a dry run reports the inbox goes with it when inbox is the home", async () => {
+		const sameRoot = join(tmp, "same-bots");
+		const sameHome = join(sameRoot, "iota");
+		createBot("iota", { name: "Iota", inbox: sameHome }, sameRoot);
+		const yaml = join(sameHome, "bot.yaml");
+		writeFileSync(yaml, readFileSync(yaml, "utf8").replace("enabled: true", "enabled: false"));
+		const out = await removeBot("iota", { yes: false }, { root: sameRoot, ...noLeases });
+		ok(out.includes(`inbox ${sameHome} goes with it`), out);
+		ok(existsSync(yaml), "dry run must not touch the dir");
+	});
+
 	await check("bot rm: an inbox dir shared with another profile is refused, both ways", async () => {
 		// Its own root: two disabled sharers of one dir make `bot ls` fail loud, which is not this case's subject.
 		const sharedRoot = join(tmp, "shared-bots");

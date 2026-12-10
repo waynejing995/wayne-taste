@@ -36,6 +36,13 @@ export interface RemoveDeps {
 	lease?: LeaseApi;
 }
 
+/** True when `child` is `parent` or a path under it. Both sides are resolved first. */
+export function isInsideOrEqual(child: string, parent: string): boolean {
+	const c = path.resolve(child);
+	const p = path.resolve(parent);
+	return c === p || c.startsWith(p + path.sep);
+}
+
 /**
  * m365's lease module. Dynamic on purpose: `bots/cli.ts` loads this file for every bot verb, and a static import
  * would make `bot ls`, `bot enable` and the rest require pi-ext-m365's node_modules. Same as `bot ls`.
@@ -61,10 +68,18 @@ export async function removeBot(slug: string, opts: { yes: boolean }, deps: Remo
 	if (slug === defaultBotSlug()) throw new InboxError(`refuses to remove ${slug}: it is the default bot`);
 
 	const inbox = path.resolve(bot.inbox);
-	const sharers = listBots(root)
-		.filter((p): p is BotProfile => !(p instanceof BotConfigError) && p.slug !== slug && path.resolve(p.inbox) === inbox)
-		.map((p) => p.slug);
+	const others = listBots(root).filter((p): p is BotProfile => !(p instanceof BotConfigError) && p.slug !== slug);
+	const sharers = others.filter((p) => path.resolve(p.inbox) === inbox).map((p) => p.slug);
 	if (sharers.length > 0) throw new InboxError(`refuses to remove ${slug}: its inbox ${bot.inbox} is shared with ${sharers.join(", ")}`);
+	// rmSync(bot.home) deletes everything under it. An exact inbox match is not enough: another bot's inbox or home
+	// nested inside this home would go with it.
+	const nested = others.flatMap((p) => {
+		const hits: string[] = [];
+		if (isInsideOrEqual(p.inbox, bot.home)) hits.push(`inbox ${p.inbox}`);
+		if (isInsideOrEqual(p.home, bot.home)) hits.push(`home ${p.home}`);
+		return hits.length > 0 ? [`${p.slug} (${hits.join(", ")})`] : [];
+	});
+	if (nested.length > 0) throw new InboxError(`refuses to remove ${slug}: ${nested.join("; ")} lies inside ${bot.home}`);
 
 	const lease = deps.lease ?? (await leaseModule());
 	const ids = new Set(Object.values(leaseIds(bot)));
@@ -83,7 +98,7 @@ export async function removeBot(slug: string, opts: { yes: boolean }, deps: Remo
 	}
 
 	if (!opts.yes) {
-		const inside = inbox.startsWith(path.resolve(bot.home) + path.sep);
+		const inside = isInsideOrEqual(inbox, bot.home);
 		return [
 			`would remove ${bot.home}`,
 			inside ? `inbox ${bot.inbox} goes with it` : `inbox ${bot.inbox} stays`,

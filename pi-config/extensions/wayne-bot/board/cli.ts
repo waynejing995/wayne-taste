@@ -183,10 +183,11 @@ function create(p: Parsed): Promise<string> {
 
 function list(p: Parsed): string {
 	const status = statusOf(opt(p, "status"));
+	const kind = kindOf(opt(p, "kind"));
 	const db = openBoard({ busyTimeoutMs: BUSY_TIMEOUT_MS, create: false });
 	if (db === undefined) return "no board yet";
 	try {
-		const cards = listCards(db, { status, owner: opt(p, "owner"), kind: kindOf(opt(p, "kind")), all: opt(p, "all") !== undefined });
+		const cards = listCards(db, { status, owner: opt(p, "owner"), kind, all: opt(p, "all") !== undefined });
 		return cards.map((c) => `#${c.id}  ${c.status}  ${c.kind}  ${c.owner ?? "-"}  ${c.title}`).join("\n");
 	} finally {
 		db.close();
