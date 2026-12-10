@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { createJiti } from "./host.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { SCHEMA_V1, openState, stateDbPath } = await jiti.import("../state/db.ts");
+const { SCHEMA_V1, StateError, openState, stateDbPath } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 
 const CARD_V1 = ["id", "title", "status", "owner", "watchers", "links", "summary", "created_by", "created_at", "updated_at"];
@@ -132,6 +132,31 @@ try {
 			throws(() => db.prepare("INSERT INTO board_cards (title, status, created_by, created_at, updated_at) VALUES ('x', 'blocked', 'a', 't', 't')").run(), /CHECK/i);
 		} finally {
 			db.close();
+		}
+	});
+
+	await check("U1: a board_cards foreign-key violation rolls the whole migration back", () => {
+		const root = join(tmp, "fk-rollback");
+		buildV1(root);
+		const hand = openSqlite(stateDbPath(root));
+		hand.exec("PRAGMA foreign_keys=OFF");
+		hand.exec("INSERT INTO board_comments (id, card_id, author, body, mentions, created_at) VALUES (9, 99, 'engai', 'orphan', '[]', '2026-01-06T00:00:00.000Z')");
+		const beforeCards = hand.prepare("SELECT sql FROM sqlite_schema WHERE name = 'board_cards'").get().sql;
+		const before = dump(hand);
+		hand.close();
+		ok(!beforeCards.includes("kind"), beforeCards);
+		throws(() => openState(root, { write: true }), (e) => e instanceof StateError && e.message.startsWith("foreign_key_check:"));
+		const read = openState(root, { write: false });
+		ok(read, "reopen returned nothing");
+		try {
+			strictEqual(Number(read.prepare("PRAGMA user_version").get().user_version), 1);
+			const cardSql = read.prepare("SELECT sql FROM sqlite_schema WHERE name = 'board_cards'").get().sql;
+			ok(!cardSql.includes("kind"), cardSql);
+			deepStrictEqual(dump(read), before);
+			const prSql = read.prepare("SELECT sql FROM sqlite_schema WHERE name = 'pr_watches'").get().sql;
+			for (const col of ["pr_state", "ci_state", "review_verdict", "head_sha", "synced_at"]) ok(!prSql.includes(col), prSql);
+		} finally {
+			read.close();
 		}
 	});
 

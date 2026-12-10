@@ -257,14 +257,6 @@ function applyMigrateV2(db: SqliteDb): void {
 		const updated = db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'board_cards'").run(saved);
 		if (updated.changes === 0) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('board_cards', ?)").run(saved);
 	}
-	const children = db
-		.prepare("SELECT name, sql FROM sqlite_schema WHERE name IN ('board_comments', 'board_events', 'board_wakes')")
-		.all();
-	for (const child of children) {
-		if (!String(child.sql).includes("REFERENCES board_cards(id)")) {
-			throw new StateError(`${child.name} no longer references board_cards(id)`);
-		}
-	}
 }
 
 /** Bring the file to the schema this build knows. Re-reads inside the write lock: another process may have migrated first. */
