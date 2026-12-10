@@ -15,6 +15,8 @@ import { removeBot } from "../bots/remove.ts";
 import { BEGIN } from "../bots/colleagues.ts";
 import { createBot } from "../bots/registry.ts";
 import { openStore } from "../inbox/cli/store.ts";
+import { openSqlite } from "../inbox/cli/sqlite.ts";
+import { withRead } from "../state/db.ts";
 import { readLive } from "../state/rows.ts";
 
 const bin = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "bot");
@@ -124,6 +126,75 @@ try {
 			(e) => ok(e.message.includes("refuses to remove gamma: 2 unarchived inbox row(s)") && e.message.includes("inbox --bot gamma done"), e.message),
 		);
 		ok(existsSync(join(home(slug), "bot.yaml")), "profile dir must stay");
+	});
+
+	await check("bot rm: an unimported legacy bot's refusal and dry run write nothing", async () => {
+		const freshRoot = join(tmp, "peek-bots");
+		const stateDb = join(freshRoot, "wayne-bot.sqlite");
+		const disabled = (slug) => {
+			createBot(slug, { name: slug }, freshRoot);
+			const yaml = join(freshRoot, slug, "bot.yaml");
+			writeFileSync(yaml, readFileSync(yaml, "utf8").replace("enabled: true", "enabled: false"));
+			return join(freshRoot, slug);
+		};
+
+		// lambda: an unarchived legacy row refuses both the dry run and --yes, changing nothing.
+		const lambdaHome = disabled("lambda");
+		writeFileSync(join(lambdaHome, "inbox", "ledger.tsv"), ROW);
+		const ledgerBefore = readFileSync(join(lambdaHome, "inbox", "ledger.tsv"), "utf8");
+		const rulesBefore = readFileSync(join(lambdaHome, "inbox", "rules.yaml"), "utf8");
+		for (const yes of [false, true]) {
+			await removeBot("lambda", { yes }, { root: freshRoot, ...noLeases }).then(
+				() => {
+					throw new Error("expected refusal");
+				},
+				(e) => ok(e.message.includes("refuses to remove lambda: 1 unarchived inbox row(s)") && e.message.includes("inbox --bot lambda done"), e.message),
+			);
+			ok(!existsSync(stateDb), `refusal (yes: ${yes}) must not create wayne-bot.sqlite`);
+			ok(!existsSync(join(lambdaHome, "inbox", "ledger.tsv.migrated")), "refusal must not leave a .migrated sidecar");
+			ok(!existsSync(join(lambdaHome, "inbox", "ledger.tsv.lock")), "refusal must not leave a lock");
+			strictEqual(readFileSync(join(lambdaHome, "inbox", "ledger.tsv"), "utf8"), ledgerBefore, "refusal must not touch ledger.tsv");
+			strictEqual(readFileSync(join(lambdaHome, "inbox", "rules.yaml"), "utf8"), rulesBefore, "refusal must not touch rules.yaml");
+			ok(existsSync(join(lambdaHome, "bot.yaml")), "profile dir must stay");
+		}
+
+		// kappa: an archive-only legacy bot. The dry run prints the plan and still writes nothing.
+		const kappaHome = disabled("kappa");
+		writeFileSync(join(kappaHome, "inbox", "archive.tsv"), ROW);
+		const archiveBefore = readFileSync(join(kappaHome, "inbox", "archive.tsv"), "utf8");
+		const plan = await removeBot("kappa", { yes: false }, { root: freshRoot, ...noLeases });
+		ok(plan.includes(`would remove ${kappaHome}`), plan);
+		ok(plan.includes("1 unimported legacy archived row(s) would be imported into"), plan);
+		ok(!existsSync(stateDb), "dry run must not create wayne-bot.sqlite");
+		strictEqual(readFileSync(join(kappaHome, "inbox", "archive.tsv"), "utf8"), archiveBefore, "dry run must not touch archive.tsv");
+		ok(existsSync(join(kappaHome, "bot.yaml")), "dry run must not touch the profile dir");
+
+		// Removal: the legacy archive is imported before the profile dir goes, so its rows survive.
+		const out = await removeBot("kappa", { yes: true }, { root: freshRoot, ...noLeases });
+		ok(out.includes("removed kappa"), out);
+		ok(!existsSync(kappaHome), "profile dir must be gone");
+		strictEqual(withRead(freshRoot, undefined, (db) => db.prepare("SELECT COUNT(*) AS n FROM inbox_rows WHERE bot_slug = ? AND archived = 1").get("kappa").n), 1);
+
+		// mu: an unimported legacy inbox.sqlite is peeked read-only; refusal leaves both inbox.sqlite and freshRoot2 untouched.
+		const freshRoot2 = join(tmp, "peek-sqlite-bots");
+		const stateDb2 = join(freshRoot2, "wayne-bot.sqlite");
+		createBot("mu", { name: "mu" }, freshRoot2);
+		writeFileSync(join(freshRoot2, "mu", "bot.yaml"), readFileSync(join(freshRoot2, "mu", "bot.yaml"), "utf8").replace("enabled: true", "enabled: false"));
+		const muInboxSqlite = join(freshRoot2, "mu", "inbox", "inbox.sqlite");
+		const legacyDb = openSqlite(muInboxSqlite);
+		legacyDb.exec("CREATE TABLE rows (id INTEGER, archived INTEGER)");
+		legacyDb.prepare("INSERT INTO rows (id, archived) VALUES (1, 0), (2, 1)").run();
+		legacyDb.close();
+		const sqliteBefore = readFileSync(muInboxSqlite);
+		await removeBot("mu", { yes: false }, { root: freshRoot2, ...noLeases }).then(
+			() => {
+				throw new Error("expected refusal");
+			},
+			(e) => ok(e.message.includes("refuses to remove mu: 1 unarchived inbox row(s)"), e.message),
+		);
+		ok(!existsSync(stateDb2), "legacy inbox.sqlite refusal must not create wayne-bot.sqlite");
+		ok(!existsSync(`${muInboxSqlite}.migrated`), "legacy inbox.sqlite refusal must not create .migrated");
+		ok(readFileSync(muInboxSqlite).equals(sqliteBefore), "legacy inbox.sqlite must stay byte-identical");
 	});
 
 	await check("bot rm: the default bot is refused even when disabled", async () => {

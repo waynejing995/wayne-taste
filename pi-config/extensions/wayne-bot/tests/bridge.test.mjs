@@ -426,6 +426,16 @@ try {
 		);
 	});
 
+	await check("U8b: an empty kind is refused with 400 on create and update, like an empty status", () => {
+		for (const { verb, ...body } of [{ verb: "create", title: "x", kind: "" }, { verb: "update", id: 1, kind: "" }]) {
+			throws(
+				() => parseRequest(verb, body),
+				(e) => e instanceof BridgeRefusal && e.status === 400 && e.message.includes("kind must be non-empty"),
+				`${verb}: kind ""`,
+			);
+		}
+	});
+
 	await check("U9: fast-check property on authorFor host prefix and SLUG exclusion", () => {
 		const hostChar = fc.constantFrom(
 			..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-".split(""),

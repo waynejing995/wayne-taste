@@ -344,6 +344,20 @@ try {
 		db.close();
 	});
 
+	await check("shownPr: a richer snapshot beats a newer sparse openPrs-only row from another bot", () => {
+		const { db } = freshBoard();
+		const created = createCard(db, BOTS, "alfred", { title: "pr card", prRef: "o/r#9" });
+		db.prepare(
+			"INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at, pr_state, ci_state, review_verdict, head_sha, synced_at) VALUES ('alfred', 'o/r', 9, 'alfred', '', 't', 'OPEN', 'FAILURE', 'critical', 'rich', '2026-01-01T00:00:00.000Z')",
+		).run();
+		// The sparse row is newer and carries pr_state from an openPrs-only poll, but no CI/review fields.
+		db.prepare(
+			"INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at, pr_state, ci_state, review_verdict, head_sha, synced_at) VALUES ('trace-dev', 'o/r', 9, 'trace-dev', '', 't', 'OPEN', NULL, NULL, 'sparse', '2026-12-01T00:00:00.000Z')",
+		).run();
+		deepStrictEqual(showCard(db, created.result.id).pr, { state: "OPEN", ci: "FAILURE", review: "critical", headSha: "rich", syncedAt: "2026-01-01T00:00:00.000Z" });
+		db.close();
+	});
+
 	await check("U20: a newer schema version is read, not migrated", () => {
 		const { root, db } = freshBoard();
 		createCard(db, BOTS, "alfred", { title: "future-proof", owner: "trace-dev" });

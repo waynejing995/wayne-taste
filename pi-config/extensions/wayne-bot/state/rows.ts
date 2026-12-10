@@ -11,8 +11,8 @@ import { join } from "node:path";
 import { COLUMNS, formatTsv, InboxError, parseTsv, type Row } from "../inbox/cli/ledger.ts";
 import { openSqlite, type SqlValue, type SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
-import { inboxErrors, withBotChange } from "./db.ts";
-import { detachLegacySqlite, isSqliteFile, readKind, readLegacyFile, registerKind, type KindSpec } from "./legacy-import.ts";
+import { inboxErrors, withBotChange, withRead } from "./db.ts";
+import { detachLegacySqlite, isImported, isSqliteFile, readKind, readLegacyFile, registerKind, type KindSpec } from "./legacy-import.ts";
 
 export type SearchState = "live" | "done" | "all";
 export interface SearchQuery {
@@ -199,6 +199,54 @@ export function readLive(store: InboxStore): Row[] {
 /** Archived rows in archive order; `[]` when the bot has no imported rows and no legacy sources. */
 export function readArchive(store: InboxStore): Row[] {
 	return inboxErrors(() => withRowsRead(store, [], (db) => selectRows(db, store, "archived = 1", "archive_seq")));
+}
+
+/**
+ * The bot's live and archived row counts, read without touching anything: `bot rm`'s dry run and refusal read
+ * this. An imported bot counts its rows in `inbox_rows`; an unimported bot's legacy sources are read directly,
+ * so the one-time import never runs and the state database stays uncreated for a never-imported bot.
+ */
+export function peekRowCounts(store: InboxStore): { live: number; archive: number; imported: boolean } {
+	return inboxErrors(() => {
+		if (isImported(store, "rows")) {
+			return withRead(
+				store.root,
+				{ live: 0, archive: 0, imported: true },
+				(db) => ({
+					live: selectRows(db, store, "archived = 0", "seq").length,
+					archive: selectRows(db, store, "archived = 1", "archive_seq").length,
+					imported: true,
+				}),
+				{ busyTimeoutMs: store.busyTimeoutMs },
+			);
+		}
+		if (isSqliteFile(store.file("inbox.sqlite"))) return { ...legacySqliteCounts(store), imported: false };
+		return {
+			live: checkedRows(store, "ledger.tsv", true).length,
+			archive: checkedRows(store, "archive.tsv", false).length,
+			imported: false,
+		};
+	});
+}
+
+/**
+ * A legacy `inbox.sqlite`'s live and archived row counts, through a read-only connection: peeking must not fold
+ * the file's WAL or create side files, so unlike the import it never opens the database for writing. Lazy like
+ * sqlite.ts's driver, so importing the inbox resolves no SQLite module.
+ */
+function legacySqliteCounts(store: InboxStore): { live: number; archive: number } {
+	const DatabaseSync = process.getBuiltinModule?.("node:sqlite")?.DatabaseSync;
+	if (!DatabaseSync) throw new InboxError("counting a legacy inbox.sqlite needs node:sqlite (node >= 22.13)");
+	const db = new DatabaseSync(store.file("inbox.sqlite"), { readOnly: true });
+	try {
+		const count = (where: string): number => {
+			const row = db.prepare(`SELECT COUNT(*) AS n FROM rows WHERE ${where}`).get() as { n?: number | bigint } | undefined;
+			return Number(row?.n ?? 0);
+		};
+		return { live: count("archived = 0"), archive: count("archived = 1") };
+	} finally {
+		db.close();
+	}
 }
 
 /** Rows of full history whose key starts with `prefix`, live first then archive order. */

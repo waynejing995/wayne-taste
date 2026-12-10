@@ -1480,7 +1480,8 @@ await check("U8 (I3): prSnapshots CI aggregation covers failure, pending (CheckR
 		{ number: 4, prState: "OPEN", ciState: "PENDING", reviewVerdict: null },
 		{ number: 5, prState: "MERGED", ciState: "SUCCESS", reviewVerdict: null },
 		{ number: 6, prState: "CLOSED", ciState: null, reviewVerdict: null },
-		{ number: 7, headSha: "h7" },
+		// A PR only the open list saw is open: prState comes with the head sha.
+		{ number: 7, prState: "OPEN", headSha: "h7" },
 	]);
 });
 

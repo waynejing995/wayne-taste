@@ -382,11 +382,12 @@ function shownAgent(db: DatabaseSync, name: string | null): ShownAgent | null {
 	return { botSlug: row.bot_slug, body: JSON.parse(row.body) };
 }
 
+/** The card's PR snapshot: the richest synced row wins, so a newer sparse row (an openPrs-only poll from another bot) never shadows its CI/review fields. */
 function shownPr(db: DatabaseSync, prRef: string | null): ShownPr | null {
 	if (prRef === null) return null;
 	const row = db
 		.prepare(
-			"SELECT pr_state, ci_state, review_verdict, head_sha, synced_at FROM pr_watches WHERE repo || '#' || number = ? ORDER BY synced_at IS NULL, synced_at DESC, closed_at IS NOT NULL LIMIT 1",
+			"SELECT pr_state, ci_state, review_verdict, head_sha, synced_at FROM pr_watches WHERE repo || '#' || number = ? ORDER BY synced_at IS NULL, (ci_state IS NULL AND review_verdict IS NULL), synced_at DESC, closed_at IS NOT NULL LIMIT 1",
 		)
 		.get(prRef) as Row | undefined;
 	if (!row) return null;

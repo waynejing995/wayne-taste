@@ -4,14 +4,16 @@
  * another profile (the shared rule keeps the owner question out of removal: any sharer is refused).
  *
  * Only the profile dir goes. An inbox dir inside it goes with it; one outside stays. Archived rows and every other
- * record in wayne-bot.sqlite stay, keyed by the removed slug.
+ * record in wayne-bot.sqlite stay, keyed by the removed slug; a still-unimported legacy archive whose inbox goes
+ * with the profile is imported there first, so it survives the removal. The row counts are peeked, never
+ * imported: a dry run and a refusal write nothing.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { InboxError } from "../inbox/cli/ledger.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { stateDbPath } from "../state/db.ts";
-import { readArchive, readLive } from "../state/rows.ts";
+import { peekRowCounts, readArchive } from "../state/rows.ts";
 import { syncColleagues } from "./colleagues.ts";
 import { BotConfigError, BotNotFound, SLUG, botsRoot, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
 
@@ -92,21 +94,30 @@ export async function removeBot(slug: string, opts: { yes: boolean }, deps: Remo
 	}
 
 	const store = storeForBot(bot);
-	const unarchived = readLive(store).length;
-	if (unarchived > 0) {
-		throw new InboxError(`refuses to remove ${slug}: ${unarchived} unarchived inbox row(s); close them with 'inbox --bot ${slug} done' first`);
+	// Peeked counts: a dry run and a refusal write nothing — an unimported bot's legacy rows are read, never imported.
+	const counts = peekRowCounts(store);
+	if (counts.live > 0) {
+		throw new InboxError(`refuses to remove ${slug}: ${counts.live} unarchived inbox row(s); close them with 'inbox --bot ${slug} done' first`);
 	}
 
+	const inside = isInsideOrEqual(inbox, bot.home);
 	if (!opts.yes) {
-		const inside = isInsideOrEqual(inbox, bot.home);
+		const archivedLine =
+			counts.imported || counts.archive === 0
+				? `${counts.archive} archived row(s) stay in ${stateDbPath(root)}`
+				: inside
+					? `${counts.archive} unimported legacy archived row(s) would be imported into ${stateDbPath(root)} before removal`
+					: `${counts.archive} unimported legacy archived row(s) stay in ${bot.inbox}`;
 		return [
 			`would remove ${bot.home}`,
 			inside ? `inbox ${bot.inbox} goes with it` : `inbox ${bot.inbox} stays`,
-			`${readArchive(store).length} archived row(s) stay in ${stateDbPath(root)}`,
+			archivedLine,
 			"rerun with --yes to remove",
 		].join("\n");
 	}
 
+	// The inbox goes with the home: a still-unimported legacy archive is imported first, so its rows survive the removal.
+	if (!counts.imported && counts.archive > 0 && inside) readArchive(store);
 	fs.rmSync(bot.home, { recursive: true });
 	const { changed, errors } = syncColleagues(root);
 	return [`removed ${slug}`, `colleagues: refreshed ${changed.length} bot(s)`, ...errors.map((e) => `warning: ${e}`)].join("\n");

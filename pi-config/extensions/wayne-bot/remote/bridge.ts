@@ -268,7 +268,7 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 			const watchers = optionalStringArray(obj.watchers, "watchers");
 			const links = optionalStringArray(obj.links, "links");
 			const summary = optionalString(obj.summary, "summary", true);
-			const kind = optionalString(obj.kind, "kind", true);
+			const kind = optionalString(obj.kind, "kind", false);
 			const agentName = optionalString(obj.agentName, "agentName", true);
 			const prRef = optionalString(obj.prRef, "prRef", true);
 			return {

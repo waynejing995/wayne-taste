@@ -340,7 +340,8 @@ export function prSnapshots(allPrs: PrListItem[], openPrs: PrOpenItem[]): PrSnap
 		const existing = byNum.get(pr.number);
 		const headSha = pr.headRefOid ?? null;
 		if (existing) existing.headSha = headSha;
-		else byNum.set(pr.number, { number: pr.number, headSha });
+		// A PR only the --state open query saw is open: carry the state too, not just the head sha.
+		else byNum.set(pr.number, { number: pr.number, prState: "OPEN", headSha });
 	}
 	return [...byNum.values()];
 }
