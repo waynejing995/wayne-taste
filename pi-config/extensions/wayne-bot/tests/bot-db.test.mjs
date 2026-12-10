@@ -201,7 +201,7 @@ agent_watch:
 		// db status after import lists schema version, all kinds with counts, and unfenced: none.
 		const postStatus = runBot(root, home, ["db", "status"]);
 		strictEqual(postStatus.status, 0, postStatus.stderr);
-		ok(postStatus.stdout.includes("schema version: 1"), postStatus.stdout);
+		ok(postStatus.stdout.includes("schema version: 2"), postStatus.stdout);
 		ok(postStatus.stdout.includes("board: imported (1 cards, 1 comments, 0 events, 0 wakes)"), postStatus.stdout);
 		ok(postStatus.stdout.includes("bot alfred"), postStatus.stdout);
 		ok(postStatus.stdout.includes("rows: imported (2 live, 1 archive)"), postStatus.stdout);

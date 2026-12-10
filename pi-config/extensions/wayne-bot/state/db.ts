@@ -22,9 +22,9 @@ export interface BotScope {
 	readonly root: string;
 }
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
-/** Schema v1. Additive changes bump the version; a newer `user_version` is read, never downgraded. */
+/** Schema v1, frozen. Versions after 1 are migration steps; a newer `user_version` is read, never downgraded. */
 export const SCHEMA_V1 = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_imports (
@@ -216,19 +216,78 @@ function guard(raw: SqliteDb): SqliteDb {
 	};
 }
 
+const BOARD_CARDS_V1_COLS = "id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at";
+
+/**
+ * v1 → v2. Rebuilds `board_cards` (SQLite cannot add or replace a CHECK) and adds the watch columns. Child tables
+ * keep their rows, indexes and triggers; their `REFERENCES board_cards(id)` follows the rename.
+ */
+export const MIGRATE_V2 = `
+CREATE TABLE board_cards_v2 (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	title TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'working', 'waiting', 'done', 'dismissed')),
+	owner TEXT,
+	watchers TEXT NOT NULL DEFAULT '[]',
+	links TEXT NOT NULL DEFAULT '[]',
+	summary TEXT NOT NULL DEFAULT '',
+	created_by TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'work' CHECK (kind IN ('work', 'decision', 'alert', 'review', 'routine')),
+	agent_name TEXT,
+	pr_ref TEXT
+);
+INSERT INTO board_cards_v2 (${BOARD_CARDS_V1_COLS}) SELECT ${BOARD_CARDS_V1_COLS} FROM board_cards;
+DROP TABLE board_cards;
+ALTER TABLE board_cards_v2 RENAME TO board_cards;
+ALTER TABLE pr_watches ADD COLUMN pr_state TEXT;
+ALTER TABLE pr_watches ADD COLUMN ci_state TEXT;
+ALTER TABLE pr_watches ADD COLUMN review_verdict TEXT;
+ALTER TABLE pr_watches ADD COLUMN head_sha TEXT;
+ALTER TABLE pr_watches ADD COLUMN synced_at TEXT;
+`;
+
+/** Copies `board_cards`'s sqlite_sequence row across the rebuild, including a missing row when the table was empty. */
+function applyMigrateV2(db: SqliteDb): void {
+	const saved = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'board_cards'").get()?.seq;
+	db.exec(MIGRATE_V2);
+	db.prepare("DELETE FROM sqlite_sequence WHERE name = 'board_cards_v2'").run();
+	if (saved !== undefined && saved !== null) {
+		const updated = db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'board_cards'").run(saved);
+		if (updated.changes === 0) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('board_cards', ?)").run(saved);
+	}
+	const children = db
+		.prepare("SELECT name, sql FROM sqlite_schema WHERE name IN ('board_comments', 'board_events', 'board_wakes')")
+		.all();
+	for (const child of children) {
+		if (!String(child.sql).includes("REFERENCES board_cards(id)")) {
+			throw new StateError(`${child.name} no longer references board_cards(id)`);
+		}
+	}
+}
+
 /** Bring the file to the schema this build knows. Re-reads inside the write lock: another process may have migrated first. */
 function migrate(db: SqliteDb): void {
 	if (Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION) return;
+	// A foreign_keys change is a no-op inside a transaction, so it has to land before BEGIN.
+	db.exec("PRAGMA foreign_keys=OFF");
 	db.exec("BEGIN IMMEDIATE");
 	try {
-		if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < SCHEMA_VERSION) {
-			db.exec(SCHEMA_V1);
+		const v = Number(db.prepare("PRAGMA user_version").get()?.user_version);
+		if (v < SCHEMA_VERSION) {
+			if (v < 1) db.exec(SCHEMA_V1);
+			applyMigrateV2(db);
 			db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+			const broken = db.prepare("PRAGMA foreign_key_check").all().filter((row) => row.parent === "board_cards");
+			if (broken.length > 0) throw new StateError(`foreign_key_check: ${JSON.stringify(broken)}`);
 		}
 		db.exec("COMMIT");
 	} catch (e) {
 		db.exec("ROLLBACK");
 		throw e;
+	} finally {
+		db.exec("PRAGMA foreign_keys=ON");
 	}
 }
 
@@ -275,7 +334,7 @@ export function openState(root: string, opts: { write: boolean; busyTimeoutMs?: 
 		db.exec("PRAGMA synchronous=NORMAL");
 		db.exec("PRAGMA foreign_keys=ON");
 		// A writer creates the file before its schema commit lands: a reader in that window sees no tables yet, and
-		// every table this build reads arrives with `user_version` 1, so version 0 reads as an absent database.
+		// every table this build reads arrives with `user_version` 2, so version 0 reads as an absent database.
 		if (!opts.write && Number(db.prepare("PRAGMA user_version").get()?.user_version) === 0) {
 			db.close();
 			return undefined;

@@ -24,6 +24,8 @@ export const groups = [
 	{ label: "bot clock", script: join(root, "tests", "clock.test.mjs"), local: false },
 	{ label: "bot rm", script: join(root, "tests", "bot-rm.test.mjs"), local: false, isolated: true },
 	{ label: "state db", script: join(root, "tests", "state-db.test.mjs"), local: false, isolated: true },
+	{ label: "state migrate v2", script: join(root, "tests", "state-migrate-v2.test.mjs"), local: false, isolated: true },
+	{ label: "state migrate v2 prop", script: join(root, "tests", "state-migrate-v2.prop.test.mjs"), local: false, isolated: true },
 	{ label: "state import", script: join(root, "tests", "state-import.test.mjs"), local: false, isolated: true },
 	{ label: "state search", script: join(root, "tests", "state-search.prop.test.mjs"), local: false, isolated: true },
 	{ label: "state isolation", script: join(root, "tests", "state-isolation.prop.test.mjs"), local: false, isolated: true },
