@@ -47,6 +47,7 @@ if (process.argv[2] === "--role") {
 	const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 	const { createHost } = await jiti.import("../bots/host.ts");
 	const { syncHome, tick: homeTick, onAgentEnd, configureHome, releaseHome } = await jiti.import("../bots/home.ts");
+	const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 	const { findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 	const bot = findBot("wayne");
 	const store = storeForBot(bot);
@@ -109,6 +110,7 @@ if (process.argv[2] === "--role") {
 		const cmd = await next();
 		if (cmd === "quit") {
 			releaseHome();
+			await settleBoardAuto();
 			process.exit(0);
 		}
 		if (cmd.startsWith("end ")) {
@@ -149,6 +151,7 @@ const { createBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { listOwners } = await jiti.import("pi-ext-m365/lease");
 const { createHost } = await jiti.import("../bots/host.ts");
 const { syncHome, tick: homeTick, onAgentEnd, configureHome, releaseHome, setCompacting } = await jiti.import("../bots/home.ts");
+const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 
 const sent = [];
 const statusLines = [];
@@ -705,6 +708,7 @@ try {
 							send: (message, options) => sent.push({ message, options }),
 							status: (line) => statusLines.push(line),
 						});
+						await settleBoardAuto();
 						rmSync(dir, { recursive: true, force: true });
 					}
 				},
@@ -815,6 +819,7 @@ try {
 	});
 } finally {
 	releaseHome();
+	await settleBoardAuto();
 	rmSync(tmp, { recursive: true, force: true });
 	if (failed) {
 		console.log(`\n${failed} failed`);

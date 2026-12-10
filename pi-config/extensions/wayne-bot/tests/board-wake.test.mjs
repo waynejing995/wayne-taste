@@ -34,6 +34,7 @@ globalThis.fetch = async (url) => {
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { configureHome, syncHome, homeBot, homeError, tick, onAgentEnd, releaseHome, setCompacting } = await jiti.import("../bots/home.ts");
+const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { ringBell, listenBell } = await jiti.import("../board/bell.ts");
 const { openBoard, createCard, updateCard, addComment, pendingWakes } = await jiti.import("../state/board.ts");
@@ -459,6 +460,7 @@ try {
 	});
 } finally {
 	releaseHome();
+	await settleBoardAuto();
 	rmSync(tmp, { recursive: true, force: true });
 }
 

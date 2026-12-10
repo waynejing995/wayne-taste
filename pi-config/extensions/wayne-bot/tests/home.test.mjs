@@ -55,6 +55,7 @@ globalThis.fetch = async (url) => {
 };
 
 const { homeSlugFor, syncHome, homeBot, homeOwner, homeError, tick: homeTick, configureHome, deliverTurn, releaseHome } = await jiti.import("../bots/home.ts");
+const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
@@ -767,6 +768,8 @@ try {
 		}
 	});
 } finally {
+	releaseHome();
+	await settleBoardAuto();
 	rmSync(tmp, { recursive: true, force: true });
 }
 

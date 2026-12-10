@@ -74,6 +74,8 @@ function makeHostApi() {
 	return { api, tools, commands, handlers, getExecCalls: () => execCalls };
 }
 
+const { settleBoardAuto } = await jiti.import(join(WAYNE_BOT, "bots", "board-auto-child.ts"));
+
 try {
 	const m365Ext = await jiti.import(join(M365, "index.ts"), { default: true });
 	const wbExt = await jiti.import(join(WAYNE_BOT, "index.ts"), { default: true });
@@ -169,6 +171,7 @@ try {
 	else process.env.WAYNE_INBOX_DIR = origInbox;
 	if (origHome === undefined) delete process.env.HOME;
 	else process.env.HOME = origHome;
+	await settleBoardAuto();
 	rmSync(tmp, { recursive: true, force: true });
 }
 

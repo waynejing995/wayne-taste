@@ -6,7 +6,7 @@
  *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) WAYNE_BOT_PEERS_DIR=$(mktemp -d) node tests/board-auto-channel.test.mjs
  */
 import { deepStrictEqual, ok, strictEqual, throws } from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createJiti } from "./host.mjs";
@@ -25,6 +25,7 @@ const { channelBoardArgs, registerChannelBoardListener } = await jiti.import("..
 const { onChannelBoardEvent, emitChannelBoardEvent } = await jiti.import("pi-ext-m365/channel-hooks");
 const { withRead, withWrite } = await jiti.import("../state/db.ts");
 const { syncHome, releaseHome, configureHome } = await jiti.import("../bots/home.ts");
+const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 
 const root = process.env.WAYNE_BOTS_DIR;
 makeBot(root, "wayne");
@@ -271,35 +272,8 @@ try {
 	});
 } finally {
 	releaseHome();
-	// The I8 bind check starts a real `bin/board auto sync` child. Its argv is the launcher
-	// plus `auto sync` (the bash wrapper's argv has neither), and the tmp root lives in its
-	// environment, not its cwd. It can still be writing bots/ (sqlite -wal/-shm) when this
-	// returns, so rmdir flakes ENOTEMPTY. `ps` here truncates argv and hides the environment,
-	// so read /proc directly: wait until no process whose environ holds this tmp root and
-	// whose argv is that child remains, then retry the remove.
-	const deadline = Date.now() + 8000;
-	const childAlive = () => {
-		let pids;
-		try {
-			pids = readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name));
-		} catch {
-			return true;
-		}
-		return pids.some((pid) => {
-			let argv = "";
-			let env = "";
-			try {
-				argv = readFileSync(`/proc/${pid}/cmdline`).toString("utf8");
-				env = readFileSync(`/proc/${pid}/environ`).toString("utf8");
-			} catch {
-				return false;
-			}
-			if (!env.includes(tmp) || argv.includes("board-auto-channel.test")) return false;
-			return argv.includes("auto\0sync") || argv.includes("bin/board") || argv.includes("/board\0");
-		});
-	};
-	while (Date.now() < deadline && childAlive()) await new Promise((r) => setTimeout(r, 50));
-	rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	await settleBoardAuto();
+	rmSync(tmp, { recursive: true, force: true });
 }
 
 console.log(failed === 0 ? "\nall green" : `\n${failed} check(s) failed`);

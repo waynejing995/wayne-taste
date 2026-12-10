@@ -28,10 +28,22 @@ function childError(e: unknown): string {
 	return stderr.trim();
 }
 
+const running = new Set<Promise<void>>();
+
 /** Start `bin/board auto drain|sync` and log `wayne-bot: board auto <verb> failed: <stderr>` on a non-zero exit. */
 export function startBoardAuto(verb: "drain" | "sync", run: BoardRun = defaultBoardRun): void {
-	Promise.resolve(run(LAUNCHER, ["auto", verb])).then(
-		() => {},
-		(e: unknown) => console.error(`wayne-bot: board auto ${verb} failed: ${childError(e)}`),
-	);
+	const child = Promise.resolve(run(LAUNCHER, ["auto", verb]))
+		.then(
+			() => {},
+			(e: unknown) => console.error(`wayne-bot: board auto ${verb} failed: ${childError(e)}`),
+		)
+		.finally(() => {
+			running.delete(child);
+		});
+	running.add(child);
+}
+
+/** Resolves once every child started so far has exited (success or failure). */
+export async function settleBoardAuto(): Promise<void> {
+	while (running.size > 0) await Promise.all([...running]);
 }

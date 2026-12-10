@@ -31,6 +31,7 @@ const { SCHEDULE_LIST, writeList } = await jiti.import("../inbox/cli/lists.ts");
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const extension = await jiti.import("../index.ts", { default: true });
+const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -425,6 +426,7 @@ try {
 	else process.env.WAYNE_BOTS_DIR = savedBots;
 	if (savedInbox === undefined) delete process.env.WAYNE_INBOX_DIR;
 	else process.env.WAYNE_INBOX_DIR = savedInbox;
+	await settleBoardAuto();
 	rmSync(tmp, { recursive: true, force: true });
 }
 
