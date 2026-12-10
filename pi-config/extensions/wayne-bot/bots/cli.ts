@@ -12,7 +12,7 @@ import { readLive } from "../state/rows.ts";
 import { InboxError, parseYaml } from "../inbox/cli/ledger.ts";
 import { ownerAmong, storeForBot } from "../inbox/cli/store.ts";
 import { syncColleagues } from "./colleagues.ts";
-import { BotConfigError, BotNotFound, botsRoot, createBot, expandHome, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
+import { BotConfigError, BotNotFound, botsRoot, createBot, editBot, expandHome, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
 
 type Opt = { help?: string; required?: boolean; flag?: boolean };
 type Parsed = { args: string[]; opts: Record<string, string | undefined> };
@@ -96,6 +96,17 @@ function botNew(slug: string, name: string | undefined, inbox: string | undefine
 		...targets.map((f, i) => `${existed[i] ? "kept" : "created"} ${f}`),
 		...colleagueLines(),
 	].join("\n");
+}
+
+/** `bot edit <slug>`: rewrite `name` / `role` in bot.yaml, then refresh every roster; one line per changed key. */
+function botEdit(slug: string, opts: { name?: string; role?: string }): string {
+	if (opts.name === undefined && opts.role === undefined) throw new InboxError("edit needs --name or --role");
+	const before = findBot(slug);
+	const after = editBot(slug, opts);
+	const lines: string[] = [];
+	if (after.name !== before.name) lines.push(`edited ${slug}: name ${before.name} -> ${after.name}`);
+	if ((after.role ?? "") !== (before.role ?? "")) lines.push(`edited ${slug}: role ${before.role ?? "-"} -> ${after.role ?? "-"}`);
+	return [...(lines.length ? lines : [`edited ${slug}: no change`]), ...colleagueLines()].join("\n");
 }
 
 /** Open ledger rows with an incident key: one per failing job while it stays broken. */
@@ -212,6 +223,15 @@ const COMMANDS: Record<string, Command> = {
 			role: { help: "short role description for the Colleague Bots roster" },
 		},
 		run: (p) => botNew(p.args[0], p.opts.name, p.opts.inbox, p.opts.role),
+	},
+	edit: {
+		help: "Change a bot's display name or role in bot.yaml and refresh every bot's Colleague Bots roster. --role '' removes the role.",
+		args: ["slug"],
+		opts: {
+			name: { help: "the bot's new display name" },
+			role: { help: "the bot's new role; empty removes it" },
+		},
+		run: (p) => botEdit(p.args[0], p.opts),
 	},
 	ls: {
 		help: "One line per bot: slug, name, enabled, inbox, host, home and open incidents. Broken profiles are listed with their error.",

@@ -15,7 +15,8 @@ The first read or write on a bot (or `bin/bot db import`) imports legacy files p
 
 ## Bot and inbox commands
 
-- `bin/bot` (`new`, `ls`, `enable`, `disable`, `db import`, `db status`, `db export`) manages bot profiles and the shared state database under `~/.wayne/bots/`.
+- `bin/bot` (`new`, `ls`, `edit`, `enable`, `disable`, `rm`, `db import`, `db status`, `db export`) manages bot profiles and the shared state database under `~/.wayne/bots/`.
+  - `bin/bot edit <slug> [--name N] [--role R]` changes a bot's name and role in `bot.yaml` and refreshes every bot's Colleague Bots roster. `--role ''` removes the role.
   - `bin/bot enable|disable <slug>` refuses a flip that would move (or leave no) owner of a shared inbox whose partition holds data; run `bin/bot migrate-inbox <slug>` to give that bot its own inbox first.
   - `bin/bot db import [--dry-run] [<slug>...]` imports the board and each bot's legacy files into `wayne-bot.sqlite` (owner-deduped across enabled and disabled profiles; refuses while another process holds a home or heartbeat lease unless `--dry-run`).
   - `bin/bot db status` prints the schema version, board import status, and per-bot imported kinds, counts, unfenced legacy files, and stray `rules.yaml` runtime keys.

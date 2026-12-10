@@ -9,7 +9,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseYaml } from "../inbox/cli/ledger.ts";
+import YAML from "yaml";
+import { InboxError, parseYaml } from "../inbox/cli/ledger.ts";
 
 /** The directory name is the bot's name to the user; the same bound for `createBot`. */
 export const SLUG = /^[a-z][a-z0-9-]{0,30}$/;
@@ -62,9 +63,21 @@ export function expandHome(p: string): string {
 /** One profile's bot.yaml, checked. Throws BotConfigError naming the file. */
 function readProfile(slug: string, home: string): BotProfile {
 	const file = path.join(home, "bot.yaml");
+	let text: string;
+	try {
+		text = fs.readFileSync(file, "utf8");
+	} catch (e) {
+		throw new BotConfigError(file, e instanceof Error ? e.message : String(e));
+	}
+	return parseProfile(slug, home, text);
+}
+
+/** A bot.yaml's text, checked; `readProfile` and `editBot` share these rules. Throws BotConfigError naming the file. */
+function parseProfile(slug: string, home: string, text: string): BotProfile {
+	const file = path.join(home, "bot.yaml");
 	let data: unknown;
 	try {
-		data = parseYaml(fs.readFileSync(file, "utf8"));
+		data = parseYaml(text);
 	} catch (e) {
 		throw new BotConfigError(file, e instanceof Error ? e.message : String(e));
 	}
@@ -102,6 +115,43 @@ export function findBot(slug: string, root = botsRoot()): BotProfile {
 	const home = path.join(root, slug);
 	if (!fs.existsSync(path.join(home, "bot.yaml"))) throw new BotNotFound(slug);
 	return readProfile(slug, home);
+}
+
+/**
+ * `bot edit <slug>`: the one writer of `name` and `role`. Rewrites only those keys through the yaml Document API, so
+ * comments, key order and unknown keys survive. `role: ""` removes the key. The new text passes the `findBot` rules
+ * before it replaces bot.yaml (temp file, then rename). An edit that changes nothing writes nothing.
+ */
+export function editBot(slug: string, opts: { name?: string; role?: string }, root = botsRoot()): BotProfile {
+	if (opts.name === undefined && opts.role === undefined) throw new InboxError("edit needs --name or --role");
+	const name = opts.name?.trim();
+	if (name !== undefined && !name) throw new InboxError("edit: --name must not be empty");
+	const role = opts.role?.trim() || undefined;
+	const before = findBot(slug, root);
+	const nameChanged = name !== undefined && name !== before.name;
+	const roleChanged = opts.role !== undefined && role !== (before.role || undefined);
+	if (!nameChanged && !roleChanged) return before;
+	const file = path.join(before.home, "bot.yaml");
+	// YAML 1.1, as `parseYaml` reads it, so the rewrite keeps every value's meaning.
+	const doc = YAML.parseDocument(fs.readFileSync(file, "utf8"), { version: "1.1" });
+	if (nameChanged) doc.set("name", name);
+	if (roleChanged) {
+		if (role) doc.set("role", role);
+		else doc.delete("role");
+	}
+	const text = String(doc);
+	const profile = parseProfile(slug, before.home, text);
+	const tmp = path.join(before.home, `bot.yaml.${process.pid}.tmp`);
+	fs.writeFileSync(tmp, text, "utf8");
+	try {
+		fs.renameSync(tmp, file);
+	} catch (e) {
+		try {
+			fs.unlinkSync(tmp);
+		} catch {}
+		throw e;
+	}
+	return profile;
 }
 
 /** Today's lease names, one pair per inbox dir: an old m365 build in another process contends on the same sockets. */

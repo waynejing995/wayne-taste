@@ -17,6 +17,7 @@ export const groups = [
 	{ label: "pr ready", script: join(root, "tests", "pr-ready.test.mjs"), local: false },
 	{ label: "inbox github poll", script: join(root, "inbox", "tests", "github-poll.test.mjs"), local: false },
 	{ label: "bot registry", script: join(root, "tests", "registry.test.mjs"), local: false },
+	{ label: "bot edit", script: join(root, "tests", "bot-edit.test.mjs"), local: false, isolated: true },
 	{ label: "bot colleagues", script: join(root, "tests", "colleagues.test.mjs"), local: false },
 	{ label: "bot cli", script: join(root, "tests", "bot-cli.test.mjs"), local: false },
 	{ label: "bot db", script: join(root, "tests", "bot-db.test.mjs"), local: false, isolated: true },

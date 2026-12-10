@@ -39,7 +39,7 @@ try {
 		const lines = block.split("\n");
 		strictEqual(lines[0], BEGIN);
 		strictEqual(lines.at(-1), END);
-		ok(lines[1].includes("bot.yaml") && lines[1].includes("bot new|enable|disable"), lines[1]);
+		strictEqual(lines[1], "_Generated from `bot.yaml` — run `bot new|edit|enable|disable|rm` to change it._");
 		ok(block.includes("| Bot | Name | Role | Status | Home |"), block);
 		const alphaRow = lines.find((l) => l.startsWith("| alpha "));
 		const zetaRow = lines.find((l) => l.startsWith("| zeta "));

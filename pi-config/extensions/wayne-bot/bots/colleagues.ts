@@ -19,7 +19,7 @@ export function renderColleagues(self: string, bots: BotProfile[]): string {
 	const sorted = bots.slice().sort((a, b) => a.slug.localeCompare(b.slug));
 	const lines = [
 		BEGIN,
-		"_Generated from `bot.yaml` — edit there or run `bot new|enable|disable`._",
+		"_Generated from `bot.yaml` — run `bot new|edit|enable|disable|rm` to change it._",
 		"",
 		"| Bot | Name | Role | Status | Home |",
 		"| --- | --- | --- | --- | --- |",
