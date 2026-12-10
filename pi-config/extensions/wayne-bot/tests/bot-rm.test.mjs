@@ -71,7 +71,24 @@ try {
 			() => {
 				throw new Error("expected refusal");
 			},
-			(e) => ok(e.message.includes("another process holds its lease") && e.message.includes("pid"), e.message),
+			(e) => ok(e.message.includes("a live lease is held") && e.message.includes("pid"), e.message),
+		);
+		ok(existsSync(join(home(slug), "bot.yaml")), "profile dir must stay");
+	});
+
+	await check("bot rm: a home lease held by this process is refused and the profile dir stays", async () => {
+		const slug = disabledBot("self");
+		const leases = {
+			lease: {
+				describeOwner: (o) => `pid ${o.pid}, session ${o.sessionId}`,
+				listOwners: async () => [{ chatId: `wayne-inbox:${join(home(slug), "inbox")}`, pid: process.pid, sessionId: "self", cwd: "/x", since: "t" }],
+			},
+		};
+		await removeBot(slug, { yes: true }, { root, ...leases }).then(
+			() => {
+				throw new Error("expected refusal");
+			},
+			(e) => ok(e.message.includes("a live lease is held") && e.message.includes("pid"), e.message),
 		);
 		ok(existsSync(join(home(slug), "bot.yaml")), "profile dir must stay");
 	});

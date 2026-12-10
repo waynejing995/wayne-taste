@@ -1,6 +1,6 @@
 /**
  * `bot rm <slug>`: remove a bot's profile dir. The refusals are the ones that would strand live state: an enabled
- * bot, a lease held by another process, unarchived inbox rows, the default bot, and an inbox dir shared with
+ * bot, a live lease is held, unarchived inbox rows, the default bot, and an inbox dir shared with
  * another profile (the shared rule keeps the owner question out of removal: any sharer is refused).
  *
  * Only the profile dir goes. An inbox dir inside it goes with it; one outside stays. Archived rows and every other
@@ -69,10 +69,10 @@ export async function removeBot(slug: string, opts: { yes: boolean }, deps: Remo
 	const lease = deps.lease ?? (await leaseModule());
 	const ids = new Set(Object.values(leaseIds(bot)));
 	const owners = await lease.listOwners();
-	const held = owners.filter((o) => ids.has(o.chatId) && o.pid !== process.pid);
+	const held = owners.filter((o) => ids.has(o.chatId));
 	if (held.length > 0) {
 		throw new InboxError(
-			`refuses to remove ${slug}: another process holds its lease:\n${held.map((o) => `- ${o.chatId} held by ${lease.describeOwner(o)}`).join("\n")}`,
+			`refuses to remove ${slug}: a live lease is held:\n${held.map((o) => `- ${o.chatId} held by ${lease.describeOwner(o)}`).join("\n")}`,
 		);
 	}
 
