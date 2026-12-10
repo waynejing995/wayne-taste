@@ -153,6 +153,31 @@ try {
 		strictEqual((await board(["list", "--status", "dismissed"])).stdout.trim(), `#${id}  dismissed  decision  -  T`);
 	});
 
+	await check("U6: show prints watched agent and pr lines; a synced pr_watches row beats a NULL synced_at row", async () => {
+		const created = await board(["create", "--agent", "a1", "--pr", "o/r#7", "--", "watched"]);
+		strictEqual(created.status, 0, created.stderr);
+		const id = created.stdout.match(/created #(\d+)/)[1];
+		const db = openBoard({ root, busyTimeoutMs: 5000, create: false });
+		try {
+			db.prepare("INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, ?, ?)").run(
+				"alfred",
+				"a1",
+				0,
+				JSON.stringify({ name: "a1", mux: "tern", host: "h", pane: "9", since: "2026-12-10 08:00:00" }),
+			);
+			const insertPr = db.prepare(
+				"INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at, pr_state, ci_state, review_verdict, head_sha, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			);
+			insertPr.run("alfred", "o/r", 7, "alfred", "", "2026-12-10 08:00:00", "OPEN", "FAILURE", "critical", "abc", "2026-12-10 09:00:00");
+			insertPr.run("trace-dev", "o/r", 7, "trace-dev", "", "2026-12-10 08:00:00", "CLOSED", "SUCCESS", "approve", "def", null);
+		} finally {
+			db.close();
+		}
+		const lines = (await board(["show", id])).stdout.split("\n");
+		ok(lines.includes("agent: a1 [watched by alfred: mux=tern host=h pane=9 since=2026-12-10 08:00:00]"), lines.join("\n"));
+		ok(lines.includes("pr: o/r#7 [OPEN · ci FAILURE · review critical · synced 2026-12-10 09:00:00]"), lines.join("\n"));
+	});
+
 	await check("U8: invalid input exits 1 with Error: and writes nothing; update --owner \"\" clears the owner", async () => {
 		const before = counts();
 		const cases = [
