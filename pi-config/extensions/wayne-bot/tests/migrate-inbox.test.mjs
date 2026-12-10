@@ -680,5 +680,29 @@ await check("S4: broken bot.yaml (listBots error entry) is a refusal on both mig
 	}
 });
 
+await check("U30: a rules.yaml with no teams_watch block moves whole, the manifest has no rules_split, and rollback restores it", async () => {
+	const { tmp, root, legacy } = buildFixture();
+	const target = join(root, "alfred", "inbox");
+	const rules = readFileSync(join(legacy, "rules.yaml"), "utf8").replace(/\n# Teams watches[\s\S]*?\nagent_watch:/, "\nagent_watch:");
+	try {
+		ok(!/^teams_watch:/m.test(rules), "the fixture must hold no teams_watch key");
+		writeFileSync(join(legacy, "rules.yaml"), rules);
+		await migrateInbox("alfred", { root });
+		ok(!existsSync(join(legacy, "rules.yaml")), "the plain move must take rules.yaml out of the legacy dir");
+		const moved = readFileSync(join(target, "rules.yaml"), "utf8");
+		ok(!/^teams_watch:/m.test(moved), "the moved file is the whole document, not a teams half");
+		ok(moved.includes("github:"), moved);
+		const [backup] = readdirSync(join(root, "alfred", "migration-backups"));
+		const manifest = JSON.parse(readFileSync(join(root, "alfred", "migration-backups", backup, "manifest.json"), "utf8"));
+		strictEqual(manifest.rules_split, undefined, "a move writes no rules_split");
+		strictEqual(manifest.entries.find((e) => e.path === "rules.yaml").cls, "move");
+		await rollbackInbox("alfred", { root });
+		strictEqual(readFileSync(join(legacy, "rules.yaml"), "utf8"), moved, "rollback restores the unsplit file");
+		ok(!existsSync(join(target, "rules.yaml")), "rollback takes the moved file back");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
 console.log(failed === 0 ? "\nall green" : `\n${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

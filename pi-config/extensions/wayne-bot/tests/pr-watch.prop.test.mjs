@@ -5,7 +5,7 @@
  *
  *   node tests/pr-watch.prop.test.mjs
  */
-import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, match, ok, strictEqual, throws } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +22,7 @@ const INBOX_BIN = join(MODULE, "bin", "inbox");
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { addEvent, firstMatch, loadRules, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
-const { listPrWatches, PR_RULES, watchPr } = await jiti.import("../state/watches.ts");
+const { listPrWatches, PR_RULES, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -260,6 +260,47 @@ await check("U44: pr watch refuses an unknown github place; github poll --dry-ru
 } finally {
 		rmSync(fakeBin, { recursive: true, force: true });
 	}
+});
+
+// A hand-edited PR triple is not canonical, so the lift leaves it in rules.yaml and reports it.
+await check("U21: an extra key, a different owner or tag, and an extra when key each stay in rules.yaml", async () => {
+	const extraKey = tripleRulesOf(3, "ada");
+	extraKey[0] = { ...extraKey[0], note: "hand-edited" };
+	const otherOwner = tripleRulesOf(4, "ada");
+	otherOwner[1] = { ...otherOwner[1], owner: "grace" };
+	const otherTag = tripleRulesOf(5, "ada");
+	otherTag[2] = { ...otherTag[2], tag: "pr-closed" };
+	const extraWhen = tripleRulesOf(6, "ada");
+	extraWhen[0] = { ...extraWhen[0], when: { ...extraWhen[0].when, draft: "true" } };
+	const store = fresh("u21-variants", rulesYaml([...tripleRulesOf(2, "ada"), ...extraKey, ...otherOwner, ...otherTag, ...extraWhen]));
+	const lines = [];
+	const origWrite = process.stderr.write.bind(process.stderr);
+	process.stderr.write = (chunk) => (lines.push(String(chunk)), true);
+	try {
+		deepStrictEqual(listPrWatches(store).map((w) => w.number), [2], "only the canonical triple lifts");
+	} finally {
+		process.stderr.write = origWrite;
+	}
+	const left = loadRules(store).github[PLACE];
+	deepStrictEqual(left.map((r) => r.when.number), [3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6], "each non-canonical triple stays");
+	ok(left.some((r) => r.note === "hand-edited"), "the extra key stays on the rule");
+	ok(left.some((r) => r.owner === "grace"), "the different owner stays");
+	ok(left.some((r) => r.tag === "pr-closed"), "the different tag stays");
+	ok(left.some((r) => r.when.draft === "true"), "the extra when key stays");
+	for (const n of [3, 4, 5, 6]) {
+		ok(lines.some((l) => l === `left ${PLACE}#${n} in rules.yaml: not the canonical watch rules\n`), `the report leaves ${PLACE}#${n}`);
+	}
+	ok(!lines.some((l) => l.includes(`${PLACE}#2`)), "the lifted number is not reported");
+});
+
+await check("U22: watchPr refuses 0 and 1.5 and a blank owner; unwatchPr refuses 0", () => {
+	const store = fresh("u22-refuse", BROAD_RULES);
+	const numberMsg = (n) => (e) => e instanceof Error && e.message === `PR number must be a positive whole number, got '${n}'`;
+	throws(() => watchPr(store, PLACE, 0, "ada"), numberMsg(0));
+	throws(() => watchPr(store, PLACE, 1.5, "ada"), numberMsg(1.5));
+	throws(() => watchPr(store, PLACE, 1, "  "), (e) => e instanceof Error && e.message === "owner must not be empty");
+	throws(() => unwatchPr(store, PLACE, 0), numberMsg(0));
+	deepStrictEqual(listPrWatches(store, true), [], "a refusal writes no watch");
 });
 
 rmSync(ROOT, { recursive: true, force: true });

@@ -250,6 +250,89 @@ try {
 		ok(r2);
 		match(r2.rulesText, /Updated rule/);
 	});
+
+	// Decisions sort by updated descending; equal stamps keep source order (the comparator returns 0).
+	await check("U24: decisions render newest updated first, and an equal stamp keeps source order", () => {
+		const { store } = freshBot("u24-order");
+		upsertFact(store, "decision", "newer", "Newer decision", "teams", "2026-12-10 09:00");
+		upsertFact(store, "decision", "older", "Older decision", "teams", "2026-12-10 08:00");
+		const { store: ascending } = freshBot("u24-order-asc");
+		upsertFact(ascending, "decision", "older", "Older decision", "teams", "2026-12-10 08:00");
+		upsertFact(ascending, "decision", "newer", "Newer decision", "teams", "2026-12-10 09:00");
+		const ascendingFirst = renderContext(ascending, new Date(2026, 11, 10, 12, 0), undefined);
+		ok(ascendingFirst);
+		deepStrictEqual(
+			ascendingFirst.rulesText.split("\n").filter((l) => l.startsWith("- [")).map((l) => l.match(/\[([^\]]+)\]/)[1]),
+			["newer", "older"],
+			"an older-first source still renders newest first",
+		);
+		const newestFirst = renderContext(store, new Date(2026, 11, 10, 12, 0), undefined);
+		ok(newestFirst);
+		const newestLines = newestFirst.rulesText.split("\n").filter((l) => l.startsWith("- ["));
+		deepStrictEqual(newestLines.map((l) => l.match(/\[([^\]]+)\]/)[1]), ["newer", "older"]);
+
+		const { store: tied } = freshBot("u24-tie");
+		upsertFact(tied, "decision", "alpha", "Alpha first", "teams", "2026-12-10 08:00");
+		upsertFact(tied, "decision", "beta", "Beta second", "teams", "2026-12-10 08:00");
+		const tiedFirst = renderContext(tied, new Date(2026, 11, 10, 12, 0), undefined);
+		ok(tiedFirst);
+		deepStrictEqual(
+			tiedFirst.rulesText.split("\n").filter((l) => l.startsWith("- [")).map((l) => l.match(/\[([^\]]+)\]/)[1]),
+			["alpha", "beta"],
+			"equal updated stamps keep facts.md order",
+		);
+
+		const { store: reversed } = freshBot("u24-tie-reversed");
+		upsertFact(reversed, "decision", "beta", "Beta first", "teams", "2026-12-10 08:00");
+		upsertFact(reversed, "decision", "alpha", "Alpha second", "teams", "2026-12-10 08:00");
+		const tiedSecond = renderContext(reversed, new Date(2026, 11, 10, 12, 0), undefined);
+		ok(tiedSecond);
+		deepStrictEqual(
+			tiedSecond.rulesText.split("\n").filter((l) => l.startsWith("- [")).map((l) => l.match(/\[([^\]]+)\]/)[1]),
+			["beta", "alpha"],
+			"the other source order stays too",
+		);
+	});
+
+	// One hint longer than the 2,000-char cap is clamped and still delivered once.
+	await check("U24: one hint longer than 2000 characters is clamped and delivered once", () => {
+		const { store } = freshBot("u24-long-hint");
+		const text = "y".repeat(2500);
+		putHint(store, { key: "long", text, dueAt: "2020-01-01 00:00" });
+		const [due] = dueHints(store, new Date(2026, 11, 10, 12, 0));
+		const res = renderContext(store, new Date(2026, 11, 10, 12, 0), undefined);
+		ok(res);
+		ok(res.hintsText.length <= 2000, `hintsText length ${res.hintsText.length} > 2000`);
+		ok(res.hintsText.startsWith("Hints:\n- [hint long] "), res.hintsText.slice(0, 40));
+		ok(res.hintsText.endsWith("…"), "the clamped hint ends with an ellipsis");
+		ok(!res.hintsText.includes(text), "the full hint text must not fit");
+		deepStrictEqual(res.hints, [{ id: due.id, dueAt: due.dueAt }]);
+		ok(res.content.includes(res.hintsText));
+	});
+
+	// A custom message that is not this bot's context, and another bot's context entry, must not ack this store.
+	await check("U25: a foreign custom message and another bot's context entry do not ack this bot's hints", async () => {
+		const { profile, store } = freshBot("u25-foreign");
+		putHint(store, { key: "mine", text: "Still mine", dueAt: "2020-01-01 00:00" });
+		const [due] = dueHints(store, new Date());
+		const pair = { id: due.id, dueAt: due.dueAt };
+		const branch = [
+			{ type: "message", role: "user", content: "hello" },
+			{ type: "custom_message", customType: "other-tool", details: { bot: "u25-foreign", hints: [pair] } },
+			{ type: "custom_message", customType: "wayne-bot-context", details: { bot: "some-other-bot", hints: [pair] } },
+		];
+		const ctx = { agent: { kind: "main" }, hasUI: true, sessionManager: { getBranch: () => branch } };
+		const { fire } = makeFakePi(() => profile);
+
+		const rendered = await fire("before_agent_start", {}, ctx);
+		ok(rendered?.message, "this bot's own due hint must still be delivered");
+		deepStrictEqual(rendered.message.details.hints, [pair]);
+		strictEqual(listHints(store).length, 1, "before_agent_start must not ack a foreign entry");
+
+		await fire("agent_end", {}, ctx);
+		strictEqual(listHints(store).length, 1, "agent_end must not ack another bot's context entry");
+		strictEqual(listHints(store)[0].doneAt, undefined);
+	});
 } finally {
 	rmSync(ROOT, { recursive: true, force: true });
 }

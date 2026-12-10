@@ -3,7 +3,7 @@
  *
  *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) node tests/hints.test.mjs
  */
-import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, match, ok, strictEqual, throws } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -201,6 +201,44 @@ try {
 		const badAt = runCli("cli-a", ["hint", "add", "x", "--at", "tomorrow", "--", "nope"]);
 		strictEqual(badAt.status, 1);
 		match(badAt.stderr, /Error:/);
+	});
+
+	await check("U26: a calendar date that does not exist and an hour past 23 are refused", () => {
+		const store = fresh("bad-time");
+		for (const at of ["2026-02-30 09:00", "2026-01-01 25:00"]) {
+			throws(
+				() => putHint(store, { key: "k", text: "v", dueAt: at }),
+				(e) => e instanceof Error && e.message === `invalid calendar time '${at}'`,
+			);
+		}
+		strictEqual(listHints(store, { all: true }).length, 0, "a refused time must write no row");
+	});
+
+	await check("U26: a blank key, a blank text, everyMinutes of 0 or 1.5, and doneHint with a blank key are refused", () => {
+		const store = fresh("blank-hint");
+		throws(() => putHint(store, { key: "  ", text: "v", dueAt: "2026-12-10 09:00" }), (e) => e instanceof Error && e.message === "hint key must not be empty");
+		throws(() => putHint(store, { key: "k", text: " \t ", dueAt: "2026-12-10 09:00" }), (e) => e instanceof Error && e.message === "hint text must not be empty");
+		for (const every of [0, 1.5]) {
+			throws(
+				() => putHint(store, { key: "k", text: "v", dueAt: "2026-12-10 09:00", everyMinutes: every }),
+				(e) => e instanceof Error && e.message === "--every must be a positive whole number of minutes",
+			);
+		}
+		throws(() => doneHint(store, "   "), (e) => e instanceof Error && e.message === "hint key must not be empty");
+		strictEqual(listHints(store, { all: true }).length, 0, "a refusal must write no row");
+	});
+
+	// The stored due time is after now: the clock stepped back, so one ack advances exactly one period.
+	await check("U26: a repeating hint whose due time is after now advances by exactly one period", () => {
+		const store = fresh("clock-back");
+		putHint(store, { key: "hourly", text: "Hourly check", dueAt: "2026-12-10 10:00", everyMinutes: 60 });
+		const [due] = dueHints(store, new Date(2026, 11, 10, 10, 0, 0));
+		ok(due, "the hint is due at its stored time");
+		strictEqual(ackHints(store, [{ id: due.id, dueAt: due.dueAt }], new Date(2026, 11, 10, 9, 30, 0)), 1);
+		const [row] = listHints(store);
+		strictEqual(row.dueAt, "2026-12-10 11:00", "one period past the stored due, not past now");
+		strictEqual(row.doneAt, undefined);
+		strictEqual(row.everyMinutes, 60);
 	});
 } finally {
 	rmSync(ROOT, { recursive: true, force: true });
