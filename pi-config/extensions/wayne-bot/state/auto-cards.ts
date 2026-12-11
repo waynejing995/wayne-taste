@@ -8,7 +8,7 @@ import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { InboxError, type Row } from "../inbox/cli/ledger.ts";
 import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
-import { closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type TxDb } from "./board.ts";
+import { closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
 import { SCHEMA_VERSION, withRead, withWrite, type SqliteDb } from "./db.ts";
 import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 
@@ -31,6 +31,8 @@ export const threadKey = (channelId: string, rootId: string): string => `teams-t
  * is the source key: the row's identity is the event.
  */
 export function rowCardSpec(bot: string, id: string, row: Row, explicit?: Pick<AutoCardSpec, "kind" | "status">): AutoCardSpec | undefined {
+	// A probe ask event (`agents:<name>:ask:<id>`, source `agents`) is the session's own question: it yields no card even when a rule retags it `ask-wayne`. An explicit `inbox ask` has another source, and `done --verdict waiting-user` keeps the row's original key, so both still yield their card.
+	if (!explicit && row.source === "agents" && /^agents:[^:]+:ask:/.test(row.key ?? "")) return undefined;
 	const card = explicit
 		?? (row.tag === "ask-wayne"
 			? { kind: "decision" as const, status: "waiting" as const }
@@ -122,6 +124,19 @@ export function agentCardSpec(bot: string, entry: AgentEntry): AutoCardSpec {
 	};
 }
 
+export type AgentCardAction = { upsert: AutoCardSpec } | { close: true } | { keep: true } | { reopen: true };
+
+/**
+ * The one rule for an agent card [D9, D10]. A live watch upserts its working card. A watch the probe has seen gone
+ * (not closing) keeps the card while PRs are open and reopens a working card otherwise. A closing or absent watch
+ * keeps the card while PRs are open or the card is `open`, and closes it otherwise. Never yields `waiting`.
+ */
+export function agentCardAction(bot: string, entry: (AgentEntry & { gone?: boolean }) | undefined, openPrs: number, cardStatus: CardStatus | undefined): AgentCardAction {
+	if (entry && !entry.closing && !entry.gone) return { upsert: agentCardSpec(bot, entry) };
+	if (entry?.gone && !entry.closing) return openPrs > 0 ? { keep: true } : cardStatus === "working" ? { reopen: true } : { keep: true };
+	return openPrs > 0 || cardStatus === "open" ? { keep: true } : { close: true };
+}
+
 /** Kind and status each board tag carries. `decision` and `routine` are the schedule tags [D11, R7]. */
 export const BOARD_CARD: Record<string, Pick<AutoCardSpec, "kind" | "status">> = {
 	decision: { kind: "decision", status: "waiting" },
@@ -206,24 +221,31 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			if (spec) plans.push({ op: "upsert", key: spec.sourceKey, apply: (tx) => upsertAutoCard(tx, bot, spec) });
 		}
 		const watched = new Set<string>();
+		const openPrsOf = (bot: string, owner: string): number => Number(db.prepare("SELECT COUNT(*) AS n FROM pr_watches WHERE bot_slug = ? AND owner = ? AND closed_at IS NULL").get(bot, owner)?.n ?? 0);
+		const cardStatusOf = (key: string): CardStatus | undefined => {
+			const row = db.prepare("SELECT status FROM board_cards WHERE source_key = ?").get(key) as { status?: string } | undefined;
+			return row?.status as CardStatus | undefined;
+		};
 		for (const row of db.prepare("SELECT bot_slug, name, body FROM agent_watches ORDER BY bot_slug, ord").all()) {
 			const bot = String(row.bot_slug);
+			const name = String(row.name);
 			const entry = JSON.parse(String(row.body)) as AgentEntry;
-			const key = agentKey(bot, String(row.name));
+			const key = agentKey(bot, name);
 			watched.add(key);
-			if (entry.closing) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
-			else {
-				const spec = agentCardSpec(bot, entry);
-				plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, bot, spec) });
-			}
+			const action = agentCardAction(bot, entry, openPrsOf(bot, name), cardStatusOf(key));
+			if ("upsert" in action) plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, bot, action.upsert) });
+			else if ("close" in action) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
 		}
 		// A pre-v3 file has no `source_key` column and no keyed cards, so no card is stale; a read must not migrate, so the
 		// stale-card scan waits for the writer's migration [F1].
 		if (Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION) {
-			for (const card of db.prepare("SELECT source_key, owner FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')").all()) {
+			for (const card of db.prepare("SELECT source_key, owner, status FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')").all()) {
 				const key = String(card.source_key);
 				const [, bot, id] = key.split(":");
-				const stale = key.startsWith("inbox-row:") ? !live.get(bot)?.has(id) : !watched.has(key);
+				// An absent watch with open PRs, or a card left `open`, stays: the done gate is the same rule the watch writes use.
+				const stale = key.startsWith("inbox-row:")
+					? !live.get(bot)?.has(id)
+					: !watched.has(key) && agentCardAction(bot, undefined, openPrsOf(bot, id), card.status as CardStatus).close === true;
 				// Author is the bot the key names, not the current owner: a human who took the card is still woken [D15].
 				if (stale) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
 			}
@@ -264,13 +286,13 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 export type InboundBody = ChannelBoardDelivery & { author: string };
 
 /**
- * The card action one personal-channel event implies [D19]: a root by Wayne is work/working; a root by the bot takes
+ * The card action one personal-channel event implies [D19]: a root by Wayne is work/open; a root by the bot takes
  * its `board` kind; resolved closes. The author owns the card.
  */
 export function channelCardAction(e: InboundBody): { close: string } | { upsert: AutoCardSpec } {
 	const key = threadKey(e.channelId, e.rootId);
 	if (e.type === "resolved") return { close: key };
-	const card = (e.by === "wayne" ? BOARD_CARD.work : BOARD_CARD[e.board ?? "decision"]) ?? BOARD_CARD.decision;
+	const card = (e.by === "wayne" ? { kind: "work" as const, status: "open" as const } : BOARD_CARD[e.board ?? "decision"]) ?? BOARD_CARD.decision;
 	return {
 		upsert: {
 			sourceKey: key,

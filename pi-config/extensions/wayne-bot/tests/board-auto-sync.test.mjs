@@ -212,7 +212,7 @@ try {
 			const wayne = cards.find((c) => c.sourceKey === threadKey("c1", "r1"));
 			ok(wayne, "wayne root card");
 			strictEqual(wayne.kind, "work");
-			strictEqual(wayne.status, "working");
+			strictEqual(wayne.status, "open");
 			strictEqual(wayne.owner, "wayne");
 			strictEqual(wayne.createdBy, "wayne");
 			strictEqual(wayne.sourceEventKey, "r1");

@@ -160,11 +160,11 @@ try {
 		strictEqual(prStatus(store, 48), "done");
 		strictEqual(listPrWatches(store).some((w) => w.number === 48), false, "the merge closed the watch");
 
-		// unwatchPr closes the watch and leaves the card as it was.
+		// unwatchPr closes the watch, and the sole watcher unwatching closes the pr card [D17].
 		watchPr(store, REPO, 49, OWNER);
 		sync(store, [snap(49, { reviewVerdict: "critical" })]);
 		unwatchPr(store, REPO, 49);
-		strictEqual(prStatus(store, 49), "open", "unwatchPr must not touch the card");
+		strictEqual(prStatus(store, 49), "done", "the sole watcher unwatching closes the pr card");
 	});
 
 	await check("U37: same head, FAILURE → SUCCESS → FAILURE reopens; identical repeated polls change nothing", async (store) => {

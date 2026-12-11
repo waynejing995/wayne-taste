@@ -10,8 +10,8 @@ import { clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from ".
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
-import { agentCardSpec, agentKey, prCardAction, prKey } from "./auto-cards.ts";
-import { closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint } from "./board.ts";
+import { agentCardAction, agentCardSpec, agentKey, prCardAction, prKey } from "./auto-cards.ts";
+import { addSystemComment, agentCardFor, bindAgentCard, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type CardStatus } from "./board.ts";
 import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
 function readLegacyAgents(store: InboxStore): AgentEntry[] {
@@ -52,22 +52,96 @@ export function listAgentWatches(store: InboxStore): AgentEntry[] {
 	);
 }
 
-/** Upserts one agent watch for this bot; `append` moves an existing entry to the end (`ord = MAX + 1`). */
-export function putAgentWatch(store: InboxStore, entry: AgentEntry, opts?: { append?: boolean }): void {
+/** The open PR watches of `(bot, owner)`: the count the agent-card done gate reads. */
+export function openPrCount(db: SqliteDb, bot: string, owner: string): number {
+	return Number(db.prepare("SELECT COUNT(*) AS n FROM pr_watches WHERE bot_slug = ? AND owner = ? AND closed_at IS NULL").get(bot, owner)?.n ?? 0);
+}
+
+/** The open PR watches of `(bot, owner)` as `<repo>#<n>`, in repo and number order: the waiting comment names them. */
+function openPrRefs(db: SqliteDb, bot: string, owner: string): string[] {
+	return db
+		.prepare("SELECT repo, number FROM pr_watches WHERE bot_slug = ? AND owner = ? AND closed_at IS NULL ORDER BY repo, number")
+		.all(bot, owner)
+		.map((r) => `${r.repo}#${r.number}`);
+}
+
+/**
+ * Apply the one agent-card rule to `(bot, name)` inside the caller's transaction. `entry` skips the watch read
+ * (`null` is an absent watch); `stopped` marks the transition that just closed the watch, which owes the waiting
+ * comment when PRs stay open. Every agent-card write resolves the card through `agentCardFor`.
+ */
+export function settleAgentCard(db: SqliteDb, bot: string, name: string, opts: { entry?: AgentEntry | null; stopped?: boolean } = {}): { cardId?: number; status?: CardStatus } {
+	const stored = opts.entry !== undefined ? opts.entry ?? undefined : readAgentEntry(db, bot, name);
+	const card = agentCardFor(db, bot, name);
+	const openPrs = openPrCount(db, bot, name);
+	const action = agentCardAction(bot, stored, openPrs, card?.status);
+	const applied = withCardSavepoint(db, "agent", () => {
+		if ("upsert" in action) {
+			if (!card) return upsertAutoCard(db, bot, action.upsert).id;
+			if (card.sourceKey === agentKey(bot, name)) {
+				// A bound card already tracks this agent: the upsert must not open a second card under the agent key.
+				const holder = db.prepare("SELECT id FROM board_cards WHERE owner = ? AND agent_name = ? AND id != ? AND status IN ('open', 'working', 'waiting')").get(bot, name, card.id);
+				if (holder) return card.id;
+				return upsertAutoCard(db, bot, action.upsert).id;
+			}
+			const since = stored?.since;
+			if ((card.status === "open" && action.upsert.status === "working") || (card.status === "done" && since !== undefined && since !== card.sourceEventKey)) {
+				setAgentCardStatus(db, bot, card.id, "working");
+			}
+			return card.id;
+		}
+		if ("close" in action && card) {
+			if (card.sourceKey === agentKey(bot, name) || card.sourceKey?.startsWith("agent:")) closeAutoCard(db, bot, card.sourceKey);
+			else setAgentCardStatus(db, bot, card.id, "done");
+		} else if (("reopen" in action || ("keep" in action && openPrs > 0)) && card && card.status === "done") {
+			// A PR watched after the agent closed leaves the card done; the open PR keeps it live again.
+			setAgentCardStatus(db, bot, card.id, "working");
+		} else if ("reopen" in action && card) {
+			setAgentCardStatus(db, bot, card.id, "open");
+		}
+		return card?.id;
+	});
+	if ("keep" in action && opts.stopped && openPrs > 0) {
+		const refs = openPrRefs(db, bot, name);
+		const target = agentCardFor(db, bot, name);
+		withCardSavepoint(db, "agent-waiting", () => addSystemComment(db, bot, target?.sourceKey ?? agentKey(bot, name), `agent closed; waiting on ${refs.length} open PR(s): ${refs.join(", ")}`, { dedup: true }));
+	}
+	const after = agentCardFor(db, bot, name);
+	return { ...(after ? { cardId: after.id, status: after.status } : applied !== undefined ? { cardId: applied } : {}) };
+}
+
+function readAgentEntry(db: SqliteDb, bot: string, name: string): AgentEntry | undefined {
+	const row = db.prepare("SELECT body FROM agent_watches WHERE bot_slug = ? AND name = ?").get(bot, name);
+	return row === undefined ? undefined : (JSON.parse(String(row.body)) as AgentEntry);
+}
+
+/** Upserts one agent watch for this bot; `append` moves an existing entry to the end (`ord = MAX + 1`). `card` binds that card to the watch before the card rule runs. */
+export function putAgentWatch(store: InboxStore, entry: AgentEntry, opts?: { append?: boolean; card?: number }): { cardId?: number; status?: CardStatus; bindError?: string } {
 	const body = JSON.stringify(entry);
 	const name = String(entry.name);
 	const conflict = opts?.append
 		? "ON CONFLICT(bot_slug, name) DO UPDATE SET ord = excluded.ord, body = excluded.body"
 		: "ON CONFLICT(bot_slug, name) DO UPDATE SET body = excluded.body";
-	withBotChange(store, (db) => {
+	return withBotChange(store, (db) => {
+		const prev = readAgentEntry(db, store.slug, name);
+		const stopped = Boolean(entry.closing) && !prev?.closing;
 		db.prepare(
 			`INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (?, ?, COALESCE((SELECT MAX(ord) + 1 FROM agent_watches WHERE bot_slug = ?), 0), ?) ${conflict}`,
 		).run(store.slug, name, store.slug, body);
-		if (entry.closing) {
-			withCardSavepoint(db, "agent-close", () => closeAutoCard(db, store.slug, agentKey(store.slug, name)));
-		} else {
-			withCardSavepoint(db, "agent", () => upsertAutoCard(db, store.slug, agentCardSpec(store.slug, entry)));
+		let bindError: string | undefined;
+		if (opts?.card !== undefined) {
+			const failure = withCardSavepoint(db, "agent-bind", () => {
+				try {
+					bindAgentCard(db, store.slug, opts.card!, store.slug, name, { activate: !entry.closing });
+					return undefined;
+				} catch (e) {
+					return e instanceof Error ? e.message : String(e);
+				}
+			});
+			if (failure) bindError = failure;
 		}
+		const settled = settleAgentCard(db, store.slug, name, { entry, stopped });
+		return { ...settled, ...(bindError ? { bindError } : {}) };
 	});
 }
 
@@ -82,7 +156,7 @@ export function removeAgentWatch(store: InboxStore, name: string, since?: string
 				? db.prepare("DELETE FROM agent_watches WHERE bot_slug = ? AND name = ? AND json_extract(body, '$.since') = ?").run(store.slug, name, since)
 				: db.prepare("DELETE FROM agent_watches WHERE bot_slug = ? AND name = ?").run(store.slug, name);
 		if (r.changes > 0) {
-			withCardSavepoint(db, "agent-close", () => closeAutoCard(db, store.slug, agentKey(store.slug, name)));
+			settleAgentCard(db, store.slug, name, { entry: null, stopped: true });
 			return true;
 		}
 		return false;
@@ -95,6 +169,24 @@ export function replaceAgentWatches(store: InboxStore, entries: AgentEntry[]): v
 		db.prepare("DELETE FROM agent_watches WHERE bot_slug = ?").run(store.slug);
 		insertAgentWatches(db, store, entries);
 	});
+}
+
+/** Bind `cardId` to `(bot, name)` inside the caller's transaction. A live, not-closing watch lifts the card to working; a closing or absent watch leaves the status. */
+export function bindCardToAgent(db: SqliteDb, author: string, cardId: number, bot: string, name: string): { status: CardStatus; superseded?: number; lifted?: boolean } {
+	const bound = bindAgentCard(db, author, cardId, bot, name, { activate: false });
+	const entry = readAgentEntry(db, bot, name);
+	let lifted = false;
+	// The bound card keeps its own source key, so the lift is a status write on the card `agentCardFor` resolves, not an upsert of the agent key.
+	if (entry && !entry.closing) {
+		const card = agentCardFor(db, bot, name);
+		const spec = agentCardSpec(bot, entry);
+		if (card && (card.status === "open" || card.status === "waiting" || (card.status === "done" && spec.eventKey !== card.sourceEventKey))) {
+			setAgentCardStatus(db, bot, card.id, "working");
+			lifted = true;
+		}
+	}
+	const card = agentCardFor(db, bot, name);
+	return { status: card?.status ?? bound.status, ...(bound.superseded !== undefined ? { superseded: bound.superseded } : {}), ...(lifted ? { lifted } : {}) };
 }
 
 /** One watched PR of this bot: one row of `pr_watches`. */
@@ -237,6 +329,16 @@ registerKind(PRS_KIND);
 
 const PR_COLS = "repo, number, owner, note, added_at, closed_at, close_reason";
 
+/** The owner's PR watches, open first then closed, each in repo and number order, with the stored `pr_state`. */
+export function ownerPrWatches(store: InboxStore, owner: string): Array<PrWatch & { pr_state: string | null }> {
+	return readKind(store, PRS_KIND, [], (db) =>
+		db
+			.prepare(`SELECT ${PR_COLS}, pr_state FROM pr_watches WHERE bot_slug = ? AND owner = ? ORDER BY closed_at IS NOT NULL, repo, number`)
+			.all(store.slug, owner)
+			.map((r) => ({ ...toPrWatch(r), pr_state: r.pr_state === null || r.pr_state === undefined ? null : String(r.pr_state) })),
+	);
+}
+
 const toPrWatch = (r: Record<string, unknown>): PrWatch => ({
 	repo: String(r.repo),
 	number: Number(r.number),
@@ -288,6 +390,9 @@ export function watchPr(store: InboxStore, repo: string, number: number, owner: 
 				`INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at) VALUES (?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(bot_slug, repo, number) DO UPDATE SET owner = excluded.owner, note = excluded.note, added_at = excluded.added_at, closed_at = NULL, close_reason = NULL`,
 			).run(store.slug, repo, number, who, clean(note), stamp(new Date(), true));
+			withCardSavepoint(db, "pr-watch", () => addSystemComment(db, store.slug, agentCardFor(db, store.slug, who)?.sourceKey ?? agentKey(store.slug, who), `watching PR ${repo}#${number}`));
+			// A PR watched after the agent closed re-opens the done gate: the card stays while this PR is open.
+			settleAgentCard(db, store.slug, who, {});
 		}),
 	);
 }
@@ -296,19 +401,35 @@ export function watchPr(store: InboxStore, repo: string, number: number, owner: 
 export function unwatchPr(store: InboxStore, repo: string, number: number): void {
 	if (!Number.isInteger(number) || number <= 0) throw new InboxError(`PR number must be a positive whole number, got '${number}'`);
 	inboxErrors(() => {
-		const n = withBotWrite(store, (db) =>
-			db
+		const n = withBotWrite(store, (db) => {
+			const owner = db.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").get(store.slug, repo, number)?.owner;
+			const changes = db
 				.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = 'unwatched' WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL")
-				.run(stamp(new Date(), true), store.slug, repo, number).changes,
-		);
+				.run(stamp(new Date(), true), store.slug, repo, number).changes;
+			if (changes === 0 || owner === undefined) return 0;
+			// The pr card is global: it closes only when no bot still watches the PR.
+			if (db.prepare("SELECT 1 FROM pr_watches WHERE repo = ? AND number = ? AND closed_at IS NULL LIMIT 1").get(repo, number) === undefined) {
+				withCardSavepoint(db, "pr-close", () => closeAutoCard(db, store.slug, prKey(repo, number)));
+			}
+			settleAgentCard(db, store.slug, String(owner), {});
+			return changes;
+		});
 		if (n === 0) throw new InboxError(`no open watch for ${repo}#${number}`);
 	});
 }
 
-/** Close the open watch of `(repo, number)` inside the caller's open `withRows` transaction: one `BEGIN IMMEDIATE` covers the row, the close and the card. */
-export function closePrWatch(db: SqliteDb, store: InboxStore, repo: string, number: number, reason: string): void {
-	db.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = ? WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").run(stamp(new Date(), true), reason, store.slug, repo, number);
-	withCardSavepoint(db, "pr-close", () => closeAutoCard(db, store.slug, prKey(repo, number)));
+/** Close the open watch of `(repo, number)` inside the caller's transaction. Returns whether this call closed the row: only that call comments, closes the pr card and settles the agent card, so a repeat settles nothing twice. */
+export function closePrWatch(db: SqliteDb, store: InboxStore, repo: string, number: number, reason: "merged" | "closed"): boolean {
+	const owner = db.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").get(store.slug, repo, number)?.owner;
+	const changes = db.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = ? WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").run(stamp(new Date(), true), reason, store.slug, repo, number).changes;
+	if (changes !== 1 || owner === undefined) return false;
+	const comment = reason === "merged" ? `PR ${repo}#${number} merged` : `PR ${repo}#${number} closed without merge`;
+	withCardSavepoint(db, "pr-close", () => {
+		addSystemComment(db, "github-prs", agentCardFor(db, store.slug, String(owner))?.sourceKey ?? agentKey(store.slug, String(owner)), comment);
+		closeAutoCard(db, store.slug, prKey(repo, number));
+	});
+	settleAgentCard(db, store.slug, String(owner), {});
+	return true;
 }
 
 /** Snapshot fields fetched by `github-prs` poll; `undefined` preserves the stored column, `null` overwrites it with NULL. */
@@ -347,6 +468,7 @@ export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapsh
 					.run(...fetched.map(([field]) => s[field] ?? null), syncedAt, store.slug, repo, s.number).changes;
 				if (n === 0) continue;
 				changed += n;
+				if (s.prState === "MERGED" || s.prState === "CLOSED") closePrWatch(db, store, repo, s.number, s.prState === "MERGED" ? "merged" : "closed");
 				// The card is global: the PR's shown row across all bots decides, and its bot writes, so this bot's sparse poll cannot close what another bot's rich row keeps open.
 				const shown = prSnapshotFor(db, repo, s.number)!;
 				withCardSavepoint(db, "pr", () => {
