@@ -94,6 +94,8 @@ export const groups = [
 	{ label: "pr absorb", script: join(root, "tests", "pr-absorb.test.mjs"), local: false, isolated: true },
 	{ label: "pr absorb prop", script: join(root, "tests", "pr-absorb.prop.test.mjs"), local: false, isolated: true },
 	{ label: "state machine", script: join(root, "tests", "state-machine.test.mjs"), local: false, isolated: true },
+	{ label: "wb cli", script: join(root, "tests", "wb-cli.test.mjs"), local: false, isolated: true },
+	{ label: "wb legacy", script: join(root, "tests", "wb-legacy.test.mjs"), local: false, isolated: true },
 	{ label: "board auto schedule", script: join(root, "tests", "board-auto-schedule.test.mjs"), local: false, isolated: true },
 	{ label: "board auto pr", script: join(root, "tests", "board-auto-pr.test.mjs"), local: false, isolated: true },
 	{ label: "board auto pr shown", script: join(root, "tests", "board-auto-pr-shown.test.mjs"), local: false, isolated: true },

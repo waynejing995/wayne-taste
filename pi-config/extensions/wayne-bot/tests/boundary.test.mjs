@@ -4,7 +4,7 @@
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,7 +181,7 @@ await check("U22: ledger verbs succeed without m365/node_modules, while agent pr
 		mkdirSync(wbCopy, { recursive: true });
 		mkdirSync(inboxDir, { recursive: true });
 		cpSync(M365, m365Copy, { recursive: true, filter: (src) => !src.endsWith("/node_modules") && !src.includes("/node_modules/") });
-		cpSync(WAYNE_BOT, wbCopy, { recursive: true, filter: (src) => !src.endsWith("/node_modules") && !src.includes("/node_modules/") });
+		cpSync(WAYNE_BOT, wbCopy, { recursive: true, verbatimSymlinks: true, filter: (src) => !src.endsWith("/node_modules") && !src.includes("/node_modules/") });
 		const wbNm = join(wbCopy, "node_modules");
 		mkdirSync(wbNm, { recursive: true });
 		for (const entry of readdirSync(join(WAYNE_BOT, "node_modules"))) {
@@ -223,8 +223,13 @@ await check("U22: ledger verbs succeed without m365/node_modules, while agent pr
 
 await check("U19: bin/ files parity, m365/bin absent, template github-prs runs watch-prs.sh, and CLI verbs match pre-split d6e3dd7", () => {
 	strictEqual(existsSync(join(M365, "bin")), false, "m365/bin must not exist");
-	for (const f of ["inbox", "dispatch", "strip-types.mjs", "watch-prs.sh", "pr-ready.sh"]) {
+	for (const f of ["wb", "inbox", "board", "bot", "dispatch", "strip-types.mjs", "watch-prs.sh", "pr-ready.sh"]) {
 		ok(existsSync(join(WAYNE_BOT, "bin", f)), `missing wayne-bot/bin/${f}`);
+	}
+	for (const legacy of ["inbox", "board", "bot", "dispatch", "watch-prs.sh"]) {
+		const p = join(WAYNE_BOT, "bin", legacy);
+		ok(lstatSync(p).isSymbolicLink(), `bin/${legacy} must be a symlink`);
+		strictEqual(readlinkSync(p), "wb", `bin/${legacy} must point to wb`);
 	}
 	strictEqual(existsSync(join(WAYNE_BOT, "bin", "auto-review.sh")), false, "bin/auto-review.sh must not exist");
 	const tpl = YAML.parse(readFileSync(join(WAYNE_BOT, "inbox", "templates", "rules.yaml"), "utf8"), { version: "1.1" });

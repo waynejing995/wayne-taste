@@ -650,6 +650,15 @@ const COMMANDS: Record<string, Command> = {
 	},
 };
 
+const LIFTED_GROUPS: Record<string, true> = { pr: true, agent: true, schedule: true };
+
+function wbCmdName(name: string): string {
+	if (name === "dispatch" || name.startsWith("pr ") || name.startsWith("agent ") || name.startsWith("schedule ")) return name;
+	if (name === "board list") return "inbox teams-board ls";
+	if (name.startsWith("board ")) return `inbox teams-board ${name.slice(6)}`;
+	return `inbox ${name}`;
+}
+
 function usage(name: string, cmd: Command): string {
 	const args = (cmd.args ?? [])
 		.map((a) => (a.endsWith("...?") ? `[${a.slice(0, -1)}]` : a.toUpperCase()))
@@ -659,11 +668,28 @@ function usage(name: string, cmd: Command): string {
 		const notes = [o.help, o.required && "required", o.many && "repeatable", o.default && `default ${o.default}`].filter(Boolean).join("; ");
 		return `  --${k}${value}${notes ? `  ${notes}` : ""}`;
 	});
-	return [`Usage: inbox ${name}${args ? ` ${args}` : ""}${opts.length ? " [OPTIONS]" : ""}`, "", cmd.help, ...(opts.length ? ["", ...opts] : [])].join("\n");
+	return [`Usage: wb ${wbCmdName(name)}${args ? ` ${args}` : ""}${opts.length ? " [OPTIONS]" : ""}`, "", cmd.help, ...(opts.length ? ["", ...opts] : [])].join("\n");
+}
+
+function groupOverview(group: string): string {
+	const display = group === "board" ? "inbox teams-board" : group;
+	const entries = Object.entries(COMMANDS)
+		.filter(([n]) => n.startsWith(`${group} `))
+		.map(([n, c]) => {
+			const sub = group === "board" && n === "board list" ? "ls" : n.slice(group.length + 1);
+			return `  ${sub.padEnd(18)} ${c.help.split(". ")[0]}`;
+		});
+	return [`Usage: wb ${display} COMMAND [ARGS]... [OPTIONS]`, "", "Commands:", ...entries].join("\n");
 }
 
 function overview(): string {
-	return ["Usage: inbox COMMAND [ARGS]... [OPTIONS]", "", "Commands:", ...Object.entries(COMMANDS).map(([n, c]) => `  ${n.padEnd(18)} ${c.help.split(". ")[0]}`)].join("\n");
+	const entries = Object.entries(COMMANDS)
+		.filter(([n]) => n !== "dispatch" && !Object.hasOwn(LIFTED_GROUPS, n.split(" ")[0]!))
+		.map(([n, c]) => {
+			const display = n === "board list" ? "teams-board ls" : n.startsWith("board ") ? `teams-board ${n.slice(6)}` : n;
+			return `  ${display.padEnd(20)} ${c.help.split(". ")[0]}`;
+		});
+	return ["Usage: wb inbox COMMAND [ARGS]... [OPTIONS]", "", "Commands:", ...entries].join("\n");
 }
 
 function parse(name: string, cmd: Command, argv: string[]): Parsed {
@@ -683,7 +709,7 @@ function parse(name: string, cmd: Command, argv: string[]): Parsed {
 		const eq = word.indexOf("=");
 		const key = word.slice(2, eq < 0 ? undefined : eq);
 		const spec = specs[key];
-		if (!spec) throw new InboxError(`No such option: --${key} (inbox ${name} --help)`);
+		if (!spec) throw new InboxError(`No such option: --${key} (wb ${wbCmdName(name)} --help)`);
 		if (spec.flag) {
 			p.flags[key] = true;
 			continue;
@@ -739,12 +765,17 @@ function resolveCommand(stripped: string[]): { kind: "text"; text: string } | { 
 	const name = COMMANDS[two] ? two : stripped[0];
 	const cmd = name ? COMMANDS[name] : undefined;
 	if (!cmd) {
+		const first = stripped[0];
+		if (first && (Object.hasOwn(LIFTED_GROUPS, first) || first === "board")) {
+			if (stripped.length === 1 || stripped[1] === "--help" || stripped[1] === "-h") return { kind: "text", text: groupOverview(first) };
+			throw new InboxError(`No such command '${two}'.\n\n${groupOverview(first)}`);
+		}
 		if (!name || name === "--help" || name === "-h") return { kind: "text", text: overview() };
 		throw new InboxError(`No such command '${stripped.slice(0, 2).join(" ")}'.\n\n${overview()}`);
 	}
 	const rest = stripped.slice(name.split(" ").length);
 	const specs = cmd.opts ?? {};
-	if (rest.some((word, i) => word === "--help" && !rest.slice(0, i).includes("--") && !(i > 0 && specs[rest[i - 1].slice(2)] && !specs[rest[i - 1].slice(2)].flag))) return { kind: "text", text: usage(name, cmd) };
+	if (rest.some((word, i) => (word === "--help" || word === "-h") && !rest.slice(0, i).includes("--") && !(i > 0 && specs[rest[i - 1].slice(2)] && !specs[rest[i - 1].slice(2)].flag))) return { kind: "text", text: usage(name, cmd) };
 	return { kind: "command", name, cmd, rest };
 }
 

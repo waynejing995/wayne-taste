@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+WB_ARGV0="$(basename "${BASH_SOURCE[0]}")" exec node --no-warnings --import "$here/strip-types.mjs" "$here/../wb/run.ts" "$@"

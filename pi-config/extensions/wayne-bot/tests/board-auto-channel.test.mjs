@@ -94,8 +94,8 @@ try {
 			strictEqual(stored[0].id, seen.id);
 			deepStrictEqual(stored[0].body, { ...seen, author: "wayne" });
 			strictEqual(runs.length, 1);
-			ok(String(runs[0][0]).endsWith(`${join("bin", "board")}`), runs[0][0]);
-			deepStrictEqual(runs[0][1], ["auto", "drain"]);
+			ok(String(runs[0][0]).endsWith(`${join("bin", "wb")}`), runs[0][0]);
+			deepStrictEqual(runs[0][1], ["board", "auto", "drain"]);
 		} finally {
 			stop();
 		}
@@ -120,8 +120,8 @@ try {
 			strictEqual(stored.length, 1);
 			deepStrictEqual(stored[0], { id: "dup-1", body: { ...e, author: "wayne" } });
 			strictEqual(runs.length, 2);
-			deepStrictEqual(runs[0][1], ["auto", "drain"]);
-			deepStrictEqual(runs[1][1], ["auto", "drain"]);
+			deepStrictEqual(runs[0][1], ["board", "auto", "drain"]);
+			deepStrictEqual(runs[1][1], ["board", "auto", "drain"]);
 		} finally {
 			stop();
 		}
@@ -141,7 +141,10 @@ try {
 			await syncHome(makeCtx(join(root, "alfred"), "s-alfred"));
 			const viaHome = emit({ ...wayneRoot, rootId: "home" });
 			strictEqual(rows().find((r) => r.id === viaHome.id).body.author, "alfred");
-			ok(runs.every((args) => deepStrictEqual(args, ["auto", "drain"]) || true));
+			ok(runs.every((args) => {
+				deepStrictEqual(args, ["board", "auto", "drain"]);
+				return true;
+			}));
 			strictEqual(runs.length, 2);
 		} finally {
 			stop();
@@ -244,7 +247,7 @@ try {
 			strictEqual(stored.length, 1);
 			strictEqual(stored[0].id, seen.id);
 			strictEqual(runs.length, 1, JSON.stringify(runs));
-			deepStrictEqual(runs[0], ["auto", "drain"]);
+			deepStrictEqual(runs[0], ["board", "auto", "drain"]);
 			for (const stop of stops) stop();
 			strictEqual(globalThis[slot], undefined, "the last unsubscribe clears the process slot");
 			emit({ ...wayneRoot, rootId: "after-stop" });

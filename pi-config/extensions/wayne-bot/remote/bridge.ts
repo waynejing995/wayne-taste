@@ -26,7 +26,7 @@ const ALLOWED_ORIGIN_HOSTS: Record<string, true> = { "127.0.0.1": true, "[::1]":
 const ALLOWED_MUX: Record<string, true> = { tern: true, tmux: true, herdr: true };
 const POST_VERBS: Record<string, true> = { whoami: true, list: true, show: true, create: true, update: true, comment: true, ask: true };
 
-const BOARD_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "board");
+const BOARD_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "wb");
 
 export interface BoardRun {
 	code: number | null;
@@ -360,7 +360,7 @@ export function replyToLine(host: string, meta: AskMeta | undefined): string {
 export function boardArgv(req: Exclude<BridgeRequest, { verb: "whoami" | "ask" }>, author: string): string[] {
 	switch (req.verb) {
 		case "list": {
-			const argv = ["list"];
+			const argv = ["board", "ls"];
 			if (req.status !== undefined) argv.push("--status", req.status);
 			if (req.owner !== undefined) argv.push("--owner", req.owner);
 			if (req.kind !== undefined) argv.push("--kind", req.kind);
@@ -368,9 +368,9 @@ export function boardArgv(req: Exclude<BridgeRequest, { verb: "whoami" | "ask" }
 			return argv;
 		}
 		case "show":
-			return ["show", "--", String(req.id)];
+			return ["board", "show", "--", String(req.id)];
 		case "create": {
-			const argv = ["create"];
+			const argv = ["board", "create"];
 			if (req.owner !== undefined) argv.push("--owner", req.owner);
 			if (req.watchers !== undefined) argv.push("--watchers", req.watchers.join(","));
 			if (req.links !== undefined) {
@@ -385,7 +385,7 @@ export function boardArgv(req: Exclude<BridgeRequest, { verb: "whoami" | "ask" }
 			return argv;
 		}
 		case "update": {
-			const argv = ["update"];
+			const argv = ["board", "update"];
 			if (req.title !== undefined) argv.push("--title", req.title);
 			if (req.status !== undefined) argv.push("--status", req.status);
 			if (req.owner !== undefined) argv.push("--owner", req.owner);
@@ -401,7 +401,7 @@ export function boardArgv(req: Exclude<BridgeRequest, { verb: "whoami" | "ask" }
 			return argv;
 		}
 		case "comment":
-			return ["comment", "--author", author, "--", String(req.id), req.body];
+			return ["board", "comment", "--author", author, "--", String(req.id), req.body];
 	}
 }
 

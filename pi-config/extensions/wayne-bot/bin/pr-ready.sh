@@ -134,7 +134,7 @@ for pr in "${stack[@]}"; do
 
   # The latest auto-review, or a later correction that supersedes one even without the marker phrase
   # (see inbox/cli/github/auto-review.ts).
-  fields=$("$HERE/inbox" github auto-review <<<"$data")
+  fields=$("$HERE/wb" inbox github auto-review <<<"$data")
 
   if [ -z "$fields" ]; then
     print_gate "$prefix" "review-head" "pending" "no auto-review yet (head ${head:0:9})"

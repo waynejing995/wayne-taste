@@ -55,6 +55,25 @@ export function defaultBotSlug(): string {
 	return process.env.WAYNE_BOT ?? "wayne";
 }
 
+/**
+ * Resolve `cwd` against `root` using `realpathSync`: `<root>/<slug>` or `<root>/<slug>/...`
+ * with a valid `SLUG` returns `slug`; anything else returns `undefined`.
+ */
+export function slugForCwd(cwd: string, root = botsRoot()): string | undefined {
+	let realRoot: string;
+	let realCwd: string;
+	try {
+		realRoot = fs.realpathSync(root);
+		realCwd = fs.realpathSync(cwd);
+	} catch {
+		return undefined;
+	}
+	const rel = path.relative(realRoot, realCwd);
+	if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+	const slug = rel.split(path.sep)[0];
+	return slug && SLUG.test(slug) ? slug : undefined;
+}
+
 /** `~` and `~/...` as `$HOME`; anything else unchanged. */
 export function expandHome(p: string): string {
 	return p === "~" || p.startsWith("~/") ? path.join(os.homedir(), p.slice(1)) : p;

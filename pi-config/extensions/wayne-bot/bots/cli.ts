@@ -42,7 +42,7 @@ function parse(name: string, cmd: Command, argv: string[]): Parsed {
 		const eq = word.indexOf("=");
 		const key = word.slice(2, eq < 0 ? undefined : eq);
 		const spec = specs[key];
-		if (!spec) throw new InboxError(`No such option: --${key} (bot ${name} --help)`);
+		if (!spec) throw new InboxError(`No such option: --${key} (wb ${name.startsWith("db ") ? name : `bot ${name}`} --help)`);
 		if (spec.flag) {
 			if (eq >= 0) throw new InboxError(`Option '--${key}' takes no argument.`);
 			p.opts[key] = "true";
@@ -66,11 +66,18 @@ function parse(name: string, cmd: Command, argv: string[]): Parsed {
 function usage(name: string, cmd: Command): string {
 	const args = (cmd.args ?? []).map((a) => (a.endsWith("...?") ? `[${a.slice(0, -4).toUpperCase()}...]` : a.toUpperCase())).join(" ");
 	const opts = Object.entries(cmd.opts ?? {}).map(([k, o]) => `  --${k}${o.flag ? "" : " TEXT"}  ${[o.help, o.required && "required"].filter(Boolean).join("; ")}`);
-	return [`Usage: bot ${name}${args ? ` ${args}` : ""}${opts.length ? " [OPTIONS]" : ""}`, "", cmd.help, ...(opts.length ? ["", ...opts] : [])].join("\n");
+	const prefix = name.startsWith("db ") ? `wb ${name}` : `wb bot ${name}`;
+	return [`Usage: ${prefix}${args ? ` ${args}` : ""}${opts.length ? " [OPTIONS]" : ""}`, "", cmd.help, ...(opts.length ? ["", ...opts] : [])].join("\n");
 }
 
 function overview(): string {
-	return ["Usage: bot COMMAND [ARGS]... [OPTIONS]", "", "Commands:", ...Object.entries(COMMANDS).map(([n, c]) => `  ${n.padEnd(14)} ${c.help.split(". ")[0]}`)].join("\n");
+	const cmds = Object.entries(COMMANDS).filter(([n]) => !n.startsWith("db "));
+	return ["Usage: wb bot COMMAND [ARGS]... [OPTIONS]", "", "Commands:", ...cmds.map(([n, c]) => `  ${n.padEnd(14)} ${c.help.split(". ")[0]}`)].join("\n");
+}
+
+function dbOverview(): string {
+	const cmds = Object.entries(COMMANDS).filter(([n]) => n.startsWith("db "));
+	return ["Usage: wb db COMMAND [ARGS]... [OPTIONS]", "", "Commands:", ...cmds.map(([n, c]) => `  ${n.slice(3).padEnd(14)} ${c.help.split(". ")[0]}`)].join("\n");
 }
 
 function colleagueLines(): string[] {
@@ -293,11 +300,13 @@ const COMMANDS: Record<string, Command> = {
 
 /** Run one command line; the stdout text, or an error. */
 export async function bot(argv: string[]): Promise<string> {
+	if (argv[0] === "db" && (argv.length === 1 || argv[1] === "--help" || argv[1] === "-h")) return dbOverview();
 	const two = argv.slice(0, 2).join(" ");
 	const name = COMMANDS[two] ? two : argv[0];
 	const cmd = name ? COMMANDS[name] : undefined;
 	if (!cmd) {
 		if (!name || name === "--help" || name === "-h") return overview();
+		if (argv[0] === "db") throw new InboxError(`No such command '${two || "db"}'.\n\n${dbOverview()}`);
 		throw new InboxError(`No such command '${two || name}'.\n\n${overview()}`);
 	}
 	const rest = argv.slice(name.split(" ").length);

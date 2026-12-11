@@ -6,7 +6,7 @@
  */
 import * as os from "node:os";
 import * as path from "node:path";
-import { type BotProfile, BotConfigError, BotNotFound, botsRoot, defaultBotSlug, findBot, listBots, SLUG } from "../../bots/registry.ts";
+import { type BotProfile, BotConfigError, BotNotFound, botsRoot, defaultBotSlug, findBot, listBots, SLUG, slugForCwd } from "../../bots/registry.ts";
 import type { BotScope } from "../../state/db.ts";
 import { InboxError } from "./ledger.ts";
 
@@ -80,21 +80,23 @@ export function m365Dir(): string {
 }
 
 /**
- * The CLI entry's store: `--bot` first, then $WAYNE_BOT_INBOX, then $WAYNE_INBOX_DIR, then the default bot's
- * profile. WAYNE_INBOX_DIR stays m365's variable; it is the fallback so a child launched before WAYNE_BOT_INBOX
- * existed still resolves its bot inbox. A missing default profile is no silent fallback: the deploy step creates
- * it (`bot new wayne --name Wayne --inbox ~/.wayne/inbox`) before this build takes over the inbox.
+ * The CLI entry's store: `--bot` first, then $WAYNE_BOT_INBOX, then `slugForCwd(process.cwd())`, then $WAYNE_INBOX_DIR,
+ * then the default bot's profile. WAYNE_INBOX_DIR stays m365's variable; it is the fallback so a child launched before
+ * WAYNE_BOT_INBOX existed still resolves its bot inbox. A missing default profile is no silent fallback: the deploy step
+ * creates it (`wb bot new wayne --name Wayne --inbox ~/.wayne/inbox`) before this build takes over the inbox.
  */
 export function cliStore(argv: { bot?: string }): InboxStore {
 	if (argv.bot !== undefined) return storeForBot(findBot(argv.bot));
-	const fromEnv = process.env.WAYNE_BOT_INBOX ?? process.env.WAYNE_INBOX_DIR;
-	if (fromEnv !== undefined) return openStore(fromEnv, inboxOwner(fromEnv));
+	if (process.env.WAYNE_BOT_INBOX !== undefined) return openStore(process.env.WAYNE_BOT_INBOX, inboxOwner(process.env.WAYNE_BOT_INBOX));
+	const cwdSlug = slugForCwd(process.cwd());
+	if (cwdSlug !== undefined) return storeForBot(findBot(cwdSlug));
+	if (process.env.WAYNE_INBOX_DIR !== undefined) return openStore(process.env.WAYNE_INBOX_DIR, inboxOwner(process.env.WAYNE_INBOX_DIR));
 	const slug = defaultBotSlug();
 	try {
 		return storeForBot(findBot(slug));
 	} catch (e) {
 		if (e instanceof BotNotFound)
-			throw new BotNotFound(slug, `create the default profile first: bot new ${slug} --name Wayne --inbox ~/.wayne/inbox`);
+			throw new BotNotFound(slug, `create the default profile first: wb bot new ${slug} --name Wayne --inbox ~/.wayne/inbox`);
 		throw e;
 	}
 }

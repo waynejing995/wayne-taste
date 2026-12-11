@@ -23,7 +23,7 @@ import { storeForBot, type InboxStore } from "../inbox/cli/store.ts";
 import { LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
 import { DIR_DEBOUNCE_MS } from "./heartbeat.ts";
 import { syncColleagues } from "./colleagues.ts";
-import { botsRoot, findBot, leaseIds, SLUG, type BotProfile } from "./registry.ts";
+import { botsRoot, findBot, leaseIds, slugForCwd, type BotProfile } from "./registry.ts";
 import { removePeer, writePeer } from "./peers.ts";
 
 export type SyncHomeResult = { bound: BotProfile } | { owner: string } | { none: true };
@@ -87,25 +87,6 @@ export function liveCwd(ctx: ExtensionContext): string {
 
 export function setCompacting(value: boolean): void {
 	compacting = value;
-}
-
-/**
- * Resolve `cwd` against `root` using `realpathSync`: `<root>/<slug>` or `<root>/<slug>/...`
- * with a valid `SLUG` returns `slug`; anything else returns `undefined`.
- */
-export function homeSlugFor(cwd: string, root = botsRoot()): string | undefined {
-	let realRoot: string;
-	let realCwd: string;
-	try {
-		realRoot = fs.realpathSync(root);
-		realCwd = fs.realpathSync(cwd);
-	} catch {
-		return undefined;
-	}
-	const rel = path.relative(realRoot, realCwd);
-	if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
-	const slug = rel.split(path.sep)[0];
-	return slug && SLUG.test(slug) ? slug : undefined;
 }
 
 function renderStatus(): void {
@@ -203,7 +184,7 @@ function drainBoard(): BellReply {
 	const b = binding;
 	const ctx = lastCtx;
 	const send = sendFn;
-	if (homeSlugFor(liveCwd(ctx)) !== b.bot.slug) {
+	if (slugForCwd(liveCwd(ctx)) !== b.bot.slug) {
 		void syncHome(ctx);
 		return busy;
 	}
@@ -230,7 +211,7 @@ function drainBoard(): BellReply {
 
 function flushBound(): void {
 	if (!binding || !lastCtx || !sendFn || compacting) return;
-	if (homeSlugFor(liveCwd(lastCtx)) !== binding.bot.slug) {
+	if (slugForCwd(liveCwd(lastCtx)) !== binding.bot.slug) {
 		void syncHome(lastCtx);
 		return;
 	}
@@ -362,7 +343,7 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 export function syncHome(ctx: ExtensionContext): Promise<SyncHomeResult> {
 	if (ctx.agent?.kind !== "main" || ctx.hasUI === false) return Promise.resolve({ none: true });
 	lastCtx = ctx;
-	const slug = homeSlugFor(liveCwd(ctx));
+	const slug = slugForCwd(liveCwd(ctx));
 	const sessionId = ctx.sessionManager?.getSessionId?.() ?? "";
 
 	if (binding && binding.bot.slug !== slug) {
@@ -408,7 +389,7 @@ export type TurnDelivery = "sent" | "waiting" | "no-home";
 /** Offer one waiting fire to this process's home. Sends only after the running mark applied. */
 export function deliverTurn(bot: BotProfile, job: Job, fire: string, ctx: ExtensionContext = lastCtx!): TurnDelivery {
 	if (!binding || binding.bot.slug !== bot.slug || job.turn_fire?.fire !== fire) return "no-home";
-	if (ctx && homeSlugFor(liveCwd(ctx)) !== binding.bot.slug) {
+	if (ctx && slugForCwd(liveCwd(ctx)) !== binding.bot.slug) {
 		void syncHome(ctx);
 		return "no-home";
 	}
@@ -433,7 +414,7 @@ export function deliverTurn(bot: BotProfile, job: Job, fire: string, ctx: Extens
 
 function offerTurns(ctx: ExtensionContext): void {
 	if (!binding || !sendFn) return;
-	if (homeSlugFor(liveCwd(ctx)) !== binding.bot.slug) return;
+	if (slugForCwd(liveCwd(ctx)) !== binding.bot.slug) return;
 	let jobs: Job[];
 	try {
 		jobs = readJobs(binding.store);

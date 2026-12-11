@@ -7,7 +7,7 @@
  * row is already durable and the target's next tick delivers it.
  */
 import type { DatabaseSync } from "node:sqlite";
-import { BotConfigError, botsRoot, findBot, listBots } from "../bots/registry.ts";
+import { BotConfigError, botsRoot, findBot, listBots, slugForCwd } from "../bots/registry.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { type RingOutcome, ringBell } from "./bell.ts";
 import { drainInbound, reconcileAutoCards } from "../state/auto-cards.ts";
@@ -21,7 +21,7 @@ const BUSY_TIMEOUT_MS = 5000;
 function botSlugs(): Set<string> {
 	return new Set(listBots().flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
 }
-const USAGE = "Usage: board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, list, show, update, comment, wait, auto";
+const USAGE = "Usage: wb board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, ls, show, update, comment, wait, auto";
 
 interface OptSpec {
 	/** Takes no value; present means "true". */
@@ -37,7 +37,7 @@ interface Verb {
 	/** Positional names; a trailing `...` takes the rest (at least one), `...?` zero or more. */
 	args: string[];
 	opts: Record<string, OptSpec>;
-	run: (p: Parsed) => string | Promise<string>;
+	run: (p: Parsed, ctx?: { bot?: string }) => string | Promise<string>;
 }
 type Write = (db: DatabaseSync, bots: ReadonlySet<string>, author: string) => { head: string; change: Change<unknown> };
 type MultiWrite = (db: DatabaseSync, bots: ReadonlySet<string>, author: string) => { heads: string[]; changes: Array<Change<unknown>> };
@@ -156,9 +156,13 @@ function wakeLine(db: DatabaseSync, eventId: number, target: string, outcome: Ri
 	return "queued (no answer)";
 }
 
+function resolveAuthor(p: Parsed, ctx?: { bot?: string }): string {
+	return opt(p, "author") ?? ctx?.bot ?? slugForCwd(process.cwd()) ?? (process.env.WAYNE_BOT || "human");
+}
+
 /** A mutation: commit, then print the result(s), ignored mentions, and one wake line per target. */
-async function commitMulti(p: Parsed, write: MultiWrite): Promise<string> {
-	const author = opt(p, "author") ?? (process.env.WAYNE_BOT || "human");
+async function commitMulti(p: Parsed, write: MultiWrite, ctx?: { bot?: string }): Promise<string> {
+	const author = resolveAuthor(p, ctx);
 	const bots = botSlugs();
 	const db = openWriter();
 	try {
@@ -180,14 +184,18 @@ async function commitMulti(p: Parsed, write: MultiWrite): Promise<string> {
 	}
 }
 
-function commit(p: Parsed, write: Write): Promise<string> {
-	return commitMulti(p, (db, bots, author) => {
-		const { head, change } = write(db, bots, author);
-		return { heads: [head], changes: [change] };
-	});
+function commit(p: Parsed, write: Write, ctx?: { bot?: string }): Promise<string> {
+	return commitMulti(
+		p,
+		(db, bots, author) => {
+			const { head, change } = write(db, bots, author);
+			return { heads: [head], changes: [change] };
+		},
+		ctx,
+	);
 }
 
-function create(p: Parsed): Promise<string> {
+function create(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 	const input = {
 		title: p.args[0],
 		owner: opt(p, "owner"),
@@ -199,10 +207,14 @@ function create(p: Parsed): Promise<string> {
 		agentName: opt(p, "agent"),
 		prRef: opt(p, "pr"),
 	};
-	return commit(p, (db, bots, author) => {
-		const change = createCard(db, bots, author, input);
-		return { head: `created #${change.result.id}`, change };
-	});
+	return commit(
+		p,
+		(db, bots, author) => {
+			const change = createCard(db, bots, author, input);
+			return { head: `created #${change.result.id}`, change };
+		},
+		ctx,
+	);
 }
 
 function list(p: Parsed): string {
@@ -262,7 +274,7 @@ function show(p: Parsed): string {
 	}
 }
 
-function update(p: Parsed): Promise<string> {
+function update(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 	const id = cardId(p.args[0]);
 	const agentOpt = opt(p, "agent");
 	const input = {
@@ -276,51 +288,61 @@ function update(p: Parsed): Promise<string> {
 		agentName: agentOpt,
 		prRef: opt(p, "pr"),
 	};
-	return commitMulti(p, (db, bots, author) =>
-		inImmediate(db, () => {
-			const change = updateCardTx(db, bots, author, id, input);
-			const heads = [`updated #${change.result.id}`];
-			const owner = change.result.owner;
-			if (agentOpt !== undefined && agentOpt !== "" && owner !== null && bots.has(owner)) {
-				const bound = bindCardToAgent(db, author, id, owner, agentOpt);
-				heads.push(`bound #${id} to agent:${owner}:${agentOpt} (${bound.status})${bound.superseded !== undefined ? `, superseded #${bound.superseded}` : ""}`);
-			}
-			return { heads, changes: [change] };
-		}),
+	return commitMulti(
+		p,
+		(db, bots, author) =>
+			inImmediate(db, () => {
+				const change = updateCardTx(db, bots, author, id, input);
+				const heads = [`updated #${change.result.id}`];
+				const owner = change.result.owner;
+				if (agentOpt !== undefined && agentOpt !== "" && owner !== null && bots.has(owner)) {
+					const bound = bindCardToAgent(db, author, id, owner, agentOpt);
+					heads.push(`bound #${id} to agent:${owner}:${agentOpt} (${bound.status})${bound.superseded !== undefined ? `, superseded #${bound.superseded}` : ""}`);
+				}
+				return { heads, changes: [change] };
+			}),
+		ctx,
 	);
 }
 
-function comment(p: Parsed): Promise<string> {
+function comment(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 	const id = cardId(p.args[0]);
 	const body = p.args.slice(1).join(" ");
-	return commit(p, (db, bots, author) => {
-		const change = inImmediate(db, () => addCommentTx(db, bots, author, id, body));
-		return { head: `comment #${change.result.id} on #${id}`, change };
-	});
+	return commit(
+		p,
+		(db, bots, author) => {
+			const change = inImmediate(db, () => addCommentTx(db, bots, author, id, body));
+			return { head: `comment #${change.result.id} on #${id}`, change };
+		},
+		ctx,
+	);
 }
 
-function waitCmd(p: Parsed): Promise<string> {
+function waitCmd(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 	const id = cardId(p.args[0]);
 	const hasQuestion = p.args.length > 1;
 	const question = p.args.slice(1).join(" ");
-	return commitMulti(p, (db, bots, author) =>
-		inImmediate(db, () => {
-			const statusChange = updateCardTx(db, bots, author, id, { status: "waiting" });
-			const changes: Array<Change<unknown>> = [statusChange];
-			if (hasQuestion) changes.push(addCommentTx(db, bots, author, id, question));
-			return { heads: [`waiting #${id}`], changes };
-		}),
+	return commitMulti(
+		p,
+		(db, bots, author) =>
+			inImmediate(db, () => {
+				const statusChange = updateCardTx(db, bots, author, id, { status: "waiting" });
+				const changes: Array<Change<unknown>> = [statusChange];
+				if (hasQuestion) changes.push(addCommentTx(db, bots, author, id, question));
+				return { heads: [`waiting #${id}`], changes };
+			}),
+		ctx,
 	);
 }
 
-/** The author of an automatic card: `--author`, else `$WAYNE_BOT`, else `human`. It must be an existing bot, and it owns the card. */
-function autoAuthor(p: Parsed, bots: ReadonlySet<string>): string {
-	const author = opt(p, "author") ?? (process.env.WAYNE_BOT || "human");
+/** The author of an automatic card: `--author`, else ctx.bot, else cwd bot, else `$WAYNE_BOT`, else `human`. It must be an existing bot, and it owns the card. */
+function autoAuthor(p: Parsed, bots: ReadonlySet<string>, ctx?: { bot?: string }): string {
+	const author = resolveAuthor(p, ctx);
 	if (!bots.has(author)) throw new BoardError(`author ${author} is not a bot`);
 	return author;
 }
 
-function autoUpsert(p: Parsed): string {
+function autoUpsert(p: Parsed, ctx?: { bot?: string }): string {
 	const kind = kindOf(opt(p, "kind"));
 	const status = statusOf(opt(p, "status"));
 	if (kind === undefined) throw new BoardError("auto upsert requires --kind");
@@ -332,7 +354,7 @@ function autoUpsert(p: Parsed): string {
 	const event = opt(p, "event");
 	if (!title?.trim() || !key?.trim() || !event?.trim()) throw new BoardError("auto upsert requires --key, --event and --title");
 	const bots = botSlugs();
-	const author = autoAuthor(p, bots);
+	const author = autoAuthor(p, bots, ctx);
 	const db = openWriter();
 	try {
 		const result = inImmediate(db, () =>
@@ -353,11 +375,11 @@ function autoUpsert(p: Parsed): string {
 	}
 }
 
-function autoClose(p: Parsed): string {
+function autoClose(p: Parsed, ctx?: { bot?: string }): string {
 	const key = opt(p, "key");
 	if (!key?.trim()) throw new BoardError("auto close requires --key");
 	const bots = botSlugs();
-	const author = autoAuthor(p, bots);
+	const author = autoAuthor(p, bots, ctx);
 	const db = openWriter();
 	try {
 		return inImmediate(db, () => closeAutoCard(db, author, key)) ? `auto closed ${key}` : `auto unchanged ${key}`;
@@ -382,7 +404,7 @@ const VERBS: Record<string, Verb> = {
 		opts: { owner: {}, watchers: {}, link: { repeat: true }, summary: {}, status: {}, kind: {}, agent: {}, pr: {}, ...AUTHOR },
 		run: create,
 	},
-	list: { args: [], opts: { status: {}, owner: {}, kind: {}, all: { flag: true }, ...AUTHOR }, run: list },
+	ls: { args: [], opts: { status: {}, owner: {}, kind: {}, all: { flag: true }, ...AUTHOR }, run: list },
 	show: { args: ["id"], opts: { ...AUTHOR }, run: show },
 	update: {
 		args: ["id"],
@@ -394,10 +416,10 @@ const VERBS: Record<string, Verb> = {
 	auto: {
 		args: ["sub"],
 		opts: { key: {}, event: {}, title: {}, kind: {}, status: {}, summary: {}, link: { repeat: true }, "dry-run": { flag: true }, ...AUTHOR },
-		run: (p) => {
+		run: (p, ctx) => {
 			const sub = p.args[0];
-			if (sub === "upsert") return autoUpsert(p);
-			if (sub === "close") return autoClose(p);
+			if (sub === "upsert") return autoUpsert(p, ctx);
+			if (sub === "close") return autoClose(p, ctx);
 			if (sub === "drain") return drainInbound(botsRoot()).join("\n");
 			if (sub === "sync") return autoSync(p);
 			throw new BoardError(`No such command 'auto ${sub ?? ""}'.\n\n${USAGE}`);
@@ -405,18 +427,41 @@ const VERBS: Record<string, Verb> = {
 	},
 };
 
-/** Run one command line; the stdout text, or a thrown BoardError. */
-export async function board(argv: string[]): Promise<string> {
-	const [verb, ...rest] = argv;
-	if (verb === undefined) return USAGE;
-	if (!Object.hasOwn(VERBS, verb)) throw new BoardError(`No such command '${verb}'.\n\n${USAGE}`);
-	const spec = VERBS[verb]!;
-	return await spec.run(parse(verb, spec, rest));
+function verbUsage(verb: string, spec: Verb): string {
+	const args = spec.args
+		.map((a) => (a.endsWith("...?") ? `[${a.slice(0, -4).toUpperCase()}...]` : a.endsWith("...") ? `${a.slice(0, -3).toUpperCase()}...` : a.toUpperCase()))
+		.join(" ");
+	const opts = Object.keys(spec.opts).map((k) => `--${k}${spec.opts[k]!.flag ? "" : " TEXT"}`);
+	return `Usage: wb board ${verb}${args ? ` ${args}` : ""}${opts.length ? ` [${opts.join("] [")}]` : ""}`;
 }
 
-export async function main(argv: string[]): Promise<number> {
+function wantsHelp(rest: string[], specs: Record<string, OptSpec>): boolean {
+	for (let i = 0; i < rest.length; i++) {
+		const w = rest[i]!;
+		if (w === "--") return false;
+		if (w === "--help" || w === "-h") return true;
+		if (w.startsWith("--") && !w.includes("=")) {
+			const key = w.slice(2);
+			const def = Object.hasOwn(specs, key) ? specs[key] : undefined;
+			if (def && !def.flag) i++;
+		}
+	}
+	return false;
+}
+
+/** Run one command line; the stdout text, or a thrown BoardError. */
+export async function board(argv: string[], ctx?: { bot?: string }): Promise<string> {
+	const [verb, ...rest] = argv;
+	if (verb === undefined || verb === "--help" || verb === "-h") return USAGE;
+	if (!Object.hasOwn(VERBS, verb)) throw new BoardError(`No such command '${verb}'.\n\n${USAGE}`);
+	const spec = VERBS[verb]!;
+	if (wantsHelp(rest, spec.opts)) return verbUsage(verb, spec);
+	return await spec.run(parse(verb, spec, rest), ctx);
+}
+
+export async function main(argv: string[], ctx?: { bot?: string }): Promise<number> {
 	try {
-		const out = await board(argv);
+		const out = await board(argv, ctx);
 		if (out) process.stdout.write(out.endsWith("\n") ? out : `${out}\n`);
 		return 0;
 	} catch (e) {

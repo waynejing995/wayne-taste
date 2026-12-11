@@ -19,24 +19,36 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 const pkg = resolve(fileURLToPath(import.meta.url), "..", "..");
 const env = { ...process.env, HOME: root, ...openStore(inboxRoot, "alfred", botsRoot).env() };
 
+function wb(args: string[]) {
+	return spawnSync(join(pkg, "bin", "wb"), args, { encoding: "utf8", env });
+}
+
 function inbox(args: string[]) {
 	return spawnSync(join(pkg, "bin", "inbox"), args, { encoding: "utf8", env });
 }
 
-describe("inbox board CLI", () => {
-	test("inbox board --help and missing board config return clean messages/errors", () => {
-		const help = inbox(["board", "list", "--help"]);
+describe("inbox teams-board CLI", () => {
+	test("wb inbox teams-board --help and missing board config return clean messages/errors, and legacy bin/inbox board list still works", () => {
+		const help = wb(["inbox", "teams-board", "ls", "--help"]);
 		expect(help.status).toBe(0);
-		expect(help.stdout).toContain("Usage: inbox board list");
+		expect(help.stdout).toContain("Usage: wb inbox teams-board ls");
 
-		const missing = inbox(["board", "list"]);
+		const missing = wb(["inbox", "teams-board", "ls"]);
 		expect(missing.status).toBe(1);
 		expect(missing.stderr).toContain("No personal channel with a board config found");
 
-		for (const argv of [["board", "upsert", "   ", "--status", "waiting"], ["board", "done", ""]]) {
-			const empty = inbox(argv);
+		for (const argv of [["inbox", "teams-board", "upsert", "   ", "--status", "waiting"], ["inbox", "teams-board", "done", ""]]) {
+			const empty = wb(argv);
 			expect(empty.status).toBe(1);
 			expect(empty.stderr).toContain("thread-id must not be empty");
 		}
+
+		const legacyHelp = inbox(["board", "list", "--help"]);
+		expect(legacyHelp.status).toBe(0);
+		expect(legacyHelp.stdout).toContain("Usage: wb inbox teams-board ls");
+
+		const legacyMissing = inbox(["board", "list"]);
+		expect(legacyMissing.status).toBe(1);
+		expect(legacyMissing.stderr).toContain("No personal channel with a board config found");
 	});
 });

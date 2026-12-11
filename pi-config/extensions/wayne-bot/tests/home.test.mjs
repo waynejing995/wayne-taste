@@ -54,9 +54,9 @@ globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
 };
 
-const { homeSlugFor, syncHome, homeBot, homeOwner, homeError, tick: homeTick, configureHome, deliverTurn, releaseHome } = await jiti.import("../bots/home.ts");
+const { syncHome, homeBot, homeOwner, homeError, tick: homeTick, configureHome, deliverTurn, releaseHome } = await jiti.import("../bots/home.ts");
 const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
-const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts");
+const { createBot, findBot, leaseIds, slugForCwd } = await jiti.import("../bots/registry.ts");
 const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
@@ -152,18 +152,18 @@ function botCommand() {
 }
 
 try {
-	await check("U25: homeSlugFor maps a folder, a subfolder and a symlinked path to its slug, and nothing else to one", () => {
+	await check("U25: slugForCwd maps a folder, a subfolder and a symlinked path to its slug, and nothing else to one", () => {
 		mkdirSync(join(root, "two", "sub"), { recursive: true });
 		mkdirSync(join(root, "Bad Slug"), { recursive: true });
 		const link = join(tmp, "link-two");
 		symlinkSync(join(root, "two"), link);
-		strictEqual(homeSlugFor(join(root, "two"), root), "two");
-		strictEqual(homeSlugFor(join(root, "two", "sub"), root), "two");
-		strictEqual(homeSlugFor(link, root), "two", "a symlinked path resolves through realpath");
-		strictEqual(homeSlugFor(root, root), undefined, "the bots root itself is no bot's folder");
-		strictEqual(homeSlugFor("/tmp", root), undefined);
-		strictEqual(homeSlugFor(tmp, root), undefined);
-		strictEqual(homeSlugFor(join(root, "Bad Slug"), root), undefined, "a folder whose name is not a slug");
+		strictEqual(slugForCwd(join(root, "two"), root), "two");
+		strictEqual(slugForCwd(join(root, "two", "sub"), root), "two");
+		strictEqual(slugForCwd(link, root), "two", "a symlinked path resolves through realpath");
+		strictEqual(slugForCwd(root, root), undefined, "the bots root itself is no bot's folder");
+		strictEqual(slugForCwd("/tmp", root), undefined);
+		strictEqual(slugForCwd(tmp, root), undefined);
+		strictEqual(slugForCwd(join(root, "Bad Slug"), root), undefined, "a folder whose name is not a slug");
 	});
 
 	await check("U25: syncHome binds, moves, re-claims and reports holders — no appendEntry, no stored entry", async () => {

@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const LAUNCHER = join(dirname(dirname(fileURLToPath(import.meta.url))), "bin", "board");
+const LAUNCHER = join(dirname(dirname(fileURLToPath(import.meta.url))), "bin", "wb");
 
 export type BoardRun = (file: string, args: string[]) => Promise<{ stderr?: string } | void> | void;
 
@@ -30,9 +30,9 @@ function childError(e: unknown): string {
 
 const running = new Set<Promise<void>>();
 
-/** Start `bin/board auto drain|sync` and log `wayne-bot: board auto <verb> failed: <stderr>` on a non-zero exit. */
+/** Start `bin/wb board auto drain|sync` and log `wayne-bot: board auto <verb> failed: <stderr>` on a non-zero exit. */
 export function startBoardAuto(verb: "drain" | "sync", run: BoardRun = defaultBoardRun): void {
-	const child = Promise.resolve(run(LAUNCHER, ["auto", verb]))
+	const child = Promise.resolve(run(LAUNCHER, ["board", "auto", verb]))
 		.then(
 			() => {},
 			(e: unknown) => console.error(`wayne-bot: board auto ${verb} failed: ${childError(e)}`),

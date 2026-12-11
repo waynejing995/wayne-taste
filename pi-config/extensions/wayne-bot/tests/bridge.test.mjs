@@ -467,16 +467,16 @@ try {
 	await check("U10: boardArgv table-driven mapping matches design runner table", () => {
 		const author = "trace-srdc:fix-demo";
 		const cases = [
-			{ req: { verb: "list" }, expected: ["list"] },
-			{ req: { verb: "list", status: "open" }, expected: ["list", "--status", "open"] },
-			{ req: { verb: "list", owner: "alfred" }, expected: ["list", "--owner", "alfred"] },
-			{ req: { verb: "list", all: true }, expected: ["list", "--all"] },
-			{ req: { verb: "list", kind: "decision" }, expected: ["list", "--kind", "decision"] },
+			{ req: { verb: "list" }, expected: ["board", "ls"] },
+			{ req: { verb: "list", status: "open" }, expected: ["board", "ls", "--status", "open"] },
+			{ req: { verb: "list", owner: "alfred" }, expected: ["board", "ls", "--owner", "alfred"] },
+			{ req: { verb: "list", all: true }, expected: ["board", "ls", "--all"] },
+			{ req: { verb: "list", kind: "decision" }, expected: ["board", "ls", "--kind", "decision"] },
 			{
 				req: { verb: "list", status: "waiting", owner: "alfred", all: true },
-				expected: ["list", "--status", "waiting", "--owner", "alfred", "--all"],
+				expected: ["board", "ls", "--status", "waiting", "--owner", "alfred", "--all"],
 			},
-			{ req: { verb: "show", id: 12 }, expected: ["show", "--", "12"] },
+			{ req: { verb: "show", id: 12 }, expected: ["board", "show", "--", "12"] },
 			{
 				req: {
 					verb: "create",
@@ -488,6 +488,7 @@ try {
 					status: "waiting",
 				},
 				expected: [
+					"board",
 					"create",
 					"--owner",
 					"alfred",
@@ -509,7 +510,7 @@ try {
 			},
 			{
 				req: { verb: "create", title: "Track", kind: "review", agentName: "a1", prRef: "o/r#7" },
-				expected: ["create", "--kind", "review", "--agent", "a1", "--pr", "o/r#7", "--author", author, "--", "Track"],
+				expected: ["board", "create", "--kind", "review", "--agent", "a1", "--pr", "o/r#7", "--author", author, "--", "Track"],
 			},
 			{
 				req: {
@@ -523,6 +524,7 @@ try {
 					summary: "S",
 				},
 				expected: [
+					"board",
 					"update",
 					"--title",
 					"New title",
@@ -546,11 +548,11 @@ try {
 			},
 			{
 				req: { verb: "update", id: 9, kind: "work", agentName: "a2", prRef: "" },
-				expected: ["update", "--kind", "work", "--agent", "a2", "--pr", "", "--author", author, "--", "9"],
+				expected: ["board", "update", "--kind", "work", "--agent", "a2", "--pr", "", "--author", author, "--", "9"],
 			},
 			{
 				req: { verb: "comment", id: 5, body: "--not-a-flag" },
-				expected: ["comment", "--author", author, "--", "5", "--not-a-flag"],
+				expected: ["board", "comment", "--author", author, "--", "5", "--not-a-flag"],
 			},
 		];
 
@@ -892,7 +894,7 @@ try {
 			port: 0,
 			deps: {
 				runner: async (argv) => {
-					if (argv[0] === "create") return { code: 0, signal: null, stdout: "created #7\n", stderr: "" };
+					if (argv[0] === "board" && argv[1] === "create") return { code: 0, signal: null, stdout: "created #7\n", stderr: "" };
 					return { code: 1, signal: null, stdout: "", stderr: "Error: x\n" };
 				},
 				root,
