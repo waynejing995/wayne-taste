@@ -118,6 +118,7 @@ export function agentCardSpec(bot: string, entry: AgentEntry): AutoCardSpec {
 		status: "working",
 		owner: bot,
 		agentName: entry.name,
+		liftOpen: true,
 	};
 }
 

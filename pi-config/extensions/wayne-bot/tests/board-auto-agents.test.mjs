@@ -140,6 +140,7 @@ try {
 			status: "working",
 			owner: "alfred",
 			agentName: "legacy-bot",
+			liftOpen: true,
 		});
 	});
 

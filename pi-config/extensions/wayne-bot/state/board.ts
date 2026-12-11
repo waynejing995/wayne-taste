@@ -56,6 +56,7 @@ export interface AutoCardSpec {
 	agentName?: string;
 	prRef?: string;
 	refresh?: boolean;
+	liftOpen?: boolean;
 	/**
 	 * When set, a `dismissed` card whose stored key this covers stays dismissed (`ignored`, nothing written).
 	 * A `done` card never consults it. PR specs set it so a subset of the dismissed blockers on the same head
@@ -305,6 +306,32 @@ export function upsertAutoCard(
 	}
 
 	if (LIVE_STATUSES[current.status]) {
+		if (spec.liftOpen && current.status === "open" && spec.status === "working") {
+			if (spec.refresh) {
+				db.prepare("UPDATE board_cards SET status = ?, kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
+					spec.status,
+					kind,
+					summary,
+					spec.eventKey,
+					at,
+					current.id,
+				);
+			} else {
+				db.prepare("UPDATE board_cards SET status = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
+					spec.status,
+					spec.eventKey,
+					at,
+					current.id,
+				);
+			}
+			insertEvent(
+				db,
+				{ cardId: current.id, kind: "status", actor: author, commentId: null, payload: { status: [current.status, spec.status] } },
+				wakeTargets(author, [current.owner, ...current.watchers]),
+				at,
+			);
+			return { id: current.id, outcome: "reopened" };
+		}
 		if (spec.refresh && (kind !== current.kind || summary !== current.summary)) {
 			db.prepare("UPDATE board_cards SET kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
 				kind,
@@ -410,6 +437,166 @@ export function inImmediate<T>(db: DatabaseSync, fn: () => T): T {
 		db.exec("ROLLBACK");
 		throw e;
 	}
+}
+
+function cardById(db: TxDb, id: number): Card {
+	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE id = ?`).get(id) as Row | undefined | null;
+	if (!row) throw new BoardError(`no card #${id}`);
+	return rowToCard(row);
+}
+
+/** The card tracking `(bot, name)`: `source_key = agent:<bot>:<name>`, else the newest live card with `owner = bot AND agent_name = name`. */
+export function agentCardFor(db: TxDb, bot: string, name: string): Card | undefined {
+	const byKey = cardBySource(db, `agent:${bot}:${name}`);
+	if (byKey) return byKey;
+	const row = db
+		.prepare(
+			`SELECT ${CARD_COLUMNS} FROM board_cards WHERE owner = ? AND agent_name = ? AND status IN ('open', 'working', 'waiting') ORDER BY updated_at DESC, id DESC LIMIT 1`,
+		)
+		.get(bot, name) as Row | undefined | null;
+	return row ? rowToCard(row) : undefined;
+}
+
+function requireBindableCard(db: TxDb, cardId: number, bot: string, name: string): Card {
+	const card = cardById(db, cardId);
+	if (card.status === "dismissed") throw new BoardError(`card #${cardId} is dismissed`);
+	const key = `agent:${bot}:${name}`;
+	if (card.sourceKey !== null && card.sourceKey.startsWith("agent:") && card.sourceKey !== key) {
+		throw new BoardError(`card #${cardId} already tracks ${card.sourceKey}`);
+	}
+	return card;
+}
+
+/** Read-only bindability check: applies the same refusals as `bindAgentCard` and returns the card's current status. */
+export function checkBindable(db: TxDb, cardId: number, bot: string, name: string): CardStatus {
+	return requireBindableCard(db, cardId, bot, name).status;
+}
+
+/** Binds an existing card to `(bot, name)` inside the caller's transaction, superseding any earlier card and optionally activating to `working`. */
+export function bindAgentCard(
+	db: TxDb,
+	author: string,
+	cardId: number,
+	bot: string,
+	name: string,
+	opts: { activate: boolean },
+	at = new Date().toISOString(),
+): { id: number; outcome: "bound" | "already"; status: CardStatus; superseded?: number } {
+	const card = requireBindableCard(db, cardId, bot, name);
+	const key = `agent:${bot}:${name}`;
+	const prev = agentCardFor(db, bot, name);
+	let superseded: number | undefined;
+	if (prev && prev.id !== card.id) {
+		if (LIVE_STATUSES[prev.status]) {
+			if (prev.sourceKey === key) {
+				db.prepare("UPDATE board_cards SET status = 'dismissed', source_key = NULL, updated_at = ? WHERE id = ?").run(at, prev.id);
+			} else {
+				db.prepare("UPDATE board_cards SET status = 'dismissed', updated_at = ? WHERE id = ?").run(at, prev.id);
+			}
+			const prevTargets = wakeTargets(author, [prev.owner, ...prev.watchers]);
+			insertEvent(db, { cardId: prev.id, kind: "status", actor: author, commentId: null, payload: { status: [prev.status, "dismissed"] } }, prevTargets, at);
+			const cm = db
+				.prepare("INSERT INTO board_comments (card_id, author, body, mentions, created_at) VALUES (?, ?, ?, '[]', ?)")
+				.run(prev.id, author, `superseded by #${card.id}`, at) as { lastInsertRowid: number | bigint };
+			insertEvent(db, { cardId: prev.id, kind: "comment", actor: author, commentId: Number(cm.lastInsertRowid), payload: {} }, prevTargets, at);
+			superseded = prev.id;
+		} else if (prev.sourceKey === key) {
+			db.prepare("UPDATE board_cards SET source_key = NULL WHERE id = ?").run(prev.id);
+		}
+	}
+
+	const already = card.owner === bot && card.agentName === name && card.sourceKey !== null && !(prev && prev.id !== card.id);
+	if (!already) {
+		const nextSourceKey = card.sourceKey === null ? key : card.sourceKey;
+		db.prepare("UPDATE board_cards SET source_key = ?, agent_name = ?, owner = ?, updated_at = ? WHERE id = ?").run(nextSourceKey, name, bot, at, card.id);
+	}
+
+	let status: CardStatus = card.status;
+	if (opts.activate && (card.status === "open" || card.status === "waiting" || card.status === "done")) {
+		status = "working";
+		db.prepare("UPDATE board_cards SET status = 'working', updated_at = ? WHERE id = ?").run(at, card.id);
+		insertEvent(
+			db,
+			{ cardId: card.id, kind: "status", actor: author, commentId: null, payload: { status: [card.status, "working"] } },
+			wakeTargets(author, [bot, ...card.watchers]),
+			at,
+		);
+	}
+
+	return { id: card.id, outcome: already ? "already" : "bound", status, ...(superseded !== undefined ? { superseded } : {}) };
+}
+
+/** Updates an agent card's status by id inside the caller's transaction with one `status` event; returns false when unchanged. */
+export function setAgentCardStatus(
+	db: TxDb,
+	author: string,
+	cardId: number,
+	status: "open" | "working" | "done",
+	at = new Date().toISOString(),
+): boolean {
+	if (status !== "open" && status !== "working" && status !== "done") throw new BoardError(`invalid agent card status ${status}`);
+	const current = cardById(db, cardId);
+	if (current.status === status) return false;
+	db.prepare("UPDATE board_cards SET status = ?, updated_at = ? WHERE id = ?").run(status, at, current.id);
+	insertEvent(
+		db,
+		{ cardId: current.id, kind: "status", actor: author, commentId: null, payload: { status: [current.status, status] } },
+		wakeTargets(author, [current.owner, ...current.watchers]),
+		at,
+	);
+	return true;
+}
+
+/** Appends a system comment + wake event on the card holding `sourceKey`; returns undefined when missing or deduplicated. */
+export function addSystemComment(
+	db: TxDb,
+	author: string,
+	sourceKey: string,
+	body: string,
+	opts?: { dedup?: boolean },
+	at = new Date().toISOString(),
+): number | undefined {
+	if (!body.trim()) throw new BoardError("comment body is empty");
+	const card = cardBySource(db, sourceKey);
+	if (!card) return undefined;
+	if (opts?.dedup && db.prepare("SELECT 1 FROM board_comments WHERE card_id = ? AND body = ? LIMIT 1").get(card.id, body) !== undefined) {
+		return undefined;
+	}
+	const res = db
+		.prepare("INSERT INTO board_comments (card_id, author, body, mentions, created_at) VALUES (?, ?, ?, '[]', ?)")
+		.run(card.id, author, body, at) as { lastInsertRowid: number | bigint };
+	const commentId = Number(res.lastInsertRowid);
+	insertEvent(
+		db,
+		{ cardId: card.id, kind: "comment", actor: author, commentId, payload: {} },
+		wakeTargets(author, [card.owner, ...card.watchers]),
+		at,
+	);
+	return commentId;
+}
+
+export interface OpenCardSummary {
+	id: number;
+	status: CardStatus;
+	kind: CardKind;
+	title: string;
+	updatedAt: string;
+}
+
+/** Lists `open` and `waiting` cards owned by `bot` or unowned, newest first. Read-only safe on v3 DBs. */
+export function openCardsFor(db: TxDb, bot: string): OpenCardSummary[] {
+	const rows = db
+		.prepare(
+			"SELECT id, status, kind, title, updated_at FROM board_cards WHERE status IN ('open', 'waiting') AND (owner = ? OR owner IS NULL) ORDER BY updated_at DESC, id DESC",
+		)
+		.all(bot) as Row[];
+	return rows.map((row) => ({
+		id: Number(row.id),
+		status: row.status as CardStatus,
+		kind: row.kind as CardKind,
+		title: row.title,
+		updatedAt: row.updated_at,
+	}));
 }
 
 export function createCard(
