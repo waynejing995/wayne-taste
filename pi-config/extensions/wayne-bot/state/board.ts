@@ -796,7 +796,8 @@ export interface PrShownSnapshot {
 
 /**
  * The one `pr_watches` row shown for `(repo, number)`, across all bots. Lifecycle is the `pr_state` of the newest
- * synced row with a non-null `pr_state`: MERGED or CLOSED selects that row, so a sparse merged poll closes the card
+ * synced row with a non-null `pr_state` (on a `synced_at` tie, MERGED or CLOSED wins: a PR never reopens from merged):
+ * MERGED or CLOSED selects that row, so a sparse merged poll closes the card
  * a rich open row holds open. Otherwise the richest row whose `pr_state` is NULL or not MERGED/CLOSED is shown — a
  * terminal row never overrides a newer OPEN row. With no non-null `pr_state`, the richest row is shown. The card
  * `pr:<repo>#<n>` is global, so every reader and writer of its state goes through this one selection.
@@ -805,7 +806,7 @@ export function prSnapshotFor(db: TxDb, repo: string, number: number): PrShownSn
 	const cols = "pr_state, ci_state, review_verdict, head_sha, owner, bot_slug, synced_at";
 	const lifecycle = db
 		.prepare(
-			`SELECT ${cols} FROM pr_watches WHERE repo = ? AND number = ? AND pr_state IS NOT NULL AND synced_at IS NOT NULL ORDER BY synced_at DESC, bot_slug LIMIT 1`,
+			`SELECT ${cols} FROM pr_watches WHERE repo = ? AND number = ? AND pr_state IS NOT NULL AND synced_at IS NOT NULL ORDER BY synced_at DESC, pr_state IN ('MERGED', 'CLOSED') DESC, bot_slug LIMIT 1`,
 		)
 		.get(repo, number) as Row | undefined;
 	const terminal = lifecycle?.pr_state === "MERGED" || lifecycle?.pr_state === "CLOSED";
