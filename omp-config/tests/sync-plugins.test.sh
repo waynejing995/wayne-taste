@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# U26 (S19) & U39: omp-config/sync.sh installs m365 and wayne-bot plugins and retires
-# the pi-ext-teams and pi-ext-outlook plugins m365 replaced.
+# U26 (S19), U39 and U31 (S31): omp-config/sync.sh installs m365 and wayne-bot
+# plugins, retires the pi-ext-teams and pi-ext-outlook plugins m365 replaced, and
+# links the wb CLI onto PATH.
 #
 # Every case runs the real script with a temporary HOME and a fixture checkout built
 # under $TMP: two packages, pi-config/extensions/m365 ({"name":"pi-ext-m365"}) and
@@ -80,12 +81,14 @@ run_sync() {
     bash "$SYNC" "$@" >"$log" 2>&1
 }
 
-# The fixture checkout: both plugin packages, plus the global-rules file the script
-# links first. Both start without node_modules, so a real run reaches the npm stub.
+# The fixture checkout: both plugin packages, the wb CLI the script links onto PATH,
+# plus the global-rules file the script links first. Both packages start without
+# node_modules, so a real run reaches the npm stub.
 FIX="$TMP/fixture"
-mkdir -p "$FIX/pi-config/extensions/m365" "$FIX/pi-config/extensions/wayne-bot"
+mkdir -p "$FIX/pi-config/extensions/m365" "$FIX/pi-config/extensions/wayne-bot/bin"
 echo '{"name":"pi-ext-m365"}' > "$FIX/pi-config/extensions/m365/package.json"
 echo '{"name":"pi-ext-wayne-bot"}' > "$FIX/pi-config/extensions/wayne-bot/package.json"
+: > "$FIX/pi-config/extensions/wayne-bot/bin/wb"
 : > "$FIX/CLAUDE.md"
 
 # A. The lock holds a disabled unrelated plugin and settings. Two runs link both
@@ -255,6 +258,23 @@ expect "I: RETIRE printed for the stale pi-ext-outlook lock key" \
   log_has "$TMP/i1.log" "RETIRE pi-ext-outlook from $LOCK_I"
 expect "I: the lock keeps pi-ext-m365 and pi-ext-wayne-bot" \
   lock_is "$LOCK_I" '{"plugins":{"pi-ext-m365":{"enabledFeatures":null,"enabled":true},"pi-ext-wayne-bot":{"enabledFeatures":null,"enabled":true}},"settings":{}}'
+
+# J. U31 (S31): the wb CLI lands on PATH. A fresh home's dry-run prints the WOULD
+#    line and creates nothing; the real run then links ~/.local/bin/wb at the
+#    checkout's bin/wb.
+HOME_J="$TMP/home-j"
+mkdir -p "$HOME_J"
+find "$HOME_J" | sort > "$TMP/j-before.txt"
+run_sync "$HOME_J" "$TMP/j1.log" "$FIX" --dry-run
+find "$HOME_J" | sort > "$TMP/j-after.txt"
+expect "J: dry-run WOULD link wb onto PATH" \
+  log_has "$TMP/j1.log" "WOULD ln -sfn $FIX/pi-config/extensions/wayne-bot/bin/wb $HOME_J/.local/bin/wb"
+expect "J: dry-run creates nothing" cmp -s "$TMP/j-before.txt" "$TMP/j-after.txt"
+run_sync "$HOME_J" "$TMP/j2.log" "$FIX"
+expect "J: real run prints no ERROR" log_lacks "$TMP/j2.log" "ERROR:"
+expect "J: wb link points at the checkout's bin/wb" \
+  bash -c '[ -L "$1" ] && [ "$(readlink -f -- "$1")" = "$(readlink -f -- "$2")" ]' _ \
+  "$HOME_J/.local/bin/wb" "$FIX/pi-config/extensions/wayne-bot/bin/wb"
 
 echo
 if [ "$FAILS" -eq 0 ]; then

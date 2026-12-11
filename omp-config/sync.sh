@@ -15,6 +15,7 @@
 #   ~/.omp/plugins/node_modules/pi-ext-wayne-bot -> pi-config/extensions/wayne-bot
 #   ~/.omp/plugins/node_modules/pi-ext-{teams,outlook}  retired: symlink removed (see Plugins)
 #   ~/.omp/plugins/omp-plugins.lock.json  enabled entry merged per plugin (not a link)
+#   ~/.local/bin/wb -> pi-config/extensions/wayne-bot/bin/wb (wb CLI on PATH)
 #
 # omp's agent discovery accepts symlinked agent files
 # (pi-coding-agent/src/task/discovery.ts tests
@@ -226,6 +227,9 @@ for plugin_dir in m365 wayne-bot; do
     enable_plugin "$plugin_name"
   fi
 done
+
+# The wb CLI goes on PATH: one symlink in ~/.local/bin, no copy.
+link_one "${SKILLS_ROOT}/pi-config/extensions/wayne-bot/bin/wb" "${HOME}/.local/bin/wb"
 
 echo
 echo "Done with ${ISSUES} omp-config issue(s). All possible syncs were attempted."
