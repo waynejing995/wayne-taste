@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { getCursor, putCursor } from "../../state/cursors.ts";
 import { assertNoStrayRuntime, ensureBotImported } from "../../state/legacy-import.ts";
 import { rowsWithKeyPrefix, readLive, withRows } from "../../state/rows.ts";
+import type { CardStatus } from "../../state/board.ts";
 import { listAgentWatches, putAgentWatch, removeAgentWatch, replaceAgentWatches } from "../../state/watches.ts";
 import { addEvent, clean, InboxError, stamp, supersedeSession, withLock, withRulesLock, type AddEvent, type Row } from "./ledger.ts";
 import { agentOf, phaseOf, runProbe, type Probe } from "./probe.ts";
@@ -50,7 +51,7 @@ export function writeAgents(store: InboxStore, agents: AgentEntry[]): void {
  */
 export async function addAgent(
 	store: InboxStore,
-	a: { name: string; mux: string; pane: string; host?: string; result?: string; goal?: string; thread?: string; row?: string; then?: string },
+	a: { name: string; mux: string; pane: string; host?: string; result?: string; goal?: string; thread?: string; row?: string; then?: string; card?: number },
 	probe: (a: AgentEntry, want: boolean, events: boolean) => Promise<Probe> = (entry, want, events) => runProbe(store, entry, want, events),
 ): Promise<string> {
 	if (!MUXES.includes(a.mux)) throw new InboxError(`--mux must be one of ${MUXES.join(", ")}`);
@@ -70,13 +71,16 @@ export async function addAgent(
 	const phase = phaseOf(p);
 	// Under the rules lock, so the plan is armed only for the entry that is written, and a racing add of the same
 	// name cannot cancel a plan it did not replace.
-	const { plan, old } = withRulesLock(store, () => {
+	const { plan, old, bindResult } = withRulesLock(store, () => {
 		const agents = readAgents(store);
 		const old = agents.find((e) => e.name === a.name);
-		const write = () => putAgentWatch(store, entry, { append: true });
+		let bindResult: { cardId?: number; status?: CardStatus; bindError?: string } = {};
+		const write = () => {
+			bindResult = putAgentWatch(store, entry, { append: true, ...(a.card !== undefined ? { card: a.card } : {}) });
+		};
 		if (a.row === undefined) {
 			write();
-			return { plan: "no plan armed", old };
+			return { plan: "no plan armed", old, bindResult };
 		}
 		// The entry and its plan change together: see addThen's `commit`.
 		const plan = addThen(store, a.row, `agent-result:${a.name}`, a.then!, { baseline: p.rhash ? { version: p.rhash } : undefined, replace: true }, () => {
@@ -86,7 +90,7 @@ export async function addAgent(
 				else removeAgentWatch(store, a.name);
 			};
 		});
-		return { plan, old };
+		return { plan, old, bindResult };
 	});
 	// After the rules lock is released: the tailer takes the record's lock first and the rules lock inside it.
 	await updateObserved(store, (state) => {
@@ -101,12 +105,21 @@ export async function addAgent(
 		state.watches[a.name] = next;
 	});
 	const events = p.events ?? 0;
+	const cardLines: string[] = [];
+	if (a.card !== undefined) {
+		if (bindResult.bindError !== undefined) {
+			process.stderr.write(`card: #${a.card} not bound: ${bindResult.bindError}\n`);
+		} else if (bindResult.status !== undefined) {
+			cardLines.push(`card: #${a.card} ${bindResult.status} (agent:${store.slug}:${a.name})`);
+		}
+	}
 	return [
 		`watching ${a.name}: ${where}`,
 		agent ? `agent pid ${agent.pid}, session ${agent.session || "none (no omp session file)"}, phase ${phase}` : `agent process unknown (${entry.mux} does not say), phase ${phase}`,
 		p.rfile ? `RESULT ${p.rfile}, status ${p.rstatus || "none"}, version ${p.rhash}` : "RESULT none",
 		`reporter events of this session on ${entry.host}: ${events}${events ? "" : " (no reporter has written for it: only the probe watches it)"}`,
 		plan,
+		...cardLines,
 	].join("\n");
 }
 

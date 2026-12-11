@@ -190,8 +190,8 @@ function rowToComment(row: Row): Comment {
 	};
 }
 
-function readCard(db: DatabaseSync, id: number): Card {
-	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE id = ?`).get(id);
+function readCard(db: TxDb, id: number): Card {
+	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE id = ?`).get(id) as Row | undefined | null;
 	if (!row) throw new BoardError(`no card #${id}`);
 	return rowToCard(row);
 }
@@ -631,8 +631,9 @@ export function createCard(
 	}
 }
 
-export function updateCard(
-	db: DatabaseSync,
+/** Runs `updateCard` inside the caller's transaction. */
+export function updateCardTx(
+	db: TxDb,
 	bots: ReadonlySet<string>,
 	author: string,
 	id: number,
@@ -657,78 +658,86 @@ export function updateCard(
 		input.owner === undefined || input.owner === null || input.owner === "" ? (input.owner === undefined ? undefined : null) : requireBot(bots, input.owner, "owner");
 	const watchersInput = input.watchers === undefined ? undefined : requireWatchers(bots, input.watchers);
 	const now = new Date().toISOString();
-	/* Everything below reads and computes inside the write lock: a writer queued on busy_timeout
-	 * must diff against the state it locks, or it silently undoes the writer that committed before it. */
-	db.exec("BEGIN IMMEDIATE");
-	try {
-		const current = readCard(db, id);
-		const title = input.title ?? current.title;
-		const status = statusInput ?? current.status;
-		const owner = ownerInput === undefined ? current.owner : ownerInput;
-		const watchers = watchersInput === undefined ? current.watchers : watchersInput;
-		const links = input.links ?? current.links;
-		const summary = input.summary ?? current.summary;
-		const kind = kindInput ?? current.kind;
-		const agentName = agentInput === undefined ? current.agentName : agentInput;
-		const prRef = prInput === undefined ? current.prRef : prInput;
+	const current = readCard(db, id);
+	const title = input.title ?? current.title;
+	const status = statusInput ?? current.status;
+	const owner = ownerInput === undefined ? current.owner : ownerInput;
+	const watchers = watchersInput === undefined ? current.watchers : watchersInput;
+	const links = input.links ?? current.links;
+	const summary = input.summary ?? current.summary;
+	const kind = kindInput ?? current.kind;
+	const agentName = agentInput === undefined ? current.agentName : agentInput;
+	const prRef = prInput === undefined ? current.prRef : prInput;
 
-		const ownerChanged = owner !== current.owner;
-		const statusChanged = status !== current.status;
-		const quietChanged =
-			title !== current.title ||
-			JSON.stringify(links) !== JSON.stringify(current.links) ||
-			summary !== current.summary ||
-			JSON.stringify(watchers) !== JSON.stringify(current.watchers) ||
-			kind !== current.kind ||
-			agentName !== current.agentName ||
-			prRef !== current.prRef;
-		if (!ownerChanged && !statusChanged && !quietChanged) {
-			db.exec("COMMIT");
-			return { result: current, eventId: null, targets: [], ignoredMentions: [] };
-		}
-
-		let eventKind: EventKind | null = null;
-		let payload: Record<string, unknown> = {};
-		if (ownerChanged) {
-			eventKind = "assigned";
-			payload = { owner: [current.owner, owner], ...(statusChanged ? { status: [current.status, status] } : {}) };
-		} else if (statusChanged) {
-			eventKind = "status";
-			payload = { status: [current.status, status] };
-		}
-		const targets = wakeTargets(author, [owner, ...watchers]);
-		db.prepare(
-			"UPDATE board_cards SET title = ?, status = ?, owner = ?, watchers = ?, links = ?, summary = ?, updated_at = ?, kind = ?, agent_name = ?, pr_ref = ? WHERE id = ?",
-		).run(title, status, owner, JSON.stringify(watchers), JSON.stringify(links), summary, now, kind, agentName, prRef, id);
-		const eventId = eventKind === null ? null : insertEvent(db, { cardId: id, kind: eventKind, actor: author, commentId: null, payload }, targets, now);
-		db.exec("COMMIT");
-		return { result: readCard(db, id), eventId, targets, ignoredMentions: [] };
-	} catch (e) {
-		db.exec("ROLLBACK");
-		throw e;
+	const ownerChanged = owner !== current.owner;
+	const statusChanged = status !== current.status;
+	const quietChanged =
+		title !== current.title ||
+		JSON.stringify(links) !== JSON.stringify(current.links) ||
+		summary !== current.summary ||
+		JSON.stringify(watchers) !== JSON.stringify(current.watchers) ||
+		kind !== current.kind ||
+		agentName !== current.agentName ||
+		prRef !== current.prRef;
+	if (!ownerChanged && !statusChanged && !quietChanged) {
+		return { result: current, eventId: null, targets: [], ignoredMentions: [] };
 	}
+
+	let eventKind: EventKind | null = null;
+	let payload: Record<string, unknown> = {};
+	if (ownerChanged) {
+		eventKind = "assigned";
+		payload = { owner: [current.owner, owner], ...(statusChanged ? { status: [current.status, status] } : {}) };
+	} else if (statusChanged) {
+		eventKind = "status";
+		payload = { status: [current.status, status] };
+	}
+	const targets = wakeTargets(author, [owner, ...watchers]);
+	db.prepare(
+		"UPDATE board_cards SET title = ?, status = ?, owner = ?, watchers = ?, links = ?, summary = ?, updated_at = ?, kind = ?, agent_name = ?, pr_ref = ? WHERE id = ?",
+	).run(title, status, owner, JSON.stringify(watchers), JSON.stringify(links), summary, now, kind, agentName, prRef, id);
+	const eventId = eventKind === null ? null : insertEvent(db, { cardId: id, kind: eventKind, actor: author, commentId: null, payload }, targets, now);
+	return { result: readCard(db, id), eventId, targets, ignoredMentions: [] };
 }
 
-export function addComment(db: DatabaseSync, bots: ReadonlySet<string>, author: string, cardId: number, body: string): Change<Comment> {
+export function updateCard(
+	db: DatabaseSync,
+	bots: ReadonlySet<string>,
+	author: string,
+	id: number,
+	input: {
+		title?: string;
+		status?: CardStatus;
+		owner?: string | null;
+		watchers?: string[];
+		links?: string[];
+		summary?: string;
+		kind?: CardKind;
+		agentName?: string | null;
+		prRef?: string | null;
+	},
+): Change<Card> {
+	return inImmediate(db, () => updateCardTx(db, bots, author, id, input));
+}
+
+/** Runs `addComment` inside the caller's transaction. */
+export function addCommentTx(db: TxDb, bots: ReadonlySet<string>, author: string, cardId: number, body: string): Change<Comment> {
 	if (!body.trim()) throw new BoardError("comment body is empty");
 	const { mentions, ignored } = extractMentions(body, bots);
 	const now = new Date().toISOString();
-	db.exec("BEGIN IMMEDIATE");
-	try {
-		const card = readCard(db, cardId);
-		const targets = wakeTargets(author, [card.owner, ...card.watchers, ...mentions]);
-		const res = db
-			.prepare("INSERT INTO board_comments (card_id, author, body, mentions, created_at) VALUES (?, ?, ?, ?, ?)")
-			.run(cardId, author, body, JSON.stringify(mentions), now);
-		const commentId = Number(res.lastInsertRowid);
-		const eventId = insertEvent(db, { cardId, kind: "comment", actor: author, commentId, payload: {} }, targets, now);
-		db.exec("COMMIT");
-		const comment: Comment = { id: commentId, cardId, author, body, mentions, createdAt: now };
-		return { result: comment, eventId, targets, ignoredMentions: ignored };
-	} catch (e) {
-		db.exec("ROLLBACK");
-		throw e;
-	}
+	const card = readCard(db, cardId);
+	const targets = wakeTargets(author, [card.owner, ...card.watchers, ...mentions]);
+	const res = db
+		.prepare("INSERT INTO board_comments (card_id, author, body, mentions, created_at) VALUES (?, ?, ?, ?, ?)")
+		.run(cardId, author, body, JSON.stringify(mentions), now);
+	const commentId = Number(res.lastInsertRowid);
+	const eventId = insertEvent(db, { cardId, kind: "comment", actor: author, commentId, payload: {} }, targets, now);
+	const comment: Comment = { id: commentId, cardId, author, body, mentions, createdAt: now };
+	return { result: comment, eventId, targets, ignoredMentions: ignored };
+}
+
+export function addComment(db: DatabaseSync, bots: ReadonlySet<string>, author: string, cardId: number, body: string): Change<Comment> {
+	return inImmediate(db, () => addCommentTx(db, bots, author, cardId, body));
 }
 
 export function listCards(db: DatabaseSync, filter: { status?: CardStatus; owner?: string; kind?: CardKind; all?: boolean }): Card[] {

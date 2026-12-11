@@ -8,6 +8,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { addAgent, type AgentEntry, MUXES, readAgents } from "./agents.ts";
+import { checkBindable, type CardStatus } from "../../state/board.ts";
+import { inboxErrors, withRead } from "../../state/db.ts";
 import { readLive } from "../../state/rows.ts";
 import { InboxError, recordDirect, STATES } from "./ledger.ts";
 import { runProbe, type Probe } from "./probe.ts";
@@ -67,6 +69,7 @@ export interface DispatchOpts {
 	host?: string;
 	window?: string;
 	goal?: string;
+	card?: number;
 	ui?: boolean;
 	dryRun?: boolean;
 	template?: string;
@@ -76,7 +79,7 @@ export interface DispatchOpts {
 export interface DispatchDeps {
 	exec(argv: string[]): Promise<string>;
 	probe(a: AgentEntry, want?: boolean, events?: boolean): Promise<Probe>;
-	register(a: { name: string; mux: string; pane: string; host?: string; result?: string; goal?: string; thread?: string; row?: string; then?: string }): Promise<string>;
+	register(a: { name: string; mux: string; pane: string; host?: string; result?: string; goal?: string; thread?: string; row?: string; then?: string; card?: number }): Promise<string>;
 	sleep(ms: number): Promise<void>;
 	now(): number;
 }
@@ -324,13 +327,19 @@ function flagProblems(o: DispatchOpts, template: string): string[] {
 	return problems;
 }
 
-/** Refuse before any side effect: a name already watched, or a row that is not live. */
-function preflight(store: InboxStore, name: string, row: string): void {
+/** Refuse before any side effect: a name already watched, a row that is not live, or an unbindable card. */
+function preflight(store: InboxStore, name: string, row: string, card?: number): CardStatus | undefined {
 	if (readAgents(store).some((a) => a.name === name)) throw new InboxError(`${name} is already watched: close it first (inbox agent close ${name})`);
 	if (row !== "auto") {
 		const live = readLive(store).some((r) => r.id === row && STATES.includes(r.state));
 		if (!live) throw new InboxError(`row ${row} is not a live ledger row (inbox ls)`);
 	}
+	if (card === undefined) return undefined;
+	return inboxErrors(() => {
+		const status = withRead(store.root, undefined, (db) => checkBindable(db, card, store.slug, name), { busyTimeoutMs: store.busyTimeoutMs });
+		if (status === undefined) throw new InboxError(`no card #${card}`);
+		return status;
+	});
 }
 
 /** One shell command: the directory must exist; the run directory is made and the brief written into it. */
@@ -338,8 +347,8 @@ function stageScript(cwd: string, dir: string, file: string, content: string): s
 	return `test -d ${shq(cwd)} || { echo ${shq(`no such directory: ${cwd}`)} >&2; exit 1; } && mkdir -p ${shq(dir)} && printf %s ${shq(content)} > ${shq(file)}`;
 }
 
-function manualRegister(e: { name: string; mux: string; pane: string; host: string; result: string; goal: string; row: string; then: string }): string {
-	return `inbox agent add ${e.name} --mux ${e.mux} --pane ${shq(e.pane)} --host ${e.host} --row ${e.row} --then ${shq(e.then)} --result ${shq(e.result)} --goal ${shq(e.goal)}`;
+function manualRegister(e: { name: string; mux: string; pane: string; host: string; result: string; goal: string; row: string; then: string; card?: number }): string {
+	return `inbox agent add ${e.name} --mux ${e.mux} --pane ${shq(e.pane)} --host ${e.host} --row ${e.row} --then ${shq(e.then)} --result ${shq(e.result)} --goal ${shq(e.goal)}${e.card !== undefined ? ` --card ${e.card}` : ""}`;
 }
 
 function killCommand(mux: string, name: string, pane: string, host: string): string {
@@ -397,13 +406,14 @@ export async function dispatch(store: InboxStore, o: DispatchOpts, deps: Dispatc
 	const plan = launchPlan(o.mux, { name, cwd: o.cwd, result: o.result, brief: staged });
 	const windowPlan = o.window === undefined ? [] : [["tern", "move", PANE_SLOT, "window", o.window, "--json"], ["tern", "kill", "session", name]];
 	const startupS = o.startupTimeout ?? DEFAULT_STARTUP_S;
-	const registerLine = (pane: string) => manualRegister({ name, mux: o.mux, pane, host, result: o.result, goal, row, then });
-	preflight(store, name, row);
+	const registerLine = (pane: string) => manualRegister({ name, mux: o.mux, pane, host, result: o.result, goal, row, then, card: o.card });
+	const cardStatus = preflight(store, name, row, o.card);
 
 	if (o.dryRun)
 		return [
 			`stage: ${onHost(host, staging).map(shq).join(" ")}`,
 			...(row === "auto" ? [`would create row: dispatch do ${name} — ${goal} (${o.brief})`] : []),
+			...(cardStatus !== undefined ? [`would bind card #${o.card} (${cardStatus} -> working)`] : []),
 			...plan.map((step) => `launch: ${onHost(host, step).map(shq).join(" ")}`),
 			`register: ${row === "auto" ? registerLine(PANE_SLOT).replace("--row auto", "--row <new-row-id>") : registerLine(PANE_SLOT)}`,
 			...windowPlan.map((step) => `window: ${onHost(host, step).map(shq).join(" ")}`),
@@ -427,7 +437,7 @@ export async function dispatch(store: InboxStore, o: DispatchOpts, deps: Dispatc
 				[`${name} shows no agent on ${o.mux} pane ${pane} (${host}) after ${startupS}s; nothing registered.`, ...(up.last !== undefined ? [`last probe error: ${msg(up.last)}`] : [])].join("\n"),
 			);
 		try {
-			report = await deps.register({ name, mux: o.mux, pane, host, result: o.result, goal, row, then });
+			report = await deps.register({ name, mux: o.mux, pane, host, result: o.result, goal, row, then, ...(o.card !== undefined ? { card: o.card } : {}) });
 		} catch (e) {
 			throw new InboxError(`registering ${name} failed: ${msg(e)}`);
 		}

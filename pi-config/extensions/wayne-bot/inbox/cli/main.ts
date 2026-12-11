@@ -6,6 +6,8 @@
 import * as fs from "node:fs";
 import { BotConfigError, BotNotFound } from "../../bots/registry.ts";
 import { deleteScheduleState, patchRunState, type RunState } from "../../state/schedule.ts";
+import { checkBindable } from "../../state/board.ts";
+import { inboxErrors, withRead } from "../../state/db.ts";
 import { doneHint, listHints, putHint } from "../../state/hints.ts";
 import { listPrWatches, unwatchPr, watchPr } from "../../state/watches.ts";
 import { addAgent, closeAgent, listAgents, MUXES, readAgents, recordAgentRow } from "./agents.ts";
@@ -25,6 +27,12 @@ import type * as BoardModule from "pi-ext-m365/board";
 import type { BoardClient, BoardStatus } from "pi-ext-m365/board";
 
 type BoardMod = typeof BoardModule;
+
+function cardOpt(value: string | undefined): number | undefined {
+	if (value === undefined) return undefined;
+	if (!/^[1-9][0-9]*$/.test(value)) throw new InboxError("--card must be a positive whole number");
+	return Number(value);
+}
 
 function minutes(value: string, flag: string): number {
 	const n = Number(value);
@@ -230,8 +238,18 @@ const COMMANDS: Record<string, Command> = {
 			result: { default: "", help: "the file the session writes its RESULT to" },
 			goal: { default: "", help: "one line: what it was asked to do" },
 			thread: { default: "", help: "the personal-channel thread its progress goes to (a root message id); default: the thread bound to agent:<name>, else a new one" },
+			card: { help: "existing board card id to bind to this watch" },
 		},
-		run: (p, store) => addAgent(store, { name: p.args[0], mux: p.opts.mux!, pane: p.opts.pane!, row: p.opts.row, then: p.opts.then, host: p.opts.host, result: p.opts.result, goal: p.opts.goal, thread: p.opts.thread || undefined }),
+		run: (p, store) => {
+			const card = cardOpt(p.opts.card);
+			if (card !== undefined) {
+				inboxErrors(() => {
+					const status = withRead(store.root, undefined, (db) => checkBindable(db, card, store.slug, p.args[0]), { busyTimeoutMs: store.busyTimeoutMs });
+					if (status === undefined) throw new InboxError(`no card #${card}`);
+				});
+			}
+			return addAgent(store, { name: p.args[0], mux: p.opts.mux!, pane: p.opts.pane!, row: p.opts.row, then: p.opts.then, host: p.opts.host, result: p.opts.result, goal: p.opts.goal, thread: p.opts.thread || undefined, card });
+		},
 	},
 	"agent close": {
 		help: "End a watch. Without --ack it probes the session, prints its state, RESULT and open thens, and closes nothing; with --ack it closes a gone session and marks a live idle one for removal once its pane is gone.",
@@ -256,6 +274,7 @@ const COMMANDS: Record<string, Command> = {
 			host: { default: "local", help: "local, or the ssh host the mux runs on" },
 			window: { help: "tern window key to move the launched pane into" },
 			goal: { default: "", help: "one line; default: the brief's Goal:" },
+			card: { help: "existing board card id to bind to this session" },
 			ui: { flag: true, help: "the brief must carry the UI flow" },
 			"dry-run": { flag: true, help: "print row creation and staging, launch, window and register commands; run nothing" },
 			template: { default: "", help: "the task-prompt template (default: the repository's _shared/task-prompt.md)" },
@@ -273,6 +292,7 @@ const COMMANDS: Record<string, Command> = {
 				host: p.opts.host,
 				window: p.opts.window,
 				goal: p.opts.goal,
+				card: cardOpt(p.opts.card),
 				ui: !!p.flags.ui,
 				dryRun: !!p.flags["dry-run"],
 				template: p.opts.template || undefined,
