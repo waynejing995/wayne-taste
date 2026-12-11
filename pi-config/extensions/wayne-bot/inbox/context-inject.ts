@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { BotProfile } from "../bots/registry.ts";
+import { openCardsFor } from "../state/board.ts";
+import { withRead } from "../state/db.ts";
 import { ackHints, dueHints } from "../state/hints.ts";
 import { listAgentWatches, listPrWatches } from "../state/watches.ts";
 import { readFacts, type Fact } from "./cli/facts.ts";
@@ -17,11 +19,13 @@ const RULES_MAX_CHARS = 3200;
 const LINE_MAX_CHARS = 240;
 const WATCHES_MAX_CHARS = 800;
 const HINTS_MAX_CHARS = 2000;
+const CARDS_MAX_CHARS = 1200;
 
 export interface RenderedContext {
 	content: string;
 	rulesText: string;
 	watchesText: string;
+	cardsText: string;
 	hintsText: string;
 	rulesDigest?: string;
 	hints: Array<{ id: number; dueAt: string }>;
@@ -86,6 +90,30 @@ function renderWatches(store: InboxStore): string {
 	return capLines("Watches:", lines, WATCHES_MAX_CHARS, (kept, total) => `… ${kept} of ${total} watches shown`).text;
 }
 
+/** Open and waiting cards this bot owns or nobody owns, newest first. No board tables reads as none. */
+export function renderCards(store: InboxStore): string {
+	const cards = withRead(store.root, [], (db) => {
+		try {
+			return openCardsFor(db, store.slug);
+		} catch (e) {
+			const msg = e instanceof Error ? e.message : String(e);
+			if (/no such table/i.test(msg)) return [];
+			throw e;
+		}
+	}, { busyTimeoutMs: store.busyTimeoutMs });
+	if (cards.length === 0) return "";
+	const lines = cards.map((card) => {
+		const title = card.title.length > LINE_MAX_CHARS ? `${card.title.slice(0, LINE_MAX_CHARS - 1)}…` : card.title;
+		return `- #${card.id} [${card.status}/${card.kind}] ${title}`;
+	});
+	return capLines(
+		"Open Board cards:",
+		lines,
+		CARDS_MAX_CHARS,
+		(kept, total) => `… ${kept} of ${total} cards shown; wb board ls lists all`,
+	).text;
+}
+
 /** Renders the rules/watches digest and due hints sections for `store` at `now`. */
 export function renderContext(
 	store: InboxStore,
@@ -95,7 +123,9 @@ export function renderContext(
 ): RenderedContext | undefined {
 	const rulesText = renderDecisions(store, now);
 	const watchesText = renderWatches(store);
-	const combinedRules = [rulesText, watchesText].filter(Boolean).join("\n\n");
+	const cardsText = renderCards(store);
+	const cliLine = `Bot CLI: wb --bot ${store.slug} <noun> <verb> (wb --help lists all)`;
+	const combinedRules = [cliLine, rulesText, watchesText, cardsText].filter(Boolean).join("\n\n");
 	const digest = combinedRules ? createHash("sha256").update(combinedRules).digest("hex") : undefined;
 	const rulesChanged = digest !== undefined && digest !== lastDigest;
 
@@ -128,6 +158,7 @@ export function renderContext(
 		content,
 		rulesText,
 		watchesText,
+		cardsText,
 		hintsText,
 		...(rulesChanged ? { rulesDigest: digest } : {}),
 		hints: includedHints,

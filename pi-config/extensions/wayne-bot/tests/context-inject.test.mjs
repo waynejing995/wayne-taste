@@ -17,7 +17,8 @@ const { stateDbPath } = await jiti.import("../state/db.ts");
 const { upsertFact } = await jiti.import("../inbox/cli/facts.ts");
 const { putAgentWatch, watchPr } = await jiti.import("../state/watches.ts");
 const { dueHints, listHints, putHint } = await jiti.import("../state/hints.ts");
-const { contextInject, renderContext } = await jiti.import("../inbox/context-inject.ts");
+const { contextInject, renderCards, renderContext } = await jiti.import("../inbox/context-inject.ts");
+const { openBoard, createCard, updateCard } = await jiti.import("../state/board.ts");
 
 let failed = 0;
 async function check(label, fn) {
@@ -40,14 +41,26 @@ const DEFAULT_RULES = `github:
 schedule: []
 `;
 
-function freshBot(slug, rules = DEFAULT_RULES) {
-	const bot = makeBot(ROOT, slug);
+function freshBot(slug, rules = DEFAULT_RULES, root = ROOT) {
+	const bot = makeBot(root, slug);
 	mkdirSync(bot.inbox, { recursive: true });
 	writeFileSync(join(bot.inbox, "rules.yaml"), rules);
 	return {
 		profile: { id: `${slug}-id`, slug, name: slug, home: bot.home, inbox: bot.inbox, enabled: true },
-		store: openStore(bot.inbox, slug, ROOT),
+		store: openStore(bot.inbox, slug, root),
 	};
+}
+
+const BOTS = new Set(["alpha", "beta"]);
+
+function withBoard(store, fn) {
+	const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: true });
+	if (!db) throw new Error("openBoard(create) returned undefined");
+	try {
+		return fn(db);
+	} finally {
+		db.close();
+	}
 }
 
 function makeFakePi(getBot) {
@@ -350,6 +363,86 @@ try {
 		}
 		ok(warns.some((w) => /^wayne-bot context: u25-end-locked: .*locked/.test(w)), `expected a lock warning, got ${JSON.stringify(warns)}`);
 		strictEqual(listHints(store).length, 1, "the hint stays unacked after a failed ack");
+	});
+
+	await check("U23: digest names wb --bot alpha and lists alpha-owned open and unowned waiting cards newest first", () => {
+		const { store } = freshBot("alpha");
+		const ids = withBoard(store, (db) => {
+			const owned = createCard(db, BOTS, "alpha", { title: "Owned open", owner: "alpha", kind: "work" }).result;
+			const unowned = createCard(db, BOTS, "alpha", { title: "Unowned waiting", status: "waiting", kind: "decision" }).result;
+			createCard(db, BOTS, "alpha", { title: "Beta owned", owner: "beta", status: "open" });
+			createCard(db, BOTS, "alpha", { title: "Still working", owner: "alpha", status: "working" });
+			createCard(db, BOTS, "alpha", { title: "Already done", owner: "alpha", status: "done" });
+			createCard(db, BOTS, "alpha", { title: "Dismissed one", owner: "alpha", status: "dismissed" });
+			return { owned: owned.id, unowned: unowned.id };
+		});
+		const res = renderContext(store, new Date(2026, 11, 10, 12, 0), undefined);
+		ok(res);
+		strictEqual(res.content.split("\n")[0], "Bot CLI: wb --bot alpha <noun> <verb> (wb --help lists all)");
+		match(res.content, /Bot CLI: wb --bot alpha/);
+		match(res.cardsText, /^Open Board cards:\n/);
+		const cardLines = res.cardsText.split("\n").filter((l) => l.startsWith("- #"));
+		deepStrictEqual(cardLines, [
+			`- #${ids.unowned} [waiting/decision] Unowned waiting`,
+			`- #${ids.owned} [open/work] Owned open`,
+		]);
+		ok(!res.cardsText.includes("Beta owned"));
+		ok(!res.cardsText.includes("Still working"));
+		ok(!res.cardsText.includes("Already done"));
+		ok(!res.cardsText.includes("Dismissed one"));
+		ok(res.content.includes(res.cardsText));
+	});
+
+	await check("U24: renderCards caps 40 open cards with 60-char titles at 1200 chars", () => {
+		const { store } = freshBot("alpha", DEFAULT_RULES, join(ROOT, "u24-cards-root"));
+		withBoard(store, (db) => {
+			for (let i = 0; i < 40; i++) {
+				const pad = String(i).padStart(2, "0");
+				createCard(db, BOTS, "alpha", { title: `Card ${pad} ` + "t".repeat(52), owner: "alpha" });
+			}
+		});
+		const text = renderCards(store);
+		ok(text.length <= 1200, `cards section length ${text.length} > 1200`);
+		ok(text.startsWith("Open Board cards:\n- #"), text.slice(0, 40));
+		match(text, /… \d+ of 40 cards shown; wb board ls lists all$/);
+		const kept = Number(text.match(/… (\d+) of 40 cards shown/)[1]);
+		strictEqual(text.split("\n").filter((l) => l.startsWith("- #")).length, kept);
+		ok(kept > 0 && kept < 40, `expected a partial list, kept ${kept}`);
+	});
+
+	await check("U25: an unchanged board injects nothing; a card leaving the list, then a new open card, each re-injects", async () => {
+		const { profile, store } = freshBot("alpha");
+		const cardId = withBoard(store, (db) => createCard(db, BOTS, "alpha", { title: "Pick me up", owner: "alpha" }).result.id);
+		const branch = [];
+		const ctx = {
+			agent: { kind: "main" },
+			hasUI: true,
+			sessionManager: { getBranch: () => branch },
+		};
+		const { fire } = makeFakePi(() => profile);
+
+		const r1 = await fire("before_agent_start", {}, ctx);
+		ok(r1?.message, "first prompt must inject the CLI line and the open card");
+		match(r1.message.content, /Bot CLI: wb --bot alpha/);
+		match(r1.message.content, new RegExp(`- #${cardId} \\[open/work\\] Pick me up`));
+		ok(r1.message.details.rulesDigest);
+
+		const r2 = await fire("before_agent_start", {}, ctx);
+		strictEqual(r2, undefined, "an unchanged board injects nothing");
+
+		withBoard(store, (db) => updateCard(db, BOTS, "alpha", cardId, { status: "working" }));
+		const r3 = await fire("before_agent_start", {}, ctx);
+		ok(r3?.message, "a card leaving the open list must re-inject");
+		ok(!r3.message.content.includes(`#${cardId}`), "the working card is no longer listed");
+		strictEqual(r3.message.details.rulesDigest !== r1.message.details.rulesDigest, true);
+
+		strictEqual(await fire("before_agent_start", {}, ctx), undefined);
+
+		const added = withBoard(store, (db) => createCard(db, BOTS, "alpha", { title: "Fresh open", owner: "alpha" }).result.id);
+		const r4 = await fire("before_agent_start", {}, ctx);
+		ok(r4?.message, "a new open card must re-inject");
+		match(r4.message.content, new RegExp(`- #${added} \\[open/work\\] Fresh open`));
+		strictEqual(r4.message.details.rulesDigest !== r3.message.details.rulesDigest, true);
 	});
 
 	// A custom message that is not this bot's context, and another bot's context entry, must not ack this store.
