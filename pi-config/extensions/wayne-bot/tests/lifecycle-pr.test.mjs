@@ -23,10 +23,10 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { addEvent, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 const { agentCardAction, agentKey, channelCardAction, drainInbound, prKey, reconcileAutoCards, rowCardSpec, threadKey } = await jiti.import("../state/auto-cards.ts");
-const { agentCardFor, bindAgentCard, inImmediate, openBoard, showCard, upsertAutoCard } = await jiti.import("../state/board.ts");
+const { agentCardFor, bindAgentCard, createCard, inImmediate, openBoard, showCard, upsertAutoCard } = await jiti.import("../state/board.ts");
 const { MIGRATE_V2, SCHEMA_V1, openState, stateDbPath } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
-const { bindCardToAgent, closePrWatch, ownerPrWatches, putAgentWatch, removeAgentWatch, syncPrSnapshots, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
+const { bindCardToAgent, closePrWatch, listAgentWatches, ownerPrWatches, putAgentWatch, removeAgentWatch, syncPrSnapshots, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
 
 const REPO = "o/r";
 const RULES = "github:\n  o/r:\n    - action: ignore\n";
@@ -471,6 +471,53 @@ try {
 			db.close();
 		}
 		strictEqual(commentsOf(store, agentCard(store, "n").id).filter((c) => c.body === "PR o/r#4 merged").length, 1);
+	});
+	await check("I2fix: a putAgentWatch bind failure rolls back the half bind inside its savepoint", async (store) => {
+		// Card #A is the live agent card holding agent:alpha:n.
+		putAgentWatch(store, entryOf("n"));
+		const a = agentCard(store, "n");
+		strictEqual(a.status, "working");
+
+		// Manual card B passes the bindability check; a trigger aborts only B's UPDATE, after the supersede of #A.
+		const db = boardDb(store, true);
+		let b;
+		try {
+			b = createCard(db, BOTS, "alpha", { title: "Manual B" }).result;
+			db.exec(`CREATE TRIGGER fail_b_bind BEFORE UPDATE ON board_cards WHEN NEW.id = ${b.id} BEGIN SELECT RAISE(ABORT, 'trigger refuses bind'); END`);
+		} finally {
+			db.close();
+		}
+
+		const errors = [];
+		const origErr = console.error;
+		console.error = (...args) => errors.push(args.join(" "));
+		let result;
+		try {
+			result = putAgentWatch(store, entryOf("n", { pane: "2" }), { card: b.id });
+		} finally {
+			console.error = origErr;
+		}
+
+		ok(result.bindError !== undefined, "bindError is returned");
+		ok(/trigger refuses bind/.test(result.bindError), `bindError names the failure: ${result.bindError}`);
+		strictEqual(errors.filter((l) => l.includes("wayne-bot: auto card agent-bind failed")).length, 1, "one agent-bind failed stderr line");
+
+		const after = boardDb(store, true);
+		try {
+			const aRow = after.prepare("SELECT status, source_key FROM board_cards WHERE id = ?").get(a.id);
+			strictEqual(aRow.status, "working", "the superseded holder rolled back to live");
+			strictEqual(aRow.source_key, "agent:alpha:n");
+			const bRow = after.prepare("SELECT status, source_key, agent_name FROM board_cards WHERE id = ?").get(b.id);
+			strictEqual(bRow.status, "open");
+			strictEqual(bRow.source_key, null);
+			strictEqual(bRow.agent_name, null);
+		} finally {
+			after.close();
+		}
+		const watches = listAgentWatches(store);
+		strictEqual(watches.length, 1);
+		strictEqual(watches[0].name, "n");
+		strictEqual(watches[0].pane, "2", "the watch write committed");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

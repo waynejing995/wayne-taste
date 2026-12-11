@@ -130,15 +130,16 @@ export function putAgentWatch(store: InboxStore, entry: AgentEntry, opts?: { app
 		).run(store.slug, name, store.slug, body);
 		let bindError: string | undefined;
 		if (opts?.card !== undefined) {
-			const failure = withCardSavepoint(db, "agent-bind", () => {
+			// The error is recorded and rethrown so withCardSavepoint rolls the whole bind back (a superseded holder
+			// stays live) and logs; catching it here would RELEASE the savepoint and commit the half bind.
+			withCardSavepoint(db, "agent-bind", () => {
 				try {
 					bindAgentCard(db, store.slug, opts.card!, store.slug, name, { activate: !entry.closing });
-					return undefined;
 				} catch (e) {
-					return e instanceof Error ? e.message : String(e);
+					bindError = e instanceof Error ? e.message : String(e);
+					throw e;
 				}
 			});
-			if (failure) bindError = failure;
 		}
 		const settled = settleAgentCard(db, store.slug, name, { entry, stopped });
 		return { ...settled, ...(bindError ? { bindError } : {}) };
