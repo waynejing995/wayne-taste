@@ -131,9 +131,7 @@ export function markGone(store: InboxStore, name: string, since: string | undefi
 		const updated: AgentEntry & { gone: { at: string } } = { ...entry, gone: { at: stamp(new Date(), true) } };
 		db.prepare("UPDATE agent_watches SET body = ? WHERE bot_slug = ? AND name = ?").run(JSON.stringify(updated), store.slug, name);
 		const target = agentCardFor(db, store.slug, name);
-		withCardSavepoint(db, "agent-gone", () =>
-			addSystemComment(db, "agent-probe", target?.sourceKey ?? agentKey(store.slug, name), `agent ${name} gone without RESULT done`),
-		);
+		addSystemComment(db, "agent-probe", target?.sourceKey ?? agentKey(store.slug, name), `agent ${name} gone without RESULT done`);
 		const settled = settleAgentCard(db, store.slug, name, { entry: updated as AgentEntry });
 		return settled.status !== undefined ? { status: settled.status } : {};
 	});

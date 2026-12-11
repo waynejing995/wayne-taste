@@ -500,7 +500,6 @@ try {
 
 		ok(result.bindError !== undefined, "bindError is returned");
 		ok(/trigger refuses bind/.test(result.bindError), `bindError names the failure: ${result.bindError}`);
-		strictEqual(errors.filter((l) => l.includes("wayne-bot: auto card agent-bind failed")).length, 1, "one agent-bind failed stderr line");
 
 		const after = boardDb(store, true);
 		try {
@@ -518,6 +517,7 @@ try {
 		strictEqual(watches.length, 1);
 		strictEqual(watches[0].name, "n");
 		strictEqual(watches[0].pane, "2", "the watch write committed");
+		strictEqual(errors.filter((l) => l.includes("wayne-bot: auto card agent-bind failed")).length, 1, "one agent-bind failed stderr line");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

@@ -357,6 +357,57 @@ try {
 		strictEqual(readAgents(store).find((e) => e.name === "c")?.gone, undefined);
 	});
 
+	await check("U39: comment insert failure rolls back entry.gone so the next probe pass retries and wakes the bot", async (store) => {
+		await addAgent(store, { name: "n", mux: "tern", pane: "1", goal: "Retry gone" }, async () => aliveProbe(T0));
+		const card = agentCard(store, "n");
+		const db = boardDb(store, true);
+		try {
+			db.exec("CREATE TRIGGER fail_gone_comment BEFORE INSERT ON board_comments BEGIN SELECT RAISE(ABORT, 'fail comment insert'); END");
+		} finally {
+			db.close();
+		}
+
+		let probeAt = T0 + 60;
+		let err;
+		try {
+			await probeAgents(store, {
+				stallMin: 30,
+				digestMin: 30,
+				noDigest: true,
+				now: () => probeAt * 1000,
+				probe: async () => deadProbe(probeAt, { rstatus: "" }),
+			});
+		} catch (e) {
+			err = e;
+		}
+		ok(err && String(err.message).includes("fail comment insert"), `expected comment failure to propagate, got ${err}`);
+		strictEqual(listAgentWatches(store)[0]?.gone, undefined, "entry.gone rolled back when comment fails");
+		strictEqual(readObserved(store).watches.n?.phase, "working", "observed phase stays working so next probe retries");
+		strictEqual(commentsOf(store, card.id).length, 0);
+		strictEqual(wakesFor(store).length, 0);
+		strictEqual(agentCard(store, "n").status, "working");
+
+		const db2 = boardDb(store, true);
+		try {
+			db2.exec("DROP TRIGGER fail_gone_comment");
+		} finally {
+			db2.close();
+		}
+
+		probeAt += 60;
+		await probeAgents(store, {
+			stallMin: 30,
+			digestMin: 30,
+			noDigest: true,
+			now: () => probeAt * 1000,
+			probe: async () => deadProbe(probeAt, { rstatus: "" }),
+		});
+		strictEqual(agentCard(store, "n").status, "open", "retry after trigger drop reverts working -> open");
+		deepStrictEqual(commentsOf(store, card.id), [{ author: "agent-probe", body: "agent n gone without RESULT done" }]);
+		strictEqual(wakesFor(store).length, 1, "retry creates the bot wake");
+		ok(listAgentWatches(store)[0]?.gone?.at, "entry.gone set on retry");
+	});
+
 	await check("R19/U38: phase=asking via probeAgents never moves the agent card to waiting (even when rules tag it ask-wayne)", async (store) => {
 		await addAgent(store, { name: "n", mux: "tern", pane: "1", goal: "Ask test" }, async () => aliveProbe(T0));
 		const card = agentCard(store, "n");
