@@ -1,6 +1,7 @@
 /**
- * U20 (S20): Caller scan over the repository and temp copies of the live host files
- * with $RUN/host-migration.patch applied.
+ * U20 (S20): Caller scan over the repository and temp copies of the live host files.
+ * Copies that already hold zero needle hits are migrated; otherwise host-migration.patch
+ * must apply and leave zero hits. Never writes to the live files.
  */
 import { strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -39,8 +40,7 @@ await check("U20: repository has zero callers pointing at legacy bin path", () =
 	strictEqual(hits.length, 0, `unexpected caller(s) in repo:\n${hits.join("\n")}`);
 });
 
-await check("U20: temp copies of host files with host-migration.patch applied have zero callers pointing at legacy bin path", () => {
-	strictEqual(existsSync(PATCH), true, `missing host-migration.patch at ${PATCH}`);
+await check("U20: temp copies of host files have zero callers pointing at legacy bin path, applying host-migration.patch only when a copy still has one", () => {
 	const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-u20-"));
 	try {
 		const contextCopy = join(tmp, "root", ".wayne", "CONTEXT.md");
@@ -57,6 +57,10 @@ await check("U20: temp copies of host files with host-migration.patch applied ha
 		cpSync("/work/workspace_daily/CLAUDE.md", claudeCopy);
 		cpSync("/work/workspace_daily/tools", toolsCopy, { recursive: true });
 
+		const copies = [contextCopy, skillsCopy, claudeCopy, toolsCopy];
+		if (rgFiles(...copies).length === 0) return;
+
+		strictEqual(existsSync(PATCH), true, `missing host-migration.patch at ${PATCH}`);
 		const init = spawnSync("git", ["-C", tmp, "init", "-q"], { encoding: "utf8" });
 		strictEqual(init.status, 0, init.stderr);
 
@@ -66,7 +70,7 @@ await check("U20: temp copies of host files with host-migration.patch applied ha
 		const app = spawnSync("git", ["-C", tmp, "apply", PATCH], { encoding: "utf8" });
 		strictEqual(app.status, 0, `git apply failed:\n${app.stderr}`);
 
-		const hits = rgFiles(tmp, contextCopy, skillsCopy, claudeCopy, toolsCopy);
+		const hits = rgFiles(...copies);
 		strictEqual(hits.length, 0, `unexpected caller(s) after patch:\n${hits.join("\n")}`);
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
