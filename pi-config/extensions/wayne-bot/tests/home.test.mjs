@@ -1,8 +1,7 @@
 /**
- * U25, U26, U40, U43: HomeBinding. The home lease follows the session's working directory (real abstract
- * sockets, `unshare -rn`), only the home bot's rows become cards, `inbox_*` tools route to the home bot (real
- * bin/inbox children), the standalone MCP server writes into the default bot, and a session that moved between
- * bot folders before the next tick never touches the bot it left.
+ * U25, U26, U43: HomeBinding. The home lease follows the session's working directory (real abstract
+ * sockets, `unshare -rn`), only the home bot's rows become cards, and a session that moved between bot folders
+ * before the next tick never touches the bot it left.
  *
  *   node tests/home.test.mjs
  */
@@ -14,7 +13,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createJiti, PI } from "./host.mjs";
 
-const PKG = dirname(dirname(fileURLToPath(import.meta.url)));
 const SELF = fileURLToPath(import.meta.url);
 
 const jiti = createJiti(import.meta.url, {
@@ -67,19 +65,6 @@ const { readCursor, LAUNCHER } = await jiti.import("../inbox/delivery.ts");
 const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 import { live } from "../inbox/tests/rows.mjs";
 const { claim, listOwners } = await jiti.import("pi-ext-m365/lease");
-
-// The routing seam: makeInboxTools' botFor is what puts `--bot <slug>` at the head of the child argv, so its
-// return value is recorded here, while the real bin/inbox child proves where the row actually landed.
-const routes = [];
-const { makeInboxTools } = await jiti.import("../mcp/inbox.ts");
-const tools = new Map(
-	makeInboxTools(async (ctx) => {
-		await syncHome(ctx);
-		const slug = homeBot()?.slug;
-		routes.push(slug);
-		return slug;
-	}).map((t) => [t.name, t]),
-);
 
 let failed = 0;
 async function check(label, fn) {
@@ -305,42 +290,6 @@ try {
 		await syncHome(ctxB);
 	});
 
-	await check("U40: inbox tools route to the home bot; outside every bot folder, the default bot", async () => {
-		const two = findBot("two");
-		const ctx = makeCtx({ cwd: join(root, "two"), id: "t40" });
-		deepStrictEqual(await syncHome(ctx), { bound: two });
-
-		const ask = tools.get("inbox_ask");
-		await ask.execute("t", { text: "Route to the home bot", key: "u40home" }, undefined, undefined, ctx);
-		strictEqual(routes.at(-1), "two", "the child argv gets --bot two");
-		const storeTwo = storeForBot(two);
-		ok(live(storeTwo).some((r) => r.key === "ask-wayne:u40home"), "the row landed in two's ledger");
-
-		// out of every bot folder: no --bot flag, the default bot
-		ctx.cwd = join(tmp, "plain");
-		await syncHome(ctx);
-		strictEqual(homeBot(), undefined);
-		await ask.execute("t", { text: "Route to the default bot", key: "u40default" }, undefined, undefined, ctx);
-		strictEqual(routes.at(-1), undefined, "outside every bot folder the argv has no --bot flag");
-		const storeWayne = storeForBot(findBot("wayne"));
-		ok(live(storeWayne).some((r) => r.key === "ask-wayne:u40default"), "the row landed in the default bot's ledger");
-	});
-
-	await check("U40: the standalone MCP server writes into the default bot ($WAYNE_BOT, else wayne)", async () => {
-		const storeTwo = storeForBot(findBot("two"));
-		const storeWayne = storeForBot(findBot("wayne"));
-
-		const withTwo = await mcpServerCall({ WAYNE_BOT: "two" }, "inbox_ask", { text: "MCP default bot", key: "u40mcp1" });
-		ok(!withTwo.error, JSON.stringify(withTwo));
-		ok(live(storeTwo).some((r) => r.key === "ask-wayne:u40mcp1"), "$WAYNE_BOT=two: the row landed in two's ledger");
-
-		const noBot = { ...process.env };
-		delete noBot.WAYNE_BOT;
-		const withDefault = await mcpServerCall(noBot, "inbox_ask", { text: "MCP default bot", key: "u40mcp2" });
-		ok(!withDefault.error, JSON.stringify(withDefault));
-		ok(live(storeWayne).some((r) => r.key === "ask-wayne:u40mcp2"), "no $WAYNE_BOT: the row landed in wayne's ledger");
-	});
-
 	await check("U43: a session that moved A→B before the next tick uses B only — A's watcher, rows and cursor untouched", async () => {
 		const botA = createBot("ma");
 		const botB = createBot("mb");
@@ -368,18 +317,9 @@ try {
 		strictEqual(cards[0].options.triggerTurn, false);
 		strictEqual(readCursor(storeB), 1);
 
-		// (3) an inbox tool call goes to B; A's cursor and ledger stay as the test left them
-		await tools.get("inbox_ask").execute("t", { text: "B via tool", key: "u43" }, undefined, undefined, ctx);
-		strictEqual(routes.at(-1), "mb", "the child argv gets --bot mb");
-		ok(live(storeB).some((r) => r.key === "ask-wayne:u43"), "the row landed in B's ledger");
+		// A's cursor and ledger stay as the test left them after the move
 		strictEqual(live(storeA).length, 1, "A's ledger holds only the test's own row");
 		strictEqual(readCursor(storeA), null, "A's cursor was never touched");
-
-		// (4) direct tool call right after moving back to A with zero ticks or watcher events routes immediately to A
-		ctx.cwd = join(root, "ma");
-		await tools.get("inbox_ask").execute("t", { text: "A direct after move", key: "u43direct" }, undefined, undefined, ctx);
-		strictEqual(routes.at(-1), "ma", "direct tool call after move routes to ma before any tick");
-		ok(live(storeA).some((r) => r.key === "ask-wayne:u43direct"), "row landed in ma ledger");
 
 		ctx.cwd = tmp;
 		await syncHome(ctx);
@@ -775,52 +715,3 @@ try {
 
 console.log(failed === 0 ? "\nall green" : `\n${failed} check(s) failed`);
 process.exit(failed === 0 ? 0 : 1);
-
-/** One call through the real standalone MCP server over stdio (bun, as it is deployed). */
-async function mcpServerCall(env, name, params) {
-	const child = spawn("bun", [join(PKG, "mcp", "server.ts")], { env: { ...process.env, ...env } });
-	const lines = [];
-	let buf = "";
-	child.stdout.setEncoding("utf8");
-	child.stdout.on("data", (chunk) => {
-		buf += chunk;
-		let nl;
-		while ((nl = buf.indexOf("\n")) !== -1) {
-			lines.push(buf.slice(0, nl));
-			buf = buf.slice(nl + 1);
-		}
-	});
-	child.on("exit", (code) => {
-		if (!child.killed && code !== null && code !== 0) console.error(`[mcp server] exited ${code}`);
-	});
-	const answer = (id) =>
-		new Promise((resolve, reject) => {
-			const deadline = Date.now() + 60_000;
-			const poll = () => {
-				for (const line of lines) {
-					if (!line.trim()) continue;
-					let msg;
-					try {
-						msg = JSON.parse(line);
-					} catch {
-						continue;
-					}
-					if (msg.id === id) return resolve(msg);
-				}
-				if (Date.now() > deadline) return reject(new Error(`the mcp server never answered id ${id}; got ${lines.join("|||")}`));
-				setTimeout(poll, 50);
-			};
-			poll();
-		});
-	const write = (msg) => child.stdin.write(`${JSON.stringify(msg)}\n`);
-	try {
-		write({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "home-test", version: "0.0.1" } } });
-		const init = await answer(1);
-		strictEqual(init.result?.serverInfo?.name, "wayne-bot", JSON.stringify(init));
-		write({ jsonrpc: "2.0", method: "notifications/initialized" });
-		write({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: params } });
-		return await answer(2);
-	} finally {
-		child.kill();
-	}
-}

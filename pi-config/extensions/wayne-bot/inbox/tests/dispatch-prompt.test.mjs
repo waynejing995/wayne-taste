@@ -35,13 +35,13 @@ function fakePi(enabled) {
 	return handlers;
 }
 
-check("DISPATCH_PROMPT names the template, Skill:, bin/dispatch, and wayne-compress", () => {
+check("DISPATCH_PROMPT names the template, Skill:, wb dispatch, and wayne-compress", () => {
 	ok(existsSync(templatePath), `template missing at ${templatePath}`);
 	ok(DISPATCH_PROMPT.includes(templatePath), "template path missing from prompt");
 	ok(/Skill:/.test(DISPATCH_PROMPT), "Skill: missing from prompt");
 	ok(DISPATCH_PROMPT.includes("`skill://<name>`") || DISPATCH_PROMPT.includes("skill://"), "skill:// missing from prompt");
-	ok(DISPATCH_PROMPT.includes(dispatchBin), "bin/dispatch path missing from prompt");
-	ok(DISPATCH_PROMPT.includes("--dry-run"), "--dry-run missing from prompt");
+	ok(DISPATCH_PROMPT.includes("wb dispatch --dry-run"), "wb dispatch --dry-run missing from prompt");
+	ok(!DISPATCH_PROMPT.includes(dispatchBin), "the prompt must not carry an absolute bin path");
 	ok(/wayne-compress/.test(DISPATCH_PROMPT), "wayne-compress missing from prompt");
 });
 

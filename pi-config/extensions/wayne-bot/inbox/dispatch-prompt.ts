@@ -13,12 +13,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // reaches the checkout. inbox/ is four dirs below the skills repo root.
 const here = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
 const TEMPLATE = path.resolve(here, "..", "..", "..", "..", "_shared", "task-prompt.md");
-const DISPATCH_BIN = path.resolve(here, "..", "bin", "dispatch");
 
 export const DISPATCH_PROMPT =
 	`When you launch a delegated session, write its brief from ${TEMPLATE}. ` +
 	"Start with Pain:, Goal:, and a Skill: Follow <skill> line that tells the executor to read `skill://<name>` first. " +
-	`Run ${DISPATCH_BIN} --dry-run first, then without. ` +
+	"Run `wb dispatch --dry-run` first, then without. " +
 	"After a `status: done` RESULT that is not itself a `## Retro` round, send one unattended `wayne-compress` retro round per wayne-inbox/references/delegate.md (candidates only, apply nothing).";
 
 export function dispatchPrompt(pi: Pick<ExtensionAPI, "on">, enabled: () => boolean): void {

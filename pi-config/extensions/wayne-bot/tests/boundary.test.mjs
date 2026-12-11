@@ -70,7 +70,6 @@ await check("U21 (board): only state/board.ts contains the board SQL (board_even
 	const files = [
 		...walkCodeFiles(join(WAYNE_BOT, "board")),
 		join(WAYNE_BOT, "state", "board.ts"),
-		join(WAYNE_BOT, "mcp", "board.ts"),
 		join(WAYNE_BOT, "bots", "home.ts"),
 		join(WAYNE_BOT, "index.ts"),
 	];

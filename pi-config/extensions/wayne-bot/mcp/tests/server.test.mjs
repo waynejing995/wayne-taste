@@ -22,7 +22,6 @@ globalThis.fetch = async (url) => {
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
 const { createServer } = await import("../server.ts");
-const { factArgv } = await import("../inbox.ts");
 const { startInboxChannel } = await import("../channel.ts");
 const { claim, listOwners } = await import("pi-ext-m365/lease");
 const { LAUNCHER, readCursor, writeCursor } = await import("../../inbox/delivery.ts");
@@ -76,47 +75,23 @@ writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "schedule: []\n")
 {
 	const { client, server } = await connect("test");
 	const { tools } = await client.listTools();
-	const names = tools.map((t) => t.name);
-	check("lists all 17 inbox_* tools plus inbox_watch and nothing else", () =>
-		deepStrictEqual(names.sort(), [
-			"inbox_agent_add", "inbox_agent_close", "inbox_agent_ls", "inbox_ask", "inbox_done", "inbox_fact", "inbox_fact_drop",
-			"inbox_facts", "inbox_hint_add", "inbox_hint_done", "inbox_ls", "inbox_pr_unwatch", "inbox_pr_watch", "inbox_search", "inbox_set", "inbox_then", "inbox_then_done", "inbox_watch",
-		]),
-	);
+	check("U22: listTools names exactly [inbox_watch]", () => deepStrictEqual(tools.map((t) => t.name), ["inbox_watch"]));
 	check("every tool has an object input schema", () => deepStrictEqual(tools.filter((t) => t.inputSchema?.type !== "object").map((t) => t.name), []));
 	check("claude/channel is always declared", () => deepStrictEqual(client.getServerCapabilities()?.experimental, { "claude/channel": {} }));
-	const fact = tools.find((t) => t.name === "inbox_fact");
-	check("inbox_fact offers the fact kinds", () => deepStrictEqual(fact.inputSchema.properties.kind.anyOf.map((k) => k.const), ["endpoint", "cred", "decision", "owed", "info"]));
-	check("inbox_fact passes --kind", () =>
-		deepStrictEqual(factArgv({ text: "Deploys need a ticket", key: "f1", kind: "decision" }), ["fact", "--key", "f1", "--kind", "decision", "--", "Deploys need a ticket"]),
-	);
+	check("U22: the instructions say ledger and board operations run as wb through Bash", () => {
+		const t = client.getInstructions() ?? "";
+		deepStrictEqual([/\bwb inbox\b/.test(t), /\bwb board\b/.test(t)], [true, true]);
+	});
 
-	const put = await client.callTool({ name: "inbox_fact", arguments: { text: "Deploys need a ticket", key: "deploy-ticket", kind: "decision", note: "test" } });
-	const listed = await client.callTool({ name: "inbox_facts", arguments: { grep: "deploy-ticket" } });
-	check("inbox_fact records a fact inbox_facts lists", () =>
-		deepStrictEqual([put.isError ?? false, text(listed).includes("## [decision:deploy-ticket]"), text(listed).includes("Deploys need a ticket")], [false, true, true]),
-	);
-	const asked = await client.callTool({ name: "inbox_ask", arguments: { text: "Ship it?", key: "t1" } });
-	check("inbox_ask records a row", () => deepStrictEqual([asked.isError ?? false, text(asked)], [false, "notify 1 ask-wayne"]));
-	const ls = await client.callTool({ name: "inbox_ls", arguments: { state: ["open"] } });
-	check("inbox_ls lists it", () => deepStrictEqual(text(ls).split("\n")[1].split("\t").slice(0, 3), ["1", "ask-wayne:t1", "Ship it?"]));
-	const done = await client.callTool({ name: "inbox_done", arguments: { ids: ["1"], note: "test" } });
-	check("inbox_done archives it", () => deepStrictEqual(done.isError ?? false, false));
-	const searched = await client.callTool({ name: "inbox_search", arguments: { query: "Ship", state: "done" } });
-	check("inbox_search finds archived rows", () =>
-		deepStrictEqual([searched.isError ?? false, /ask-wayne:t1/.test(text(searched)), /\t1$/m.test(text(searched))], [false, true, true]),
-	);
-
-	const bad = await client.callTool({ name: "inbox_set", arguments: { ids: [] } });
-	check("arguments are validated against the schema", () => deepStrictEqual([bad.isError, /invalid arguments for inbox_set: \/ids/.test(text(bad))], [true, true]));
-	const unknown = await client.callTool({ name: "nope", arguments: {} });
-	check("an unknown tool is an error", () => deepStrictEqual(unknown.isError, true));
+	const bad = await client.callTool({ name: "inbox_watch", arguments: { action: "bogus" } });
+	check("arguments are validated against the schema", () => deepStrictEqual([bad.isError, /invalid arguments for inbox_watch: \/action/.test(text(bad))], [true, true]));
+	const unknown = await client.callTool({ name: "inbox_ask", arguments: { text: "x" } });
+	check("a removed tool is an unknown tool", () => deepStrictEqual([unknown.isError, text(unknown)], [true, "unknown tool: inbox_ask"]));
 
 	const inbox = await client.callTool({ name: "inbox_watch", arguments: { action: "start" } });
 	check("a client that cannot take pushes is refused inbox_watch start", () =>
 		deepStrictEqual([inbox.isError, /cannot receive pushed events/.test(text(inbox))], [true, true]),
 	);
-	check("and nothing was claimed for it", () => deepStrictEqual(Boolean(undefined), false));
 	await server.close();
 }
 
@@ -149,7 +124,7 @@ writeFileSync(join(process.env.WAYNE_INBOX_DIR, "rules.yaml"), "schedule: []\n")
 	const started = await client.callTool({ name: "inbox_watch", arguments: { action: "start" } });
 	const takenBy = (await ownerOf(LEASE_ID))?.pid;
 	check("inbox_watch start takes the free lease", () => deepStrictEqual([started.isError ?? false, takenBy], [false, process.pid]));
-	await client.callTool({ name: "inbox_ask", arguments: { text: "Pushed?", key: "t2" } });
+	ask("Pushed?", "t2");
 	await until(() => events.some((e) => e.params?.meta?.kind === "inbox"));
 	const inbox = events.find((e) => e.params?.meta?.kind === "inbox");
 	check("a new notify row is pushed as notifications/claude/channel", () =>

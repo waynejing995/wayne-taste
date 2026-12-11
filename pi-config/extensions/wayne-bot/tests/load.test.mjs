@@ -2,11 +2,11 @@
  * U23: Package load isolation and shared `comms` status row.
  *
  * Loading m365 registers only teams_* and outlook_* tools and commands outlook, teams.
- * Loading wayne-bot registers the 17 inbox_* and 5 board_* tools once each and command bot only (no inbox).
+ * Loading wayne-bot registers no tool (ledger and board run as `wb` through Bash) and command bot only (no inbox).
  * Both write their parts onto the shared `globalThis[Symbol.for("wayne.pi-ext.status-row")]` Map.
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,31 +96,12 @@ try {
 		deepStrictEqual([...mHost.commands].sort(), ["outlook", "teams"]);
 	});
 
-	await check("U23/U10: wayne-bot registers all 17 inbox_* and 5 board_* tools once each and command bot only (no inbox)", () => {
-		deepStrictEqual([...wHost.tools].sort(), [
-			"board_comment",
-			"board_create",
-			"board_list",
-			"board_show",
-			"board_update",
-			"inbox_agent_add",
-			"inbox_agent_close",
-			"inbox_agent_ls",
-			"inbox_ask",
-			"inbox_done",
-			"inbox_fact",
-			"inbox_fact_drop",
-			"inbox_facts",
-			"inbox_hint_add",
-			"inbox_hint_done",
-			"inbox_ls",
-			"inbox_pr_unwatch",
-			"inbox_pr_watch",
-			"inbox_search",
-			"inbox_set",
-			"inbox_then",
-			"inbox_then_done",
-		]);
+	await check("U21: wayne-bot registers no tool, handlers before_agent_start (>= 2), tool_call 1, session_start, and command bot only", () => {
+		deepStrictEqual(wHost.tools, []);
+		ok(!existsSync(join(WAYNE_BOT, "mcp", "inbox.ts")) && !existsSync(join(WAYNE_BOT, "mcp", "board.ts")), "mcp/inbox.ts and mcp/board.ts are gone");
+		ok((wHost.handlers.get("before_agent_start") ?? []).length >= 2, "before_agent_start handlers");
+		strictEqual((wHost.handlers.get("tool_call") ?? []).length, 1);
+		ok((wHost.handlers.get("session_start") ?? []).length >= 1, "session_start handler");
 		deepStrictEqual(wHost.commands, ["bot"]);
 		strictEqual(netCalls.length, 0);
 		strictEqual(mHost.getExecCalls(), 0);

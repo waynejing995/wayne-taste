@@ -1,5 +1,6 @@
 /**
- * wayne-bot for omp: per-bot heartbeat, home binding, agent tools, slash command `/bot`, kill guard, and dispatch prompt.
+ * wayne-bot for omp: per-bot heartbeat, home binding, slash command `/bot`, kill guard, and dispatch prompt. The
+ * ledger and board run as `wb` through Bash; no tool is registered.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { claim, describeOwner } from "pi-ext-m365/lease";
@@ -21,15 +22,12 @@ import {
 import { createHost } from "./bots/host.ts";
 import { BotConfigError, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./bots/registry.ts";
 import { setStatusPart } from "./core/status-row.ts";
-import type { ToolContext } from "./core/tool.ts";
 import { KILL_VERB, killGuard, readAgents } from "./inbox/cli/agents.ts";
 import { isSetUp } from "./inbox/cli/setup.ts";
 import { storeForBot, type InboxStore } from "./inbox/cli/store.ts";
 import { contextInject } from "./inbox/context-inject.ts";
 import { dispatchPrompt } from "./inbox/dispatch-prompt.ts";
 import { registerChannelBoardListener } from "./bots/channel-board.ts";
-import { makeBoardTools } from "./mcp/board.ts";
-import { makeInboxTools } from "./mcp/inbox.ts";
 
 let processHeartbeat: Heartbeat | undefined;
 let defaultBotError: string | undefined;
@@ -119,14 +117,6 @@ export default function (pi: ExtensionAPI) {
 			},
 		});
 	};
-
-	const botFor = async (ctx: ToolContext) => {
-		await syncHome(ctx as unknown as ExtensionContext);
-		return homeBot()?.slug;
-	};
-	for (const tool of [...makeInboxTools(botFor), ...makeBoardTools(botFor)]) {
-		pi.registerTool(tool as Parameters<ExtensionAPI["registerTool"]>[0]);
-	}
 
 	dispatchPrompt(pi, () => {
 		const store = tryDefaultStore();

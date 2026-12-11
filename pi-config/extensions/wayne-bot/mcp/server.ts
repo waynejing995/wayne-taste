@@ -1,5 +1,6 @@
 /**
- * wayne-bot as an MCP server (stdio): the 13 inbox_* tools plus inbox_watch for Claude Code's channel.
+ * wayne-bot as an MCP server (stdio): inbox_watch for Claude Code's channel. Ledger and board operations are not
+ * tools here; they run as `wb` through Bash.
  *
  *   bun mcp/server.ts
  */
@@ -12,7 +13,6 @@ import { defaultBotSlug, findBot } from "../bots/registry.ts";
 import type { ToolContent, ToolContext, ToolDef, ToolResult } from "../core/tool.ts";
 import { storeForBot, type InboxStore } from "../inbox/cli/store.ts";
 import { CHANNEL_INSTRUCTIONS, type ChannelEvent, type InboxChannel, type Push, startInboxChannel } from "./channel.ts";
-import { makeInboxTools } from "./inbox.ts";
 
 const NAME = "wayne-bot";
 const VERSION = "1.0.0";
@@ -35,7 +35,7 @@ function mcpContent(content: ToolContent[]): { type: "text"; text: string }[] {
 }
 
 export function createServer(store: InboxStore = storeForBot(findBot(defaultBotSlug()))): Server {
-	const tools: ToolDef[] = [...makeInboxTools(() => undefined)];
+	const tools: ToolDef[] = [];
 	let channel: InboxChannel | undefined;
 
 	const noPush = () => `${server.getClientVersion()?.name ?? "this client"} cannot receive pushed events (it neither advertises claude/channel nor is Claude Code)`;
