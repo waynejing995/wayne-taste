@@ -31,7 +31,7 @@ export interface AgentEntry {
 	closing?: { at: string; ack: string; note: string };
 }
 
-/** The watched sessions in `agent_watches`. A rules.yaml that an older build planted `agent_watch` back into after the import is ignored (one warning); `bin/bot db import` strips it. */
+/** The watched sessions in `agent_watches`. A rules.yaml that an older build planted `agent_watch` back into after the import is ignored (one warning); `wb db import` strips it. */
 export function readAgents(store: InboxStore): AgentEntry[] {
 	assertNoStrayRuntime(store);
 	return listAgentWatches(store);
@@ -164,21 +164,21 @@ export async function closeAgent(
 	].join("\n");
 	const refuse = (why: string) => new InboxError(`${why}\n${report}`);
 	if (o.ack === undefined)
-		throw new InboxError(`${report}\nNot closed. Read the RESULT at its source, then: inbox agent close ${name} --ack ${version} --note <what you verified>`);
+		throw new InboxError(`${report}\nNot closed. Read the RESULT at its source, then: wb agent close ${name} --ack ${version} --note <what you verified>`);
 	if (o.ack !== version) throw refuse(`--ack ${o.ack} is not the current RESULT version ${version}: read that one. Not closed.`);
 	if (phase === "working" || phase === "asking")
 		throw refuse(`${name} is ${phase}: ${phase === "asking" ? "answer its question" : "let its turn end"} before closing. Not closed.`);
 	const fired = thens.find((t) => t.fired);
-	if (fired) throw refuse(`then ${fired.row}.${fired.n} fired and is open: do it and run \`inbox then-done ${fired.row} ${fired.n}\` first. Not closed.`);
+	if (fired) throw refuse(`then ${fired.row}.${fired.n} fired and is open: do it and run \`wb inbox then-done ${fired.row} ${fired.n}\` first. Not closed.`);
 	for (const t of thens) thenDone(store, t.row, String(t.n), `watch closed: ${note}`);
 	return withRulesLock(store, () => {
 		const agents = readAgents(store);
 		// Same name and `since`: a re-add while the pane was probed is a new registration, which this close never saw.
 		const current = agents.find((a) => a.name === name && a.since === entry.since);
-		if (!current) throw new InboxError(`${name} was registered again while it was probed: run \`inbox agent close ${name}\` again`);
+		if (!current) throw new InboxError(`${name} was registered again while it was probed: run \`wb agent close ${name}\` again`);
 		if (phase === "gone") {
 			if (!removeAgentWatch(store, name, current.since))
-				throw new InboxError(`${name} was registered again while it was probed: run \`inbox agent close ${name}\` again`);
+				throw new InboxError(`${name} was registered again while it was probed: run \`wb agent close ${name}\` again`);
 			return `closed ${name}`;
 		}
 		current.closing = { at: stamp(), ack: version, note };
@@ -221,7 +221,7 @@ export function killGuard(command: string, agents: AgentEntry[]): string | undef
 	const names = [...hit];
 	return (
 		`Not run: this kills the pane of a watched agent session (${names.join(", ")}). A watch ends only through its close gate: ` +
-		`run ${names.map((n) => `\`inbox agent close ${n}\``).join(" and ")}, read what it prints, acknowledge it with --ack and --note, then kill the pane.`
+		`run ${names.map((n) => `\`wb agent close ${n}\``).join(" and ")}, read what it prints, acknowledge it with --ack and --note, then kill the pane.`
 	);
 }
 

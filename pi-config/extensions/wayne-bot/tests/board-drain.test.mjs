@@ -68,9 +68,9 @@ try {
 		deepStrictEqual(message.details.wakeIds, ids);
 		strictEqual(message.details.eventIds.length, 3);
 		deepStrictEqual(message.details.cardIds, [1]);
-		ok(message.content.includes("x".repeat(1500) + "… (board_show 1 for the rest)"), message.content);
+		ok(message.content.includes("x".repeat(1500) + "… (wb board show 1 for the rest)"), message.content);
 		ok(!message.content.includes("x".repeat(1501)), "comment body must be cut at 1500 chars");
-		ok(message.content.includes("board_show 1"));
+		ok(message.content.includes("wb board show 1"));
 		deepStrictEqual(first, { state: "delivered", delivered: message.details.eventIds });
 		strictEqual(pendingWakes(db, "alfred").length, 3, "fresh rows stay pending until seen in branch");
 

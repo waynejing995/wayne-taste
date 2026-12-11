@@ -23,7 +23,7 @@ export interface ListSection {
 
 export const SCHEDULE_LIST: ListSection = {
 	key: "schedule",
-	header: "# Scheduled jobs. Written by `inbox schedule add|rm`; run by the m365 inbox extension and `inbox schedule run`.\n",
+	header: "# Scheduled jobs. Written by `wb schedule add|rm`; run by the m365 inbox extension and `wb schedule run`.\n",
 };
 
 export function readList(store: InboxStore, list: ListSection): Item[] {

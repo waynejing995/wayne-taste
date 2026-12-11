@@ -53,7 +53,7 @@ async function leaseModule(): Promise<LeaseApi> {
 	try {
 		return await import("pi-ext-m365/lease");
 	} catch (e) {
-		throw new InboxError(`bot rm needs the pi-ext-m365 dependency (its lease module lists hosts): ${e instanceof Error ? e.message : String(e)}`);
+		throw new InboxError(`wb bot rm needs the pi-ext-m365 dependency (its lease module lists hosts): ${e instanceof Error ? e.message : String(e)}`);
 	}
 }
 
@@ -66,7 +66,7 @@ export async function removeBot(slug: string, opts: { yes: boolean }, deps: Remo
 	// The slug names a folder under root: an unchecked `../x` would reach outside it.
 	if (!SLUG.test(slug) || !fs.existsSync(path.join(root, slug, "bot.yaml"))) throw new BotNotFound(slug, "nothing to remove");
 	const bot = findBot(slug, root);
-	if (bot.enabled) throw new InboxError(`refuses to remove ${slug}: it is enabled; run 'bot disable ${slug}' first`);
+	if (bot.enabled) throw new InboxError(`refuses to remove ${slug}: it is enabled; run 'wb bot disable ${slug}' first`);
 	if (slug === defaultBotSlug()) throw new InboxError(`refuses to remove ${slug}: it is the default bot`);
 
 	const inbox = path.resolve(bot.inbox);

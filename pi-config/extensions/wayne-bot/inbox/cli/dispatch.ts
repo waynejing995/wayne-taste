@@ -329,10 +329,10 @@ function flagProblems(o: DispatchOpts, template: string): string[] {
 
 /** Refuse before any side effect: a name already watched, a row that is not live, or an unbindable card. */
 function preflight(store: InboxStore, name: string, row: string, card?: number): CardStatus | undefined {
-	if (readAgents(store).some((a) => a.name === name)) throw new InboxError(`${name} is already watched: close it first (inbox agent close ${name})`);
+	if (readAgents(store).some((a) => a.name === name)) throw new InboxError(`${name} is already watched: close it first (wb agent close ${name})`);
 	if (row !== "auto") {
 		const live = readLive(store).some((r) => r.id === row && STATES.includes(r.state));
-		if (!live) throw new InboxError(`row ${row} is not a live ledger row (inbox ls)`);
+		if (!live) throw new InboxError(`row ${row} is not a live ledger row (wb inbox ls)`);
 	}
 	if (card === undefined) return undefined;
 	return inboxErrors(() => {
@@ -348,7 +348,7 @@ function stageScript(cwd: string, dir: string, file: string, content: string): s
 }
 
 function manualRegister(e: { name: string; mux: string; pane: string; host: string; result: string; goal: string; row: string; then: string; card?: number }): string {
-	return `inbox agent add ${e.name} --mux ${e.mux} --pane ${shq(e.pane)} --host ${e.host} --row ${e.row} --then ${shq(e.then)} --result ${shq(e.result)} --goal ${shq(e.goal)}${e.card !== undefined ? ` --card ${e.card}` : ""}`;
+	return `wb agent add ${e.name} --mux ${e.mux} --pane ${shq(e.pane)} --host ${e.host} --row ${e.row} --then ${shq(e.then)} --result ${shq(e.result)} --goal ${shq(e.goal)}${e.card !== undefined ? ` --card ${e.card}` : ""}`;
 }
 
 function killCommand(mux: string, name: string, pane: string, host: string): string {

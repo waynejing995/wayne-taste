@@ -1,5 +1,5 @@
 /**
- * `inbox`: the inbox command line. bin/inbox runs it on plain node; the plugin calls `inbox(args)` in-process.
+ * `inbox`: the inbox command line. `wb inbox` runs it on plain node; the plugin calls `inbox(args)` in-process.
  *
  * Every command returns its stdout text. A data or usage error is an InboxError: `Error: <message>` on stderr, exit 1.
  */

@@ -100,7 +100,7 @@ export function addThen(store: InboxStore, row: string, when: string, action: st
 	// `agent add` arms its plan as it writes the entry (`commit`); any other then needs the watch to be there.
 	if (!commit && when.startsWith("agent-result:")) {
 		const name = when.slice("agent-result:".length);
-		if (!readAgents(store).some((a) => a.name === name)) throw new InboxError(`not watched: ${name}. Run \`inbox agent add\` first.`);
+		if (!readAgents(store).some((a) => a.name === name)) throw new InboxError(`not watched: ${name}. Run \`wb agent add\` first.`);
 	}
 	return withThens(store, (thens, save) => {
 		if (agent?.replace) for (const t of thens) if (t.when === when && !t.fired && !t.done) Object.assign(t, { done: stamp(), note: "replaced by a new plan" });
@@ -163,12 +163,12 @@ export function guardDone(store: InboxStore, ids: string[], force: boolean, note
 		const card = row && /^then:(\d+)\.(\d+):/.exec(row.key);
 		if (!card) continue;
 		const cardThen = readThens(store).find((t) => t.row === card[1] && String(t.n) === card[2] && !t.done);
-		if (cardThen) throw new InboxError(`#${id} is the card of then ${card[1]}.${card[2]}: close it with \`inbox then-done ${card[1]} ${card[2]}\``);
+		if (cardThen) throw new InboxError(`#${id} is the card of then ${card[1]}.${card[2]}: close it with \`wb inbox then-done ${card[1]} ${card[2]}\``);
 	}
 	const open = readThens(store).filter((t) => ids.includes(t.row) && t.fired && !t.done);
 	if (!open.length) return;
 	const list = open.map((t) => `${label(t)} (fired ${t.fired}): ${t.action}`).join("; ");
-	if (!force) throw new InboxError(`open then-actions: ${list}. Run \`inbox then-done <row-id> <n>\` for each, or \`inbox done ... --force --note <why>\`.`);
+	if (!force) throw new InboxError(`open then-actions: ${list}. Run \`wb inbox then-done <row-id> <n>\` for each, or \`wb inbox done ... --force --note <why>\`.`);
 	if (!note) throw new InboxError("--force needs --note saying why the open then-actions are dropped");
 	withThens(store, (thens, save) => {
 		for (const t of thens) if (ids.includes(t.row) && t.fired && !t.done) Object.assign(t, { done: stamp(), note: `forced: ${clean(note)}` });
@@ -243,7 +243,7 @@ export async function checkThens(store: InboxStore, o: CheckOptions = {}): Promi
 			if (t.done) continue;
 			const why = fired.get(label(t));
 			if (why && !t.fired) {
-				const close = `close with \`inbox then-done ${t.row} ${t.n}\``;
+				const close = `close with \`wb inbox then-done ${t.row} ${t.n}\``;
 				const out = recordDirect(store, "then", "do", `${label(t)}:fired`, `then #${label(t)}: ${t.when}`, "then",
 					`Trigger ${t.when} happened; you owe: ${t.action} [${why}; row #${t.row}; ${close}]`, "", "coordinator");
 				Object.assign(t, { fired: stamp(now), why });
@@ -253,7 +253,7 @@ export async function checkThens(store: InboxStore, o: CheckOptions = {}): Promi
 				const count = (typeof t.reminded === "number" ? t.reminded : t.reminded ? 1 : 0) + 1;
 				const previous = readLive(store).filter((r) => r.key.startsWith(`then:${label(t)}:`) && r.state === "open").map((r) => r.id);
 				const out = recordDirect(store, "then", "do", `${label(t)}:remind:${count}`, `then #${label(t)} reminder ${count}: ${t.when}`, "then",
-					`Reminder ${count}: trigger ${t.when} happened at ${t.fired}; you still owe: ${t.action} [row #${t.row}; close with \`inbox then-done ${t.row} ${t.n}\`]`, "", "coordinator");
+					`Reminder ${count}: trigger ${t.when} happened at ${t.fired}; you still owe: ${t.action} [row #${t.row}; close with \`wb inbox then-done ${t.row} ${t.n}\`]`, "", "coordinator");
 				const made = /^(do|notify) (\d+) /.exec(out);
 				if (made) supersedeThenCards(store, previous, made[2]!);
 				Object.assign(t, { reminded: count, remindedAt: stamp(now) });

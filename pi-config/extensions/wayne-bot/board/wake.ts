@@ -20,7 +20,7 @@ function commentText(row: PendingWake): string {
 	if (comment === null) throw new Error(`comment event ${row.eventId} has no comment row`);
 	const body = comment.body;
 	if (body.length <= COMMENT_LIMIT) return body;
-	return `${body.slice(0, COMMENT_LIMIT)}… (board_show ${row.cardId} for the rest)`;
+	return `${body.slice(0, COMMENT_LIMIT)}… (wb board show ${row.cardId} for the rest)`;
 }
 
 function describe(row: PendingWake): string {
@@ -52,7 +52,7 @@ export function renderWake(rows: PendingWake[]): string {
 		lines.push(`#${row.cardId} [${row.card.status}] "${row.card.title}" (owner ${row.card.owner ?? "none"}): ${describe(row)}`);
 	}
 	const cards = [...new Set(rows.map((row) => row.cardId))].join(", ");
-	lines.push(`Read: board_show ${cards} · Reply: board_comment ${cards} · Change: board_update ${cards}`);
+	lines.push(`Read: wb board show ${cards} · Reply: wb board comment ${cards} · Change: wb board update ${cards}`);
 	return lines.join("\n");
 }
 

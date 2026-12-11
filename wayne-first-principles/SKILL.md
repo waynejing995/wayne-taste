@@ -47,7 +47,7 @@ Examples:
 
 ### 3. One-round compact Chinese Align card (HARD GATE)
 
-Send **one** short, phone-readable Chinese alignment card to Wayne in the originating thread/chat and **wait for his confirmation** before writing `brief.md` or calling `bin/dispatch`:
+Send **one** short, phone-readable Chinese alignment card to Wayne in the originating thread/chat and **wait for his confirmation** before writing `brief.md` or calling `wb dispatch`:
 
 ```text
 🧭 **First-Principles Align（对齐后再派单）**
@@ -65,7 +65,7 @@ Send **one** short, phone-readable Chinese alignment card to Wayne in the origin
 
 Once Wayne confirms:
 1. Copy the agreed first-principles invariant and rejected legacy assumption verbatim into the `Invariant:` section of the task brief (right after `Skill:`, per `../_shared/task-prompt.md`).
-2. Dispatch through the standard path (`pi-config/extensions/wayne-bot/bin/dispatch` → `wayne-auto-design-task` / `wayne-plan` + `wayne-work`). Downstream design and implementation MUST treat `Invariant:` as a hard non-negotiable constraint and never regress into patching inside the rejected assumption.
+2. Dispatch through the standard path (`wb dispatch` → `wayne-auto-design-task` / `wayne-plan` + `wayne-work`). Downstream design and implementation MUST treat `Invariant:` as a hard non-negotiable constraint and never regress into patching inside the rejected assumption.
 
 ## Red lines
 

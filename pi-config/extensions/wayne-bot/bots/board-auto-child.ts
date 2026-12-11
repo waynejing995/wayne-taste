@@ -1,5 +1,5 @@
 /**
- * Starts `bin/board auto drain|sync` and logs a non-zero exit. No state import: the MCP server loads home, and
+ * Starts `wb board auto drain|sync` and logs a non-zero exit. No state import: the MCP server loads home, and
  * home must not pull `node:sqlite` into bun.
  */
 import { execFile } from "node:child_process";

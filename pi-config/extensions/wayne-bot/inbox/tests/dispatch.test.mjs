@@ -557,7 +557,7 @@ await checkAsync("remote window commands use ssh, and move or kill failures give
 		ok(err instanceof InboxError && err.message.includes(`${failing} failed`) && err.message.includes("pane 8"), err?.message);
 		ok(err.message.includes("registered as w-1 on pane 8") && err.message.includes("run by hand:"), err.message);
 		ok(err.message.includes("'tern'"), err.message);
-		ok(!err.message.includes("kill the pane") && !err.message.includes("inbox agent add"), err.message);
+		ok(!err.message.includes("kill the pane") && !err.message.includes("wb agent add"), err.message);
 		if (failing === "move") ok(err.message.includes("'move'") && err.message.includes("'kill'"), err.message);
 		else ok(err.message.includes("'kill'") && !err.message.includes("'move'"), err.message);
 		for (const argv of deps.calls.exec) strictEqual(argv[0], "ssh");
@@ -728,7 +728,7 @@ await checkAsync("startup timeout raises with the pane, the kill command and the
 	ok(err instanceof InboxError, `not InboxError: ${err}`);
 	ok(err.message.includes("tern pane 9"), err.message);
 	ok(err.message.includes("tern kill session w-1"), err.message);
-	ok(err.message.includes("inbox agent add w-1 --mux tern --pane '9'"), err.message);
+	ok(err.message.includes("wb agent add w-1 --mux tern --pane '9'"), err.message);
 	strictEqual(deps.calls.register.length, 0);
 });
 await checkAsync("herdr live success: split and pane run succeed, the probe reports alive, and the pane is registered", async () => {
@@ -803,7 +803,7 @@ await checkAsync("a failed register after the agent is up names the pane and pri
 	);
 	ok(err instanceof InboxError && err.message.includes("registering w-1 failed: no tern pane 3"), String(err?.message));
 	ok(err.message.includes("runs on tern pane 3") && err.message.includes("tern kill session w-1"), err.message);
-	ok(err.message.includes("inbox agent add w-1 --mux tern --pane '3'"), err.message);
+	ok(err.message.includes("wb agent add w-1 --mux tern --pane '3'"), err.message);
 });
 
 await checkAsync("a herdr second-step failure after the split names the pane and prints recovery; nothing registered", async () => {
@@ -820,7 +820,7 @@ await checkAsync("a herdr second-step failure after the split names the pane and
 	);
 	ok(err instanceof InboxError && err.message.includes("herdr pane run failed"), String(err?.message));
 	ok(err.message.includes("runs on herdr pane w1-4") && err.message.includes("herdr pane close 'w1-4'"), err.message);
-	ok(err.message.includes("inbox agent add w-1 --mux herdr --pane 'w1-4'"), err.message);
+	ok(err.message.includes("wb agent add w-1 --mux herdr --pane 'w1-4'"), err.message);
 	strictEqual(deps.calls.register.length, 0);
 });
 

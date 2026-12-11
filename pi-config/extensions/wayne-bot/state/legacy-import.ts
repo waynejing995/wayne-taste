@@ -474,7 +474,7 @@ function strayRuntime(store: InboxStore): StrayRuntime | undefined {
 /**
  * Once `agents` or `schedule` is imported, a rules.yaml that again holds that runtime state was written by an
  * older build that missed the fence. The reader ignores those keys (the database keeps agent watches and run
- * state) and prints one stderr warning naming the file, the keys, and `bin/bot db import`. It writes nothing:
+ * state) and prints one stderr warning naming the file, the keys, and `wb db import`. It writes nothing:
  * a runtime read must not rewrite rules.yaml. The same file and key set warns once per process.
  */
 export function assertNoStrayRuntime(store: InboxStore): void {
@@ -485,7 +485,7 @@ export function assertNoStrayRuntime(store: InboxStore): void {
 	if (strayWarned.has(mark)) return;
 	strayWarned.add(mark);
 	process.stderr.write(
-		`warning: ${file} holds runtime state (${found.keys.join(", ")}) written by an older wayne-bot build; ignored, the database keeps that state; bin/bot db import ${store.slug} strips it once every session runs the new build\n`,
+		`warning: ${file} holds runtime state (${found.keys.join(", ")}) written by an older wayne-bot build; ignored, the database keeps that state; wb db import ${store.slug} strips it once every session runs the new build\n`,
 	);
 }
 

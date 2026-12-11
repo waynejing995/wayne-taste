@@ -32,7 +32,7 @@
  * cursor the moment Teams answers, so replies route to the session and a crash between runs never posts a second
  * root. The card is built here and sent through the Teams core's own send, with no model in between: a model asked
  * to copy it could be refused by a content filter or time out after the send. Probe does not write the SharePoint
- * task board: the Coordinator LLM (`teams_board` / `inbox board`) and the `✅` reaction hook are the single source
+ * task board: the Coordinator LLM (`wb inbox teams-board`) and the `✅` reaction hook are the single source
  * of truth for card status. A card send that fails is logged and the same digest goes out as plain text. A digest
  * counts as sent only when Teams accepted it; otherwise the run fails, naming the send, and the next due run sends
  * it again — per thread, so a failed one does not lose the receipts of the threads that succeeded.
@@ -586,7 +586,7 @@ function observe(store: InboxStore, a: AgentEntry, prev: Observed | undefined, p
 	if (phase === "gone" && prev.phase !== "gone") {
 		const agent = next.agent;
 		const resume = agent?.session
-			? ` Resume: ${agent.cwd ? `cd ${agent.cwd} && ` : ""}omp --resume ${agent.session}, then inbox agent add ${a.name} --mux ${a.mux} --pane <new pane>`
+			? ` Resume: ${agent.cwd ? `cd ${agent.cwd} && ` : ""}omp --resume ${agent.session}, then wb agent add ${a.name} --mux ${a.mux} --pane <new pane>`
 			: "";
 		events.push({ key: `gone:${agent?.pid ?? a.since ?? ""}`, event: "ended", state: "gone", note: `no agent process in ${a.mux} pane ${a.pane} on ${a.host || "local"}. RESULT status: ${p.rstatus || "none"}.${resume}` });
 	}

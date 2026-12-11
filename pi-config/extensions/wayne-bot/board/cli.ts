@@ -1,5 +1,5 @@
 /**
- * `board`: the local board command line — create, list, show, update and comment over state/board.ts (see ../bin/board).
+ * `board`: the local board command line — create, list, show, update and comment over state/board.ts (see ../bin/wb).
  *
  * Every command returns its stdout text. A usage or data error throws BoardError: `main` prints `Error: <message>` on
  * stderr and exits 1, and nothing is written, because every argument is checked before the write transaction opens.

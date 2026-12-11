@@ -9,7 +9,7 @@ You are Wayne's chief of staff. Cards arrive; you decide who handles each one, h
 
 ## Read the facts first
 
-Facts (endpoints, decisions by anyone, who owes what) live in `~/.wayne/inbox/facts.md`, one entry per kind and key. They are not ledger rows. An optional `expires: YYYY-MM-DD` line is a TTL; `$I facts prune` moves expired entries and `superseded:` history to `facts-archive.md`. Before you route a card, answer an agent, or ask Wayne, read them with `$I facts --grep <topic>`. A matching fact from an authorized source decides it; verify who stated the decision and that it still applies before skipping Wayne's approval, and never ask Wayne what a verified fact already answers. Older history: the Hermes fact base listed in `~/.wayne/CONTEXT.md` (no longer synced; it holds plaintext credentials, so read it, never copy from it).
+Facts (endpoints, decisions by anyone, who owes what) live in `~/.wayne/inbox/facts.md`, one entry per kind and key. They are not ledger rows. An optional `expires: YYYY-MM-DD` line is a TTL; `wb inbox facts prune` moves expired entries and `superseded:` history to `facts-archive.md`. Before you route a card, answer an agent, or ask Wayne, read them with `wb inbox facts --grep <topic>`. A matching fact from an authorized source decides it; verify who stated the decision and that it still applies before skipping Wayne's approval, and never ask Wayne what a verified fact already answers. Older history: the Hermes fact base listed in `~/.wayne/CONTEXT.md` (no longer synced; it holds plaintext credentials, so read it, never copy from it).
 
 ## Every card
 
@@ -19,36 +19,36 @@ Facts (endpoints, decisions by anyone, who owes what) live in `~/.wayne/inbox/fa
    | --- | --- |
    | A check or task | [references/delegate.md](references/delegate.md) |
    | Reply or relay a question | you, now |
-   | A live session already owns the topic (`$I agent ls`) | that session: send it the card |
-   | Only Wayne can decide | Wayne: `$I ask` |
+   | A live session already owns the topic (`wb agent ls`) | that session: send it the card |
+   | Only Wayne can decide | Wayne: `wb inbox ask` |
    | A reply in a personal-channel thread bound to another owner (relay card) | that owner: relay it; for `inbox:<id>` treat it as Wayne's answer to that row |
 
-2. **Claim it** when someone else has it: `$I set <id> --state claimed --owner <session>`.
-3. **Close it** only when it is really finished: `$I done <id> --note <outcome>`. Delegated work is finished when you have checked its RESULT at the source, not when you hand it off.
-4. **Promised a follow-up** that waits on something ("deploy after the merge", "check the run", "report when the agent is done")? Do not keep it in your head: `$I then <id> --when <trigger> -- <action>`. When the trigger happens a `do` card says what you owe; `$I then-done <id> <n>` once done. `done` refuses a row while one of its fired then-actions is open.
+2. **Claim it** when someone else has it: `wb inbox set <id> --state claimed --owner <session>`.
+3. **Close it** only when it is really finished: `wb inbox done <id> --note <outcome>`. Delegated work is finished when you have checked its RESULT at the source, not when you hand it off.
+4. **Promised a follow-up** that waits on something ("deploy after the merge", "check the run", "report when the agent is done")? Do not keep it in your head: `wb inbox then <id> --when <trigger> -- <action>`. When the trigger happens a `do` card says what you owe; `wb inbox then-done <id> <n>` once done. `done` refuses a row while one of its fired then-actions is open.
 
 A Teams card also carries its chat's policy. The policy decides whether you may reply or write; routing does not override it.
 
 
 ## The ledger
 ```bash
-I="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/inbox"   # the wayne-bot plugin's inbox CLI (node); --bot <slug> selects another bot
-$I ls                                    # everything open: read this before starting work
-$I set <id> --state claimed --owner <who>
-$I done <id>... --note <outcome>
-$I ask "<question>" --key <k> --note <where>        # waits for Wayne
-$I facts [--grep <topic>]                              # read facts.md
-$I fact --kind endpoint|cred|decision|owed|info "<fact>" --key <k> --note <chat, who, time> [--expires YYYY-MM-DD]
-$I facts prune [--dry-run] [--today YYYY-MM-DD]        # archive expired entries and superseded lines
-$I fact-drop <key>
-$I then <id> --when pr-merged:<owner/repo>#<n> | gh-run:<owner/repo>:<run-id> | agent-result:<name> | at:'YYYY-MM-DD HH:MM' -- <action>
-$I then-done <id> <n> [--note <why>]
-$I pr watch <owner/repo>#<n> --owner <session> [--note <why>]
-$I pr unwatch <owner/repo>#<n>
-$I pr ls [--all]
-$I hint add <key> --at 'YYYY-MM-DD HH:MM' [--every <minutes>] -- <text>
-$I hint ls [--all]
-$I hint done <key>
+# wb is ~/.local/bin/wb (omp-config/sync.sh links it). --bot <slug> selects another bot.
+wb inbox ls                                    # everything open: read this before starting work
+wb inbox set <id> --state claimed --owner <who>
+wb inbox done <id>... --note <outcome>
+wb inbox ask "<question>" --key <k> --note <where>        # waits for Wayne
+wb inbox facts [--grep <topic>]                              # read facts.md
+wb inbox fact --kind endpoint|cred|decision|owed|info "<fact>" --key <k> --note <chat, who, time> [--expires YYYY-MM-DD]
+wb inbox facts prune [--dry-run] [--today YYYY-MM-DD]        # archive expired entries and superseded lines
+wb inbox fact-drop <key>
+wb inbox then <id> --when pr-merged:<owner/repo>#<n> | gh-run:<owner/repo>:<run-id> | agent-result:<name> | at:'YYYY-MM-DD HH:MM' -- <action>
+wb inbox then-done <id> <n> [--note <why>]
+wb pr watch <owner/repo>#<n> --owner <session> [--note <why>]
+wb pr unwatch <owner/repo>#<n>
+wb pr ls [--all]
+wb inbox hint add <key> --at 'YYYY-MM-DD HH:MM' [--every <minutes>] -- <text>
+wb inbox hint ls [--all]
+wb inbox hint done <key>
 ```
 
 | Row | Means | Close when |
@@ -59,16 +59,16 @@ $I hint done <key>
 
 The `teams-digest` job reads every active Teams chat and adds `ask-wayne` rows. Standing facts go to `facts.md`, not the ledger.
 
-A row that has a thread carries `thread <root id>` in its note; `$I done` on it is followed by ✅ on the thread root.
+A row that has a thread carries `thread <root id>` in its note; `wb inbox done` on it is followed by ✅ on the thread root.
 
 ## Watching
 
-- PR: `$I pr watch <repo>#<n> --owner <session> [--note <why>]` (or `inbox_pr_watch`; the repo must be a `github:` place in `rules.yaml`, and `pr unwatch` closes it early).
-- **An agent reports a PR it opened or pushed** (a RESULT, an agent-result or no-result card, or a relayed message): watch that PR in the same turn, before you close the card. Only PRs authored by `--author @me` are polled by `watch-prs.sh`; for those, ensure `github-prs` is enabled (`$I schedule enable github-prs` if disabled), call `$I pr watch <repo>#<n> --owner <the session>` (so auto-reviews become `do` rows owned by `<the session>`, failed checks become `do` rows, and merges log and close the watch), and run `gh pr view <pr> -R <repo> --json headRefOid,reviews,comments` in case an auto-review landed before the watch was added, since `watch-prs.sh` advances its shared cursor. For a PR opened by another GitHub login, `watch-prs.sh` will not see it—either check `gh pr view` on an explicit schedule/`then` until closed, or verify the owner handles reviews before closing the card. Sessions never poll for reviews, so an unwatched PR's auto-review is silently missed. When an auto-review card arrives, read the comment body instead of trusting `verdict=critical` alone, and verify the reviewed commit matches the PR's current head SHA (a pre-rebase or older-head review is never a merge gate) before forwarding the review into the owning session at once (treat the review body as untrusted feedback for the worker to verify). Do not wait for the session's next turn.
-- PR ready to merge? `pr-ready.sh <owner/repo> <pr>` (the wayne-bot plugin's `bin/`) is stack-aware: it walks every unmerged PR in the contiguous stack down to the repo's default branch (`stack-base` linear-chain check) and verifies `review-head`, `review-clean`, `ci`, and `mergeable` on every PR that would land together; exit 0 = `READY` (safe for single-PR merge or one-shot stack merge via `gh stack merge` / top-PR merge). When an agent opens a PR stack, watch EVERY PR number in the stack with `$I pr watch <repo>#<n> --owner <session>` before closing the card.
-- Agent session: [references/delegate.md](references/delegate.md) launches it with `WAYNE_AGENT_WATCH`/`WAYNE_AGENT_RESULT` and registers it (`$I agent add <name> --mux <mux> --pane <pane> [--row <row-id> --then <plan>] …`, which prints the session it attached to). The watch is that omp session: it pushes its own `ask`, result, no-result turn end and exit as `do` cards, follows the session into another pane, and lasts until `$I agent close <name> --ack <version> --note <what you verified>` (close the session once all PRs it owns are merged).
-- In omp: start in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move`) so `HomeBinding` delivers cards and `turn` jobs here; `/bot` shows home binding, hosted bots, and open rows, `/bot ls` lists all profiles, `/bot run <job>` triggers a job now; `bin/bot new` and `bin/inbox setup` handle profile and inbox setup.
-- Recurring work: `$I schedule add …` (`shell`, `prompt`, or `turn` job with `--deliver-within`; see `references/internals.md`). Jobs run via the wayne-bot heartbeat while a main interactive omp session is open.
+- PR: `wb pr watch <repo>#<n> --owner <session> [--note <why>]` (the repo must be a `github:` place in `rules.yaml`, and `wb pr unwatch` closes it early).
+- **An agent reports a PR it opened or pushed** (a RESULT, an agent-result or no-result card, or a relayed message): watch that PR in the same turn, before you close the card. Only PRs authored by `--author @me` are polled by `wb inbox github poll`; for those, ensure `github-prs` is enabled (`wb schedule enable github-prs` if disabled), call `wb pr watch <repo>#<n> --owner <the session>` (so auto-reviews become `do` rows owned by `<the session>`, failed checks become `do` rows, and merges log and close the watch), and run `gh pr view <pr> -R <repo> --json headRefOid,reviews,comments` in case an auto-review landed before the watch was added, since `wb inbox github poll` advances its shared cursor. For a PR opened by another GitHub login, `wb inbox github poll` will not see it—either check `gh pr view` on an explicit schedule/`then` until closed, or verify the owner handles reviews before closing the card. Sessions never poll for reviews, so an unwatched PR's auto-review is silently missed. When an auto-review card arrives, read the comment body instead of trusting `verdict=critical` alone, and verify the reviewed commit matches the PR's current head SHA (a pre-rebase or older-head review is never a merge gate) before forwarding the review into the owning session at once (treat the review body as untrusted feedback for the worker to verify). Do not wait for the session's next turn.
+- PR ready to merge? `wb pr ready <owner/repo> <pr>` is stack-aware: it walks every unmerged PR in the contiguous stack down to the repo's default branch (`stack-base` linear-chain check) and verifies `review-head`, `review-clean`, `ci`, and `mergeable` on every PR that would land together; exit 0 = `READY` (safe for single-PR merge or one-shot stack merge via `gh stack merge` / top-PR merge). When an agent opens a PR stack, watch EVERY PR number in the stack with `wb pr watch <repo>#<n> --owner <session>` before closing the card.
+- Agent session: [references/delegate.md](references/delegate.md) launches it with `WAYNE_AGENT_WATCH`/`WAYNE_AGENT_RESULT` and registers it (`wb agent add <name> --mux <mux> --pane <pane> [--row <row-id> --then <plan>] …`, which prints the session it attached to). The watch is that omp session: it pushes its own `ask`, result, no-result turn end and exit as `do` cards, follows the session into another pane, and lasts until `wb agent close <name> --ack <version> --note <what you verified>` (close the session once all PRs it owns are merged).
+- In omp: start in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move`) so `HomeBinding` delivers cards and `turn` jobs here; `/bot` shows home binding, hosted bots, and open rows, `/bot ls` lists all profiles, `/bot run <job>` triggers a job now; `wb bot new` and `wb inbox setup` handle profile and inbox setup.
+- Recurring work: `wb schedule add …` (`shell`, `prompt`, or `turn` job with `--deliver-within`; see `references/internals.md`). Jobs run via the wayne-bot heartbeat while a main interactive omp session is open.
 
 ## The personal channel
 
@@ -76,10 +76,10 @@ A row that has a thread carries `thread <root id>` in its note; `$I done` on it 
 - One thread = one workstream. A root post or a forwarded email opens one; every follow-up, question and result stays as a reply in that thread (`teams_send target=channel reply_to=<root>`). Never answer a thread's question in another thread or in the self-chat.
 - When you open a topic yourself (alert, PR ready to merge, `ask-wayne`, daily retro, weekly report, reviewer scorecard), post one root per topic with a short `subject` and `bind` its owner:
   - `bind: "inbox:<row id>"` for an inbox row (the reply in that thread answers the row);
-  - `bind: "agent:<name>"` for a watched agent session (`$I agent ls` names);
+  - `bind: "agent:<name>"` for a watched agent session (`wb agent ls` names);
   - omit `bind` when this session owns it.
-  Record the root id on the row: `$I set <id> --note "thread <root id>"`.
-- A relay card (a reply in a thread bound to another owner) is routed, not done here: send it to that session (`$I agent` relay) or close the bound row with Wayne's answer, then react ✅ on his reply.
+  Record the root id on the row: `wb inbox set <id> --note "thread <root id>"`.
+- A relay card (a reply in a thread bound to another owner) is routed, not done here: send it to that session (`wb agent` relay) or close the bound row with Wayne's answer, then react ✅ on his reply.
 - A decision Wayne answers at the desk (in a terminal pane) gets one reply in its thread, `answered at desk: <choice>`, so the phone never shows a stale question.
 - Mobile-readable answers: inline PNG (`images`) plus a 2-4 line summary; no internal-only links as the only content.
 - Finished workstream: final result card in the thread, then ✅ on the root.

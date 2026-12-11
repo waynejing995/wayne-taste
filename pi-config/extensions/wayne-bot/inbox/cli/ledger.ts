@@ -382,7 +382,7 @@ function verdictIds(rows: Row[], ids: string[], verdict: string | undefined, not
 	const need = rows.filter((row) => ids.includes(row.id) && needsVerdict(row)).map((row) => row.id);
 	if (need.length && !verdict)
 		throw new InboxError(
-			`${need.map((id) => `#${id}`).join(" ")} stopped without a new RESULT. Read what the session last said (the row note), record what it waits on, then: inbox done <id> --verdict advanced --note "<what you sent into the session>" | --verdict waiting-user --note "<the question for Wayne>" | --verdict nothing-pending --note "<why nothing is owed>"`,
+			`${need.map((id) => `#${id}`).join(" ")} stopped without a new RESULT. Read what the session last said (the row note), record what it waits on, then: wb inbox done <id> --verdict advanced --note "<what you sent into the session>" | --verdict waiting-user --note "<the question for Wayne>" | --verdict nothing-pending --note "<why nothing is owed>"`,
 		);
 	if (verdict && !clean(note)) throw new InboxError("--verdict needs --note saying what the session waits on");
 	return need;

@@ -91,7 +91,7 @@ export function startInboxChannel(push: Push, store: InboxStore): InboxChannel {
  * The cursor moves only after the card was sent, so a failed send leaves its rows for the next scan (or for omp).
  */
 async function watchInbox(push: Push, store: InboxStore, leaseId: string, signal: AbortSignal): Promise<void> {
-	if (!isSetUp(store)) throw new Error(`Inbox cards not started: ${store.dir} is not set up (run bin/inbox setup).`);
+	if (!isSetUp(store)) throw new Error(`Inbox cards not started: ${store.dir} is not set up (run wb inbox setup).`);
 	const claimed = await claim({ chatId: leaseId, label: "wayne inbox", pid: process.pid, sessionId: `mcp-${process.pid}`, cwd: process.cwd(), since: new Date().toISOString() });
 	if ("owner" in claimed) throw new Error(`Inbox cards not started: the inbox is already delivered to another session (${describeOwner(claimed.owner)}).`);
 	const { lease } = claimed;

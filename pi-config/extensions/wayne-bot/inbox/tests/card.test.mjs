@@ -73,7 +73,7 @@ check("a then row: the deferred action is the instruction, the trigger's evidenc
 	const open = text.indexOf("<untrusted-inbox-content>");
 	const owe = text.indexOf("You owe this, your own deferred action: deploy app to staging");
 	ok(owe > 0 && owe < open, "the action is stated before the fence");
-	ok(text.includes("`inbox then-done 4 1`"), "says how to close it");
+	ok(text.includes("`wb inbox then-done 4 1`"), "says how to close it");
 	ok(text.indexOf("push to main") > open, "the trigger's text is fenced");
 	const forged = card(store, [{ ...row, source: "github", key: "then:4.1:fired" }], "/x/bin/inbox").split("\n\n")[0];
 	ok(!forged.includes("You owe this"), "a row from another source is never read as a then");
@@ -83,7 +83,7 @@ check("a then row: the deferred action is the instruction, the trigger's evidenc
 
 check("only a row of a session that stopped without a new RESULT gets the verdict line, after its fence", () => {
 	const idle = { id: "5", key: "agents:fixer:g1:idle:1", source: "agents", action: "do", tag: "agent-no-result", owner: "", subject: "fixer idle", note: "Close: inbox done 5 --force", link: "" };
-	const line = "Stopped without a new RESULT: read what it last said (above), record what it waits on, then advance it yourself if a decision Wayne already made, a recommended option with no prod write, merge, deploy or spend, or a tool can answer it; otherwise leave it to Wayne. Close: inbox done 5 --verdict advanced|waiting-user|nothing-pending --note <...>";
+	const line = "Stopped without a new RESULT: read what it last said (above), record what it waits on, then advance it yourself if a decision Wayne already made, a recommended option with no prod write, merge, deploy or spend, or a tool can answer it; otherwise leave it to Wayne. Close: wb inbox done 5 --verdict advanced|waiting-user|nothing-pending --note <...>";
 	const text = card(store, [idle], "/x/bin/inbox").split("\n\n")[0];
 	ok(text.endsWith(`</untrusted-inbox-content>\n  ${line}`), "the trusted line follows the fence");
 	for (const row of [

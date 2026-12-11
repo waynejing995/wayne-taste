@@ -39,7 +39,7 @@ export class BotConfigError extends Error {
 /** No profile folder with that slug. `how` replaces the default fix-it advice. */
 export class BotNotFound extends Error {
 	constructor(slug: string, how?: string) {
-		super(`no bot '${slug}'${how ? `; ${how}` : `; create it with 'bot new ${slug}'`}`);
+		super(`no bot '${slug}'${how ? `; ${how}` : `; create it with 'wb bot new ${slug}'`}`);
 	}
 }
 

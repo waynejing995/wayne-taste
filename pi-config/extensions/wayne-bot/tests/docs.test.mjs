@@ -47,9 +47,9 @@ check("U29: wayne-inbox/references/internals.md describes wayne-bot.sqlite table
 	strictEqual(text.includes("To watch a PR, add its number"), false, "internals.md must not tell operators to hand-add PR numbers");
 });
 
-check("U29: wayne-inbox/references/delegate.md checks open PRs with `$I pr ls`", () => {
+check("U29: wayne-inbox/references/delegate.md checks open PRs with `wb pr ls`", () => {
 	const text = readFileSync(join(REPO, "wayne-inbox", "references", "delegate.md"), "utf8");
-	ok(text.includes("$I pr ls"), "delegate.md must use `$I pr ls`");
+	ok(text.includes("wb pr ls"), "delegate.md must use `wb pr ls`");
 	strictEqual(text.includes("check `rules.yaml` for any other open PRs"), false, "delegate.md must not tell agents to check rules.yaml for open PRs");
 });
 

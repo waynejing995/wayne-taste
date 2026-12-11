@@ -69,6 +69,7 @@ export const groups = [
 	{ label: "boundary", script: join(root, "tests", "boundary.test.mjs"), local: false },
 	{ label: "docs", script: join(root, "tests", "docs.test.mjs"), local: false },
 	{ label: "callers", script: join(root, "tests", "callers.test.mjs"), local: false },
+	{ label: "callers wb", script: join(root, "tests", "callers-wb.test.mjs"), local: false },
 	{ label: "inbox store", script: join(root, "tests", "store.test.mjs"), local: false },
 	{ label: "incident", script: join(root, "tests", "incident.test.mjs"), local: false },
 	{ label: "catchup", script: join(root, "tests", "catchup.test.mjs"), local: false },

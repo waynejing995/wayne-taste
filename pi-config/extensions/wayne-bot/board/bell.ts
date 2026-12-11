@@ -1,6 +1,6 @@
 /**
  * Per-bot wake doorbell: a Linux abstract Unix socket bound by the bot's active
- * HomeBinding and rung by `bin/board` after committing a wake row.
+ * HomeBinding and rung by `wb board` after committing a wake row.
  */
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";

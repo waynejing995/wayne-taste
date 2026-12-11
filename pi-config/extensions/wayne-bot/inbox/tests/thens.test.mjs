@@ -191,7 +191,7 @@ await check("agent close without --ack refuses and prints liveness, phase, RESUL
 		"  open: none",
 		"  verified: tests pass",
 		`open thens: ${id}.1 waits for agent-result:fixer: report it`,
-		`Not closed. Read the RESULT at its source, then: inbox agent close fixer --ack ${HASH} --note <what you verified>`,
+		`Not closed. Read the RESULT at its source, then: wb agent close fixer --ack ${HASH} --note <what you verified>`,
 	].join("\n"));
 	deepStrictEqual(readAgents(store).map((a) => [a.name, a.closing]), [["fixer", undefined]]);
 	ok(readThens(store).every((t) => !t.done), "the plan stays armed");
@@ -201,7 +201,7 @@ await check("agent close of a session with no RESULT reports none and an unknown
 	await watchFixer();
 	const said = await message(closeAgent(store, "fixer", {}, pane({ alive: false, session: "", smtime: 0, waiting: false })));
 	ok(said.startsWith("fixer: gone, phase gone, idle ? min, tmux pane s:1 on local\nRESULT none, version none\n  status: -\n  open: -\n  verified: -\n"), said);
-	ok(said.endsWith("inbox agent close fixer --ack none --note <what you verified>"), said);
+	ok(said.endsWith("wb agent close fixer --ack none --note <what you verified>"), said);
 });
 
 await check("agent close of an unwatched name is refused through the CLI", async () => {
@@ -276,7 +276,7 @@ await check("killGuard blocks tern, tmux and herdr kills of a watched pane by id
 		["herdr pane close h-7", "herd"],
 	]) {
 		const reason = killGuard(command, watched);
-		ok(reason?.includes(`inbox agent close ${name}`), `${command} -> ${reason}`);
+		ok(reason?.includes(`wb agent close ${name}`), `${command} -> ${reason}`);
 	}
 });
 
@@ -486,7 +486,7 @@ await check("done on a then card is refused and names then-done", async () => {
 	await inbox(["then", id, "--when", "at:2026-11-11 10:00", "--", "tell the team"], store);
 	await checkThens(store, { now: T0 });
 	const [card] = thenRows();
-	await rejects(() => inbox(["done", card.id], store), new RegExp("#" + card.id + " is the card of then " + id + "\\.1: close it with `inbox then-done " + id + " 1`"));
+	await rejects(() => inbox(["done", card.id], store), new RegExp("#" + card.id + " is the card of then " + id + "\\.1: close it with `wb inbox then-done " + id + " 1`"));
 	await rejects(() => inbox(["done", card.id, "--force", "--note", "skip it"], store), new RegExp("#" + card.id + " is the card of then " + id + "\\.1"));
 	ok(thenRows().some((r) => r.id === card.id), "the card stays live");
 });

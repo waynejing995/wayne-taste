@@ -56,7 +56,7 @@ try {
 			() => {
 				throw new Error("expected refusal");
 			},
-			(e) => ok(e.message.includes("refuses to remove alpha: it is enabled; run 'bot disable alpha' first"), e.message),
+			(e) => ok(e.message.includes("refuses to remove alpha: it is enabled; run 'wb bot disable alpha' first"), e.message),
 		);
 		ok(existsSync(join(home("alpha"), "bot.yaml")), "profile dir must stay");
 	});

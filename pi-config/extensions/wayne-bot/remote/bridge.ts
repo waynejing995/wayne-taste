@@ -3,7 +3,7 @@
  *
  * Validates Host/Origin loopback constraints, authenticates per-host bearer tokens via
  * `remote/tokens.ts`, parses typed verb payloads, derives `host:label` authorship, and
- * delegates board operations to `bin/board` as an async child process.
+ * delegates board operations to `wb board` as an async child process.
  */
 import { execFile } from "node:child_process";
 import * as http from "node:http";

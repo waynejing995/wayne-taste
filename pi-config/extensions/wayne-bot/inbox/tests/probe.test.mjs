@@ -1524,7 +1524,7 @@ await check("gone is a pane that holds only a shell; the row carries the resume 
 		await f.run(real);
 		deepStrictEqual(f.ledgerKeys("agents:alpha:"), [`agents:alpha:gone:${agentPid}`]);
 		const [row] = liveRows(f.store);
-		ok(row.note.includes(`no agent process in tern pane 1 on local. RESULT status: none. Resume: cd ${process.cwd()} && omp --resume s, then inbox agent add alpha --mux tern --pane <new pane>`), row.note);
+		ok(row.note.includes(`no agent process in tern pane 1 on local. RESULT status: none. Resume: cd ${process.cwd()} && omp --resume s, then wb agent add alpha --mux tern --pane <new pane>`), row.note);
 		ok(f.logs.some((l) => l.startsWith("alpha: ended gone -> ")), f.logs.join("\n"));
 		deepStrictEqual(f.state().watches.alpha.agent, seen.agent, "the agent is kept after gone");
 		f.now = T0 + 240;

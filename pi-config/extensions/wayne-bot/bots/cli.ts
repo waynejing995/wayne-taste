@@ -1,5 +1,5 @@
 /**
- * `bot`: the bot command line — create, list, enable and disable bot profiles (see ../bin/bot).
+ * `bot`: the bot command line — create, list, enable and disable bot profiles (see ../bin/wb).
  *
  * Every command returns its stdout text. A usage or data error is an error: `Error: <message>` on stderr, exit 1.
  */
@@ -125,7 +125,7 @@ function incidents(bot: BotProfile): number {
 /** `bot ls`: one line per bot; a broken profile is listed with its error. */
 async function botLs(): Promise<string> {
 	const profiles = listBots();
-	if (!profiles.length) return `no bots under ${botsRoot()}; create one with 'bot new <slug>'`;
+	if (!profiles.length) return `no bots under ${botsRoot()}; create one with 'wb bot new <slug>'`;
 	let describe: (o: { pid: number; sessionId: string }) => string;
 	let owners: Array<{ chatId: string; pid: number; sessionId: string }>;
 	try {
@@ -135,7 +135,7 @@ async function botLs(): Promise<string> {
 		owners = await lease.listOwners();
 	} catch (e) {
 		if (e instanceof InboxError || e instanceof BotConfigError || e instanceof BotNotFound) throw e;
-		throw new InboxError(`bot ls needs the pi-ext-m365 dependency (its lease module lists hosts): ${e instanceof Error ? e.message : String(e)}`);
+		throw new InboxError(`wb bot ls needs the pi-ext-m365 dependency (its lease module lists hosts): ${e instanceof Error ? e.message : String(e)}`);
 	}
 	const held = (id: string) => {
 		const o = owners.find((w) => w.chatId === id);
@@ -207,7 +207,7 @@ async function assertNoHeldLeases(root: string, slugs?: string[]): Promise<void>
 		owners = await lease.listOwners();
 	} catch (e) {
 		if (e instanceof InboxError || e instanceof BotConfigError || e instanceof BotNotFound) throw e;
-		throw new InboxError(`bot db import needs the pi-ext-m365 dependency (its lease module lists hosts): ${e instanceof Error ? e.message : String(e)}`);
+		throw new InboxError(`wb db import needs the pi-ext-m365 dependency (its lease module lists hosts): ${e instanceof Error ? e.message : String(e)}`);
 	}
 	const held: string[] = [];
 	for (const store of stores) {

@@ -65,7 +65,7 @@ try {
 		strictEqual(r.status, 0, r.stderr);
 		ok(r.stdout.includes("role - -> backend"), r.stdout);
 		ok(r.stdout.includes("colleagues: refreshed"), r.stdout);
-		ok(soulOf("beta").includes("_Generated from `bot.yaml` — run `bot new|edit|enable|disable|rm` to change it._"), "roster header names bot edit");
+		ok(soulOf("beta").includes("_Generated from `bot.yaml` — run `wb bot new|edit|enable|disable|rm` to change it._"), "roster header names bot edit");
 		const soul = soulOf("alpha");
 		strictEqual(blockCount(soul), 1, soul);
 		const row = soul.split("\n").find((l) => l.startsWith("| beta "));

@@ -1,6 +1,6 @@
 /**
  * The shared board on `wayne-bot.sqlite`: schema v1 for cards, append-only comments, change events,
- * and the wake outbox. Plain node only (no pi import), so `bin/board` on node and the plugin in omp
+ * and the wake outbox. Plain node only (no pi import), so `wb board` on node and the plugin in omp
  * share it. All board SQL lives here; every mutation is one `BEGIN IMMEDIATE … COMMIT`, so a change
  * and the wakes it causes commit or roll back together, and concurrent writers queue on `busy_timeout`.
  */

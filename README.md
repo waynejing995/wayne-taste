@@ -30,7 +30,7 @@ flowchart LR
 
 ### 1. Coordinator & delegation (`wayne-inbox`)
 - **Coordinator stays thin**: reads the ledger/RESULTs, routes work, answers questions from evidence, escalates only real decisions to Wayne (plain Chinese, 2–3 options with recommendation), and verifies claimed outcomes at source (`gh pr view`, live runtime checks). Never edits product code inline.
-- **One isolated checkout per task**: every new task runs in its own `ovnfs` checkout (`ovnfs new --name <topic> --rev origin/main` from the source repo root) inside a `tern` session, registered via `inbox agent add` with a completion `then` trigger — push, never poll.
+- **One isolated checkout per task**: every new task runs in its own `ovnfs` checkout (`ovnfs new --name <topic> --rev origin/main` from the source repo root) inside a `tern` session, registered via `wb agent add` with a completion `then` trigger — push, never poll.
 - **Check direct user replies**: before re-asking Wayne about a watched session's open question, check all `role: "user"` messages in that session's `.jsonl` since the last check.
 - **Model routing**: coding/testing subagents use only the `task` role / `small-model` (never self-promote to Opus or `highend-nonopus` — ask the coordinator for help instead; attached to every brief and injected into agent calls by `omp-config/extensions/coding-worker-model-prompt.ts`); UI/design Gemini steps use `gemini-4-neon` (exact per-host selector in `~/.wayne/CONTEXT.md`); review voices keep their own configured model.
 
@@ -53,9 +53,9 @@ flowchart LR
 ### 4. Wrap-up: retro & mandatory cleanup (`wayne-compress`, `wayne-inbox/references/delegate.md`)
 - After a watched session finishes (`status: done`), run one unattended `wayne-compress` retro round (**top 3** costliest candidates only, apply nothing). Routine candidates are de-duplicated into `~/.wayne/inbox/retro-queue.md` and sent as one consolidated Teams self-chat digest daily at **17:00** (only data-destructive/high-risk findings escalate immediately).
 - **Mandatory 4-step `Close`** once all owned PRs merge (or a no-PR run completes retro):
-  1. Check `inbox pr ls` lists no open PR watch the session owns.
+  1. Check `wb pr ls` lists no open PR watch the session owns.
   2. **Teardown before killing the pane**: stop/remove session-owned Docker stacks/containers/dev servers, remove `/tmp/<prefix>-*` and secret env files, prune task `context.md` (keep `RESULT*.md`).
-  3. `inbox agent close <name> --ack <version> --note "<verified & cleaned>"`, then kill the pane.
+  3. `wb agent close <name> --ack <version> --note "<verified & cleaned>"`, then kill the pane.
   4. Remove the checkout (`ovnfs rm <name>` / `git worktree remove`).
 
 ### 5. Maintenance loop (`wayne-neat`, `wayne-arch-sweep`)

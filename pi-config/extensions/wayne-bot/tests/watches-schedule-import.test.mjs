@@ -367,7 +367,7 @@ try {
 		const toolCall = handlers.get("tool_call")[0];
 		const blocked = toolCall({ toolName: "bash", input: { command: "tmux kill-pane -t %77" } });
 		ok(blocked?.block === true, "watched tmux pane must be blocked");
-		ok(blocked.reason.includes("watched-pane") && blocked.reason.includes("inbox agent close watched-pane"), blocked.reason);
+		ok(blocked.reason.includes("watched-pane") && blocked.reason.includes("wb agent close watched-pane"), blocked.reason);
 		ok(!readFileSync(join(bot.inbox, "rules.yaml"), "utf8").includes("agent_watch"), "agent_watch imported out of rules.yaml");
 
 		const allowed = toolCall({ toolName: "bash", input: { command: "tmux kill-pane -t %99" } });

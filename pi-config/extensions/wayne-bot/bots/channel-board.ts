@@ -1,6 +1,6 @@
 /**
  * The personal-channel board listener. m365 calls it synchronously; the event is in `board_inbound` before
- * the call returns, and `bin/board auto drain` applies it as an async child so no SQLite wait runs on omp [D12, D19].
+ * the call returns, and `wb board auto drain` applies it as an async child so no SQLite wait runs on omp [D12, D19].
  */
 import { onChannelBoardEvent, type ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 import { homeBot } from "../bots/home.ts";
@@ -12,7 +12,7 @@ import { startBoardAuto, type BoardRun } from "./board-auto-child.ts";
 /** Process-level slot so a subagent load/reload replaces the old listener instead of stacking one per load. */
 const LISTENER_SLOT = Symbol.for("wayne-bot.channelBoardListener");
 
-/** Register the channel-board listener. `run` replaces the `bin/board` child in tests. Returns unsubscribe. */
+/** Register the channel-board listener. `run` replaces the `wb board` child in tests. Returns unsubscribe. */
 export function registerChannelBoardListener(opts?: {
 	run?: BoardRun;
 	listen?: (listener: (e: ChannelBoardDelivery) => void) => () => void;

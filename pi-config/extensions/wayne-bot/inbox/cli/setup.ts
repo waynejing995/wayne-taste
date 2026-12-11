@@ -96,7 +96,7 @@ export function setup(store: InboxStore): string {
 		.map((j) => `${j.name}${j.enabled === false ? " (disabled)" : ` next ${j.next_fire}`}`)
 		.join(", ");
 	const lines = [made.length ? made.join("\n") : `${store.dir} is already set up`, `jobs: ${jobs || "none"}`];
-	if (missing.length) throw new InboxError(`${lines.join("\n")}\nmissing:\n${missing.map((m) => `  ${m}`).join("\n")}\nInstall them, or \`inbox schedule disable <job>\`, then run setup again.`);
+	if (missing.length) throw new InboxError(`${lines.join("\n")}\nmissing:\n${missing.map((m) => `  ${m}`).join("\n")}\nInstall them, or \`wb schedule disable <job>\`, then run setup again.`);
 	lines.push("tools: ok", "Jobs run while a main omp session is open; cards and turns go to the bot's home session: start omp in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move` into it). `/bot` shows status.");
 	return lines.join("\n");
 }
