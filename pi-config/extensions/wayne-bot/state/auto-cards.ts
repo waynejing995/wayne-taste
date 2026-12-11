@@ -8,8 +8,9 @@ import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { InboxError, type Row } from "../inbox/cli/ledger.ts";
 import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
-import { closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
+import { addSystemComment, agentCardFor, closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
 import { SCHEMA_VERSION, withRead, withWrite, type SqliteDb } from "./db.ts";
+import { liveAlertOwners } from "./watches.ts";
 import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 
 /** One inbox row's card: `inbox-row:<bot>:<id>`, live and archived rows alike. */
@@ -24,6 +25,12 @@ export const prKey = (repo: string, n: number): string => `pr:${repo}#${n}`;
 /** One personal-channel thread root's card: `teams-thread:<channelId>:<rootId>`. */
 export const threadKey = (channelId: string, rootId: string): string => `teams-thread:${channelId}:${rootId}`;
 
+/** A row a session's probe wrote as its own ask: source `agents`, key `agents:<name>:ask:<n>`. */
+const isSessionAsk = (row: Row): boolean => row.source === "agents" && /^agents:[^:]+:ask:/.test(row.key ?? "");
+
+/** A row `done --verdict waiting-user` turned into Wayne's question: its note starts with the conversion's marker (ledger.ts doneRows). */
+const isConverted = (row: Row): boolean => (row.note ?? "").startsWith("[waiting-user]");
+
 /**
  * The card one inbox row carries: tag `ask-wayne` is Wayne's question (decision, waiting), tag `incident` a job
  * failure (alert, open), an explicit kind/status — the tagged-schedule case — wins over the tag, and every other
@@ -31,8 +38,10 @@ export const threadKey = (channelId: string, rootId: string): string => `teams-t
  * is the source key: the row's identity is the event.
  */
 export function rowCardSpec(bot: string, id: string, row: Row, explicit?: Pick<AutoCardSpec, "kind" | "status">): AutoCardSpec | undefined {
-	// A probe ask event (`agents:<name>:ask:<id>`, source `agents`) is the session's own question: it yields no card even when a rule retags it `ask-wayne`. An explicit `inbox ask` has another source, and `done --verdict waiting-user` keeps the row's original key, so both still yield their card.
-	if (!explicit && row.source === "agents" && /^agents:[^:]+:ask:/.test(row.key ?? "")) return undefined;
+	// A session's own probe ask (source `agents`, key `agents:<name>:ask:<n>`) is the session's question, not Wayne's: it
+	// yields no card even when a rule retags it `ask-wayne`. `done --verdict waiting-user` converts such a row and marks
+	// its note `[waiting-user]`; that conversion is Wayne's question and keeps its decision/waiting card, so it is exempt.
+	if (!explicit && isSessionAsk(row) && !isConverted(row)) return undefined;
 	const card = explicit
 		?? (row.tag === "ask-wayne"
 			? { kind: "decision" as const, status: "waiting" as const }
@@ -105,6 +114,53 @@ export function prCardAction(bot: string, repo: string, snap: PrCardSnapshot): {
 			coveredBy: prEpisodeCoveredBy(eventKey),
 		},
 	};
+}
+
+/** One PR alert comment for one owner's agent card: the owner's bot is woken by it [R18]. */
+export interface PrAbsorb {
+	bot: string;
+	owner: string;
+	body: string;
+}
+
+export type PrAlertAction = { close: string } | { upsert: AutoCardSpec } | { absorb: PrAbsorb[] };
+
+/**
+ * The PR card action when a PR's owner has a live agent card [R18, D15]. A close passes through, and so does an upsert
+ * while a live `pr:` card already holds the PR (the caller passes no owners then). Otherwise, with live owners, each
+ * owner's card gets one comment: one line per blocker, `PR <repo>#<n> CI failing @<head7>` and/or
+ * `PR <repo>#<n> critical review @<head7>`. The same head repeats the same body, which the card dedups.
+ */
+export function prAlertAction(bot: string, repo: string, snap: PrCardSnapshot, liveOwners: Array<{ bot: string; owner: string }>): PrAlertAction {
+	const action = prCardAction(bot, repo, snap);
+	if (!("upsert" in action) || liveOwners.length === 0) return action;
+	const ref = `${repo}#${snap.number}`;
+	const head7 = (snap.headSha ?? "-").slice(0, 7);
+	// Both blockers share one body, one line each: one comment and one wake per owner [R18].
+	const body = [
+		snap.ciState === "FAILURE" ? `PR ${ref} CI failing @${head7}` : undefined,
+		snap.reviewVerdict === "critical" ? `PR ${ref} critical review @${head7}` : undefined,
+	]
+		.filter((line): line is string => line !== undefined)
+		.join("\n");
+	return { absorb: liveOwners.map((o) => ({ bot: o.bot, owner: o.owner, body })) };
+}
+
+/**
+ * The live owners a PR alert is absorbed into. A live `pr:` card already holding the PR keeps the Wave 2 rule, so it
+ * gets none [R18]; otherwise the owners whose agent card is working or waiting.
+ */
+export function alertOwners(db: TxDb, repo: string, n: number): Array<{ bot: string; owner: string }> {
+	const live = db.prepare("SELECT 1 FROM board_cards WHERE source_key = ? AND status IN ('open', 'working', 'waiting') LIMIT 1").get(prKey(repo, n));
+	return live ? [] : liveAlertOwners(db, repo, n);
+}
+
+/** Writes each absorbed PR alert as a deduplicated `github-prs` comment on the card the owner's agent resolves to, in the caller's transaction. */
+export function absorbPrAlerts(db: TxDb, absorb: PrAbsorb[]): void {
+	for (const a of absorb) {
+		const card = agentCardFor(db, a.bot, a.owner);
+		addSystemComment(db, "github-prs", card?.sourceKey ?? agentKey(a.bot, a.owner), a.body, { dedup: true });
+	}
 }
 
 /**
@@ -206,16 +262,17 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 	const run = (db: SqliteDb): string[] => {
 		const plans: Planned[] = [];
 		const live = new Map<string, Set<string>>();
-		for (const row of db.prepare("SELECT bot_slug, id, key, subject, tag, link FROM inbox_rows WHERE archived = 0").all()) {
+		for (const row of db.prepare("SELECT bot_slug, id, key, source, subject, tag, link, note FROM inbox_rows WHERE archived = 0").all()) {
 			const bot = String(row.bot_slug);
 			const id = String(row.id);
 			const ids = live.get(bot) ?? new Set<string>();
 			ids.add(id);
 			live.set(bot, ids);
+			// The same facts insert passes (rows.ts openCard), so a row gets the same card either way.
 			const spec = rowCardSpec(
 				bot,
 				id,
-				{ subject: String(row.subject), tag: String(row.tag), link: String(row.link) },
+				{ source: String(row.source), key: String(row.key), subject: String(row.subject), tag: String(row.tag), link: String(row.link), note: String(row.note) },
 				scheduleExplicit(tags, bot, String(row.key)),
 			);
 			if (spec) plans.push({ op: "upsert", key: spec.sourceKey, apply: (tx) => upsertAutoCard(tx, bot, spec) });
@@ -250,21 +307,22 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 				if (stale) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
 			}
 		}
+		// A pre-v3 file has no `source_key` column, so no card is keyed and no owner's card can be live [F1].
+		const keyed = Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION;
 		// The card is global: one plan per distinct PR, decided by the PR's shown row across all bots, so one bot's sparse row cannot close what another bot's rich row keeps open [D20].
 		for (const row of db.prepare("SELECT DISTINCT repo, number FROM pr_watches").all()) {
 			const repo = String(row.repo);
 			const number = Number(row.number);
 			const snap = prSnapshotFor(db, repo, number)!;
-			const action = prCardAction(snap.botSlug, repo, {
-				number,
-				prState: snap.prState,
-				ciState: snap.ciState,
-				reviewVerdict: snap.reviewVerdict,
-				headSha: snap.headSha,
-				owner: snap.owner,
-			});
+			const action = prAlertAction(
+				snap.botSlug,
+				repo,
+				{ number, prState: snap.prState, ciState: snap.ciState, reviewVerdict: snap.reviewVerdict, headSha: snap.headSha, owner: snap.owner },
+				keyed ? alertOwners(db, repo, number) : [],
+			);
 			const key = prKey(repo, number);
 			if ("close" in action) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, snap.botSlug, key, undefined, action.close) });
+			else if ("absorb" in action) plans.push({ op: "upsert", key, apply: (tx) => absorbPrAlerts(tx, action.absorb) });
 			else plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, snap.botSlug, action.upsert) });
 		}
 		if (opts.dryRun) return plans.map((p) => planLine(true, p.op, p.key));

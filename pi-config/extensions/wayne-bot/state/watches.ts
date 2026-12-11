@@ -10,7 +10,7 @@ import { clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from ".
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
-import { agentCardAction, agentCardSpec, agentKey, prCardAction, prKey } from "./auto-cards.ts";
+import { absorbPrAlerts, agentCardAction, agentCardSpec, agentKey, alertOwners, prAlertAction, prKey } from "./auto-cards.ts";
 import { addSystemComment, agentCardFor, bindAgentCard, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type CardStatus } from "./board.ts";
 import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
@@ -449,6 +449,22 @@ const SNAPSHOT_COLUMNS = [
 ] as const;
 
 /**
+ * The open watches of PR `(repo, number)` whose owner's agent card is working or waiting, inside the caller's transaction
+ * [R18]. The card is the one `agentCardFor` resolves, so a card bound by key or by `agent_name` both count.
+ */
+export function liveAlertOwners(db: SqliteDb, repo: string, n: number): Array<{ bot: string; owner: string }> {
+	const rows = db
+		.prepare("SELECT bot_slug, owner FROM pr_watches WHERE repo = ? AND number = ? AND closed_at IS NULL ORDER BY bot_slug, owner")
+		.all(repo, n);
+	return rows.flatMap((r) => {
+		const bot = String(r.bot_slug);
+		const owner = String(r.owner);
+		const card = agentCardFor(db, bot, owner);
+		return card?.status === "working" || card?.status === "waiting" ? [{ bot, owner }] : [];
+	});
+}
+
+/**
  * Cache fetched PR snapshot fields onto existing `pr_watches` rows (open or closed). Never inserts. Each snapshot
  * that matched a watch then applies the PR card rule to the PR's shown row — the row `prSnapshotFor` selects
  * across all bots, since the card is global — in a savepoint, on every sync: a card missed by an earlier failed
@@ -472,15 +488,14 @@ export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapsh
 				// The card is global: the PR's shown row across all bots decides, and its bot writes, so this bot's sparse poll cannot close what another bot's rich row keeps open.
 				const shown = prSnapshotFor(db, repo, s.number)!;
 				withCardSavepoint(db, "pr", () => {
-					const action = prCardAction(shown.botSlug, repo, {
-						number: s.number,
-						prState: shown.prState,
-						ciState: shown.ciState,
-						reviewVerdict: shown.reviewVerdict,
-						headSha: shown.headSha,
-						owner: shown.owner,
-					});
+					const action = prAlertAction(
+						shown.botSlug,
+						repo,
+						{ number: s.number, prState: shown.prState, ciState: shown.ciState, reviewVerdict: shown.reviewVerdict, headSha: shown.headSha, owner: shown.owner },
+						alertOwners(db, repo, s.number),
+					);
 					if ("close" in action) closeAutoCard(db, shown.botSlug, prKey(repo, s.number), undefined, action.close);
+					else if ("absorb" in action) absorbPrAlerts(db, action.absorb);
 					else upsertAutoCard(db, shown.botSlug, action.upsert);
 				});
 			}

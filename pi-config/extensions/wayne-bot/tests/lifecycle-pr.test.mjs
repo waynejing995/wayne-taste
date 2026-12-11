@@ -172,15 +172,16 @@ try {
 	await check("U6: a MERGED snapshot, a merged ledger event and a repeated MERGED snapshot close the watch once with one comment; a CLOSED snapshot says closed without merge", async (store) => {
 		putAgentWatch(store, entryOf("n"));
 		watchPr(store, REPO, 5, "n");
+		// The owner's card is working, so the failing CI is absorbed as a comment and no pr card opens [R18].
 		syncPrSnapshots(store, REPO, [snap(5, { ciState: "FAILURE" })]);
-		strictEqual(prCard(store, 5).status, "open");
+		strictEqual(prCard(store, 5), undefined, "the live owner absorbs the CI failure");
 		const card = agentCard(store, "n");
 
 		syncPrSnapshots(store, REPO, [snap(5, { prState: "MERGED" })]);
 		addEvent(store, { source: "github", place: REPO, key: "github:o/r#5:merged", subject: "r#5", fields: ["event=merged", "number=5"] });
 		syncPrSnapshots(store, REPO, [snap(5, { prState: "MERGED" })]);
 
-		strictEqual(prCard(store, 5).status, "done");
+		strictEqual(prCard(store, 5), undefined, "the merge settles the absorbed PR without opening a pr card");
 		const db = boardDb(store, true);
 		try {
 			const watch = db.prepare("SELECT close_reason, closed_at FROM pr_watches WHERE repo = ? AND number = 5").get(REPO);
