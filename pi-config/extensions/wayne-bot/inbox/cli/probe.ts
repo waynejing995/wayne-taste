@@ -56,6 +56,7 @@ async function loadDigestSurface() {
 }
 import { runProcess } from "./jobs.ts";
 import { rowsWithKeyPrefix } from "../../state/rows.ts";
+import { markGone } from "../../state/watches.ts";
 import { InboxError, readRulesPath } from "./ledger.ts";
 import { readObserved, updateObserved, type Observed, type Phase } from "./observed.ts";
 import { m365Dir, type InboxStore } from "./store.ts";
@@ -692,7 +693,10 @@ export async function probeAgents(store: InboxStore, o: ProbeOptions): Promise<s
 				// An acknowledged close owes nothing but a RESULT version it has not reported yet.
 				const owed = (a.closing ? events.filter((e) => e.event === "result") : events)
 					.filter((e) => !(e.event === "ask" && askShown(store, a.name)) && !(e.event === "idle" && turnEndShown(store, a.name, next.active ?? 0)) && !(e.event === "stalled" && stallShown(store, a.name, e.key)));
-				for (const e of owed.filter((event) => event.event !== "idle")) add(e);
+				for (const e of owed.filter((event) => event.event !== "idle")) {
+					add(e);
+					if (e.event === "ended") markGone(store, a.name, a.since, p.rstatus);
+				}
 				if (!resultNew) for (const e of owed.filter((event) => event.event === "idle")) add(e);
 				state.watches[a.name] = next;
 				return { made, recorded, active: next.active };
