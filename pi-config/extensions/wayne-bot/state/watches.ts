@@ -87,7 +87,7 @@ function applyAgentAction(db: SqliteDb, bot: string, name: string, plan: AgentPl
 		if (!card) return upsertAutoCard(db, bot, action.upsert).id;
 		if (card.sourceKey === agentKey(bot, name)) {
 			// A bound card already tracks this agent: the upsert must not open a second card under the agent key.
-			const holder = db.prepare("SELECT id FROM board_cards WHERE owner = ? AND agent_name = ? AND id != ? AND status IN ('open', 'working', 'waiting')").get(bot, name, card.id);
+			const holder = db.prepare("SELECT id FROM board_cards WHERE owner = ? AND agent_name = ? AND id != ? AND status IN ('open', 'working', 'waiting') AND (source_key IS NULL OR source_key NOT LIKE 'pr:%')").get(bot, name, card.id);
 			if (holder) return card.id;
 			return upsertAutoCard(db, bot, action.upsert).id;
 		}

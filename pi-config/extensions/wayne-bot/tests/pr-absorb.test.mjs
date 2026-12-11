@@ -137,6 +137,20 @@ try {
 		strictEqual(prCard(store, 7), undefined);
 	});
 
+	await check("U35: a previous pr card is not the owner's agent card, so a later PR opens its own", async (store) => {
+		watchPr(store, REPO, 1, OWNER);
+		sync(store, [snap(1, { reviewVerdict: "critical", headSha: "h1" })]);
+		const first = prCard(store, 1);
+		strictEqual(first.status, "open");
+
+		watchPr(store, REPO, 2, OWNER);
+		sync(store, [snap(2, { reviewVerdict: "critical", headSha: "h1" })]);
+
+		strictEqual(prCard(store, 1).status, "open", "the first pr card stays open, not lifted to working");
+		strictEqual(prCard(store, 2)?.status, "open", "the second PR opens its own pr card");
+		deepStrictEqual(absorbed(store), [], "neither alert is absorbed onto a pr card");
+	});
+
 	await check("U35: an owner with no agent watch lets the pr card open as before", async (store) => {
 		watchPr(store, REPO, 7, OWNER);
 		sync(store, [snap(7, { ciState: "FAILURE", headSha: "abcdef0123" })]);
