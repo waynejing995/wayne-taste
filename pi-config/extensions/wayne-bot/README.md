@@ -29,7 +29,7 @@ One command, `wb [--bot <slug>] <noun> <verb>`, does every operation. Nouns: `bo
 - `wb inbox` runs the ledger on plain node (`bin/strip-types.mjs` strips types at load). Verbs: `ls`, `add`, `set`, `done`, `ask`, `fact`, `facts`, `facts prune`, `fact-drop`, `search`, `export-tsv`, `places`, `then`, `then check`, `then-done`, `sweep`, `compact`, `hint add|ls|done`, `github poll|auto-review`, `teams-board ls|upsert|done|setup`, `setup`, `rules-migrate`.
   - `wb inbox search [<term>...] [--month YYYY-MM] [--state live|done|all] [--limit N]` searches live and archived rows (`--state` defaults to `all`, `--limit` to `50`, `0` for all matches).
   - `wb inbox export-tsv <dir>` writes the live rows and the archive to `<dir>` as the previous build's TSV files (refuses when either target file already exists).
-  - `wb hint add <key> --at "YYYY-MM-DD HH:MM" [--every <minutes>] -- <text>`, `wb hint ls [--all]`, and `wb hint done <key>` manage scheduled reminders injected into the bound home session (`wayne-bot-context`) alongside unexpired `decision` facts and open watches.
+  - `wb inbox hint add <key> --at "YYYY-MM-DD HH:MM" [--every <minutes>] -- <text>`, `wb inbox hint ls [--all]`, and `wb inbox hint done <key>` manage scheduled reminders injected into the bound home session (`wayne-bot-context`) alongside unexpired `decision` facts and open watches.
 - `wb pr watch <owner/repo>#<n> --owner <session> [--note <text>]`, `wb pr unwatch <owner/repo>#<n>`, `wb pr ls [--all]`, `wb pr merge <owner/repo>#<n> --match-head <sha>`, and `wb pr ready <owner/repo> <n>` manage per-PR watches in `pr_watches` (the repo must be a `github:` place in `rules.yaml`). `wb pr merge` merges with a merge commit only, pinned to that head, and settles the watch on success.
 - GitHub events: the `github-prs` job runs `wb inbox github poll [repo ...] [--dry-run]`. The bot's `rules.yaml` `github:` section decides what is fetched: every `owner/repo` place polls your PRs (reviews, TRACE auto-reviews with `verdict`/`commit`, failed checks, merges, conflicts); a repo place whose rules name a repository-event kind (`pr_opened`, `pr_merged`, `pr_closed`, `issue_opened`, `issue_closed`, `labeled`, `issue_comment`, `pr_review`, `pr_review_comment`) also polls that repo's events (GitHub's events feed has no ready-for-review or push action); a `notifications` place polls GitHub notifications (`mention`, `review_requested`, `assigned`, `comment`, `ci_activity`, `state_change`, with `repo` as a field).
 - Scheduled jobs (`wb schedule add`) support kinds `shell`, `prompt`, and `turn` (with `--deliver-within <minutes>`, default 30, delivered into the bot's bound home session when idle). `wb schedule` also has `set`, `ls`, `rm`, `enable`, `disable`, `run`, `pending`, `show`, `exec`, `finish`, `widget`.
@@ -103,7 +103,7 @@ On a shared remote host, any local user can hold the forwarded port and receive 
 
 ## Tests
 
-The full suite (`npm test`, `tests/run.mjs`) takes about 30 minutes serial. The fast gate is SQL confinement, and it runs in seconds:
+The full suite (`npm test`, `tests/run.mjs`) takes about 35 minutes serial. The fast gate is SQL confinement, and it runs in seconds:
 
 ```sh
 npm install
