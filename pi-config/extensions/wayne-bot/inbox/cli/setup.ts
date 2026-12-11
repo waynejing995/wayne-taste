@@ -23,7 +23,9 @@ export const TEMPLATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 /** Node the `inbox` launcher needs: stripTypeScriptTypes and module.register. */
 const NODE_MIN = [22, 13];
 /** What a shell job's program needs beyond itself. */
-const NEEDS: Record<string, string[]> = { "watch-prs.sh": ["gh"], "pr-ready.sh": ["gh", "jq"], inbox: ["node", "bash"] };
+const NEEDS: Record<string, string[]> = { "watch-prs.sh": ["gh"], "pr-ready.sh": ["gh", "jq"], inbox: ["node", "bash"], wb: ["node", "bash"] };
+/** The shell job argv that polls GitHub PRs (`wb inbox github poll`) needs gh. */
+const GITHUB_POLL = ["wb", "inbox", "github", "poll"];
 
 export function isSetUp(store: InboxStore): boolean {
 	return fs.existsSync(store.file("rules.yaml"));
@@ -77,6 +79,7 @@ export function missingTools(store: InboxStore, jobs: Job[] = readJobs(store)): 
 		if (a?.kind === "shell") {
 			const prog = a.argv[0];
 			need.push(prog, ...(NEEDS[path.basename(prog)] ?? []));
+			if (a.argv.join(" ") === GITHUB_POLL.join(" ")) need.push("gh");
 		} else if ((a?.kind === "prompt" || a?.kind === "digest") && !process.env.INBOX_AGENT) {
 			if (!onPath("omp") && !onPath("pi")) missing.push(`${job.name}: a prompt job needs omp or pi on PATH`);
 		} else if (a?.kind === "prompt" || a?.kind === "digest") need.push(process.env.INBOX_AGENT!);

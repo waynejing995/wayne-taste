@@ -17,7 +17,7 @@ const SELF = { id: "48:notes", name: "self-chat" };
 const RECEIPT_FIELDS = {
 	complete: "true only when every chat was read and every inbox command succeeded",
 	chats: "how many chats you read",
-	findings: "how many inbox_ask and inbox_fact calls (or inbox ask/fact commands) you ran",
+	findings: "how many wb inbox ask and wb inbox fact commands you ran",
 	failed: 'one {"chat": "<chat name>", "reason": "<what failed>"} per chat you could not fully read or record; [] when none',
 };
 
@@ -32,7 +32,7 @@ export function receiptInstructions(): string {
 		`End your reply with the receipt: one line of JSON, nothing after it, for example ${example}`,
 		`Fields: ${fields}. If a teams_read or inbox tool/command fails, retry it once; if it still fails, set "complete" to false and name the chat in "failed".`,
 		"When omp elides the middle of a teams_read result (`Showing lines 1-H and T-N of N; ... elided. Read artifact://N for full output`), read every elided line before you go on, with the `read` tool: `read artifact://N:A-B` (as many reads as it takes, from H+1 to T-1). Reading the artifact through bash (sed, grep, cat) does not count: the run is checked against `read` calls only. The same holds when omp elides the middle of the teams_chats list.",
-		"Use `inbox_ask` / `inbox_fact` (or, if bash is enabled, one plain `inbox ask|fact` command per bash call with no `;`, `&&`, `|`, `$(...)` or newline), so each result can be checked. Never record secret values (passwords, tokens, keys); record where they live instead.",
+		"Record each finding with one plain `wb inbox ask|fact` command per bash call (no `;`, `&&`, `|`, `$(...)` or newline), so each result can be checked. Never record secret values (passwords, tokens, keys); record where they live instead.",
 	].join("\n");
 }
 
@@ -186,19 +186,6 @@ function plainWords(command: string): string[] | undefined {
 	return words;
 }
 
-// The inbox tools that only read; every other native `inbox_*` tool (inbox_fact, inbox_ask, inbox_then, inbox_agent_add, ...) writes.
-const NATIVE_READS = new Set(["inbox_ls", "inbox_facts", "inbox_agent_ls"]);
-
-/** A native inbox tool call as a Write: op from the tool name, the same op/kind/key a bash `inbox` write has. */
-function nativeWrite(c: Call): Write | undefined {
-	if (!c.name.startsWith("inbox_") || NATIVE_READS.has(c.name)) return undefined;
-	const a = c.args;
-	const op = c.name.slice("inbox_".length);
-	const key = String(a.key ?? a.row ?? a.name ?? (Array.isArray(a.ids) ? a.ids.join(",") : "") ?? "");
-	const chat = String(a.note ?? "").split(",")[0].trim() || "unknown chat";
-	return { op, kind: String(a.kind ?? ""), key, chat };
-}
-
 /** The simple commands of a bash line as words with quotes removed, split at ; & | and newlines outside quotes. */
 function commandsOf(command: string): string[][] {
 	const out: string[][] = [];
@@ -228,20 +215,37 @@ function commandsOf(command: string): string[][] {
 	return out;
 }
 
+/**
+ * The inbox command a simple command runs, in either form: `wb [--bot <slug>|--bot=<slug>] inbox SUB ...` or the
+ * legacy `inbox SUB ...`. Returns the subcommand and the words after it, or undefined when it is not an inbox command.
+ */
+function inboxCommand(words: string[]): { sub: string | undefined; rest: string[] } | undefined {
+	let at = 0;
+	if (words[0] === "wb") {
+		at = 1;
+		if (words[at] === "--bot") at += 2;
+		else if (words[at]?.startsWith("--bot=")) at += 1;
+	}
+	if (words[at] !== "inbox") return undefined;
+	return { sub: words[at + 1], rest: words.slice(at + 2) };
+}
+
 /** Parse a plain `inbox ask|fact` command's words into a Write, or undefined if not ask/fact. */
 function parsePlainWrite(words: string[]): Write | undefined {
-	if (words[0] !== "inbox") return undefined;
-	if (words[1] !== "ask" && words[1] !== "fact") return undefined;
-	const end = words.indexOf("--");
-	const opts = end < 0 ? words : words.slice(0, end);
+	const cmd = inboxCommand(words);
+	if (cmd?.sub !== "ask" && cmd?.sub !== "fact") return undefined;
+	const sub = cmd.sub;
+	const rest = cmd.rest;
+	const end = rest.indexOf("--");
+	const opts = end < 0 ? rest : rest.slice(0, end);
 	const opt = (name: string) => {
-		for (let i = 2; i < opts.length; i++) {
+		for (let i = 0; i < opts.length; i++) {
 			if (opts[i] === `--${name}`) return opts[i + 1] ?? "";
 			if (opts[i].startsWith(`--${name}=`)) return opts[i].slice(name.length + 3);
 		}
 		return "";
 	};
-	return { op: words[1], kind: opt("kind"), key: opt("key"), chat: opt("note").split(",")[0].trim() || "unknown chat" };
+	return { op: sub, kind: opt("kind"), key: opt("key"), chat: opt("note").split(",")[0].trim() || "unknown chat" };
 }
 
 /**
@@ -304,17 +308,21 @@ function inboxWrite(command: string, ok: boolean, text = ""): Write | "mixed" | 
 	// must be exactly `inbox ask|fact --help` (a redirect like 2>&1 aside). Read commands (`inbox facts`, `which inbox`)
 	// write nothing. Anything unproven stays a write.
 	const uses = commands.filter(runsWrite);
-	if (uses.every((w) => w.filter((x) => !/^\d*>&?\d*$/.test(x)).join(" ").match(/^(?:\S*\/)?inbox (?:ask|fact) --help$/))) return undefined;
+	const isHelp = (w: string[]) => {
+		const cmd = inboxCommand(w.filter((x) => !/^\d*>&?\d*$/.test(x)));
+		return !!cmd && (cmd.sub === "ask" || cmd.sub === "fact") && cmd.rest.length === 1 && cmd.rest[0] === "--help";
+	};
+	if (uses.every(isHelp)) return undefined;
 	const words = plainWords(command);
 	if (!words) {
 		// A line with a stray quote ("Wayne's") that bash refused as a syntax error ran nothing at all, whatever `;`
 		// sits inside its text, so it is one failed write a corrected retry can clear. Anything else stays "mixed".
-		const plain = /^inbox (ask|fact) /.exec(command);
+		const plain = /^(?:wb (?:--bot[= ]\S+ )?)?inbox (ask|fact) /.exec(command);
 		if (ok || !plain || !/syntax error|unexpected EOF while looking for matching/.test(text)) return "mixed";
 		const opt = (name: string) => new RegExp(`--${name}\\s+'?([^'\\s,]+)`).exec(command)?.[1] ?? "";
 		return { op: plain[1], kind: opt("kind"), key: opt("key"), chat: (/--note\s+'([^,']*)/.exec(command)?.[1] ?? "").trim() || "unknown chat" };
 	}
-	return parsePlainWrite(words) ?? (words[0] === "inbox" ? undefined : "mixed");
+	return parsePlainWrite(words) ?? (inboxCommand(words) ? undefined : "mixed");
 }
 
 const CHAT_LINE = /^- (.*)  \[[^\]]*\]  id: (\S+)$/;
@@ -347,14 +355,10 @@ export function checkDigest(stdout: string, since: string, until: string): Diges
 		const err = mine.find((c) => !c.ok);
 		failed.set(name, gaps[0] ?? (err ? `teams_read failed: ${err.text.slice(0, 120)}` : mine.length ? `teams_read did not read since ${since} until ${until}` : "never read"));
 	}
-	// Each inbox write must be a native inbox_* tool (or its bash call's one plain command), so its status is that
-	// write's result. A failed or mixed write counts unless later single-command / native calls ran every write it
-	// contained successfully (op, kind, key).
-	const writes = all.flatMap((c) => {
-		if (c.name === "bash") return [{ c, ok: c.ok, w: inboxWrite(String(c.args.command ?? ""), c.ok, c.text) }];
-		const w = nativeWrite(c);
-		return w ? [{ c, ok: c.ok && !/^\s*(?:error|refused)\b/i.test(c.text), w }] : [];
-	});
+	// Each inbox write must be its bash call's one plain command, so its status is that write's result. A failed or
+	// mixed write counts unless later single-command calls ran every write it contained successfully (op, kind, key).
+	// Native inbox_* tools are not writes here: the agent's tool set no longer carries them (jobTools).
+	const writes = all.flatMap((c) => (c.name === "bash" ? [{ c, ok: c.ok, w: inboxWrite(String(c.args.command ?? ""), c.ok, c.text) }] : []));
 	const sameWrite = (w: Write, x: Write | "mixed" | undefined) => {
 		if (typeof x !== "object") return false;
 		const kindOk = w.op !== "fact" || x.kind === w.kind || !FACT_KINDS.includes(w.kind);
@@ -365,7 +369,8 @@ export function checkDigest(stdout: string, since: string, until: string): Diges
 		if (!chain || !chain.length) return undefined;
 		const parts: Write[] = [];
 		for (const words of chain) {
-			if (words.length === 3 && words[0] === "inbox" && (words[1] === "ask" || words[1] === "fact") && words[2] === "--help") continue;
+			const cmd = inboxCommand(words);
+			if (cmd && (cmd.sub === "ask" || cmd.sub === "fact") && cmd.rest.length === 1 && cmd.rest[0] === "--help") continue;
 			const w = parsePlainWrite(words);
 			if (w) {
 				if (!w.key) return undefined;
@@ -374,7 +379,7 @@ export function checkDigest(stdout: string, since: string, until: string): Diges
 			}
 			// Only an explicit read-only `inbox` command (`inbox facts`, `inbox ls`, ...) or non-inbox command may sit
 			// alongside plain writes in a recoverable chain; any other `inbox` mention (wrapper, path, nested call) stays unrecoverable.
-			if (words[0] === "inbox" && words[1] !== "ask" && words[1] !== "fact") continue;
+			if (cmd && cmd.sub !== "ask" && cmd.sub !== "fact") continue;
 			if (words.some((tok) => /(?:^|\/)inbox$/.test(tok) || /\binbox\b/.test(tok))) return undefined;
 		}
 		return parts.length ? parts : undefined;

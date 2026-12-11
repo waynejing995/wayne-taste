@@ -69,47 +69,32 @@ if (since) {
 	call("teams_read", { chat_id: "19:lin@unq.gbl.spaces", ...window, images: false }, "(no messages)");
 	const args = ["fact", "--kind", "endpoint", "--key", "build-server", "--source", "teams-digest", "--note", "Ops, lin, 11-10 11:00", "--", "The build server is build.example.com."];
 	const native = { text: "The build server is build.example.com.", key: "build-server", kind: "endpoint", source: "teams-digest", note: "Ops, lin, 11-10 11:00" };
-	const quote = (list) => `inbox ${list.map((a) => (/^[\w.,:-]+$/.test(a) ? a : `'${a}'`)).join(" ")}`;
+	const quote = (list) => `wb inbox ${list.map((a) => (/^[\w.,:-]+$/.test(a) ? a : `'${a}'`)).join(" ")}`;
 	const write = (list, command = quote(list)) => {
 		try {
-			call("bash", { command }, execFileSync("inbox", list, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+			call("bash", { command }, execFileSync("wb", ["inbox", ...list], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
 			return true;
 		} catch (e) {
 			call("bash", { command }, String(e.stderr || e.message), true);
 			return false;
 		}
 	};
-	const writeNative = (params = native) => {
-		const list = ["fact", "--kind", params.kind, "--key", params.key, "--source", params.source, "--note", params.note, "--", params.text];
-		try {
-			call("inbox_fact", params, execFileSync("inbox", list, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
-			return true;
-		} catch (e) {
-			call("inbox_fact", params, String(e.stderr || e.message), true);
-			return false;
-		}
-	};
-	const useNative = prompt.includes("`inbox_fact`") && !prompt.includes("`inbox fact");
-	const recordDefault = () => (useNative ? writeNative() : write(args));
 	if (mode === "factfail" || mode === "factretry") {
-		if (useNative) {
-			if (!writeNative({ ...native, kind: "bogus" }) && mode === "factfail") failed.push({ chat: "Ops", reason: "inbox_fact failed" });
-		} else {
 			const bad = [...args];
 			bad[2] = "bogus";
 			if (!write(bad) && mode === "factfail") failed.push({ chat: "Ops", reason: "inbox fact failed" });
-		}
 	}
-	// Native inbox tools (inbox_fact etc., the m365 omp tools): a failed one that the receipt does not report.
-	// The fail modes use their own key: the run's ordinary bash fact (build-server) is not a retry of them.
+	// A native inbox_* call is not a write (the agent has no inbox_* tools): it is ignored. Recovery is a bash `wb inbox fact`.
 	if (mode === "nativefail") call("inbox_fact", { ...native, key: "build-owner", kind: "bogus" }, "Error: --kind must be one of endpoint, cred, decision, owed, info", true);
-	if (mode === "nativeretry" || mode === "nativebash") call("inbox_fact", { ...native, kind: "bogus" }, "Error: --kind must be one of endpoint, cred, decision, owed, info", true);
-	if (mode === "nativeretry") call("inbox_fact", native, "added endpoint:build-server");
+	if (mode === "nativeretry") {
+		call("inbox_fact", { ...native, kind: "bogus" }, "Error: --kind must be one of endpoint, cred, decision, owed, info", true);
+		write(args);
+	}
 	if (mode === "nativebash") write(args);
 	// Gate 0 r10 on 7c4fd55: the real agent lists facts and reads the usage in one call; nothing is written.
 	if (mode === "factshelp") call("bash", { command: "inbox facts 2>&1 | head -80; inbox fact --help 2>&1 | head -30" }, "Usage: inbox fact TEXT [OPTIONS]");
 	if (mode === "multiwrite") {
-		execFileSync("inbox", args, { stdio: "ignore" });
+		execFileSync("wb", ["inbox", ...args], { stdio: "ignore" });
 		call("bash", { command: `${quote(args)}; inbox ask --key q1 --note 'Ops, lin, 11-10 11:00' -- 'Who owns it?'` }, "added endpoint:build-server\nnotify 9 ask-wayne");
 		findings++;
 	} else if (mode === "mixedretry") {
@@ -127,7 +112,7 @@ if (since) {
 		if (write(args)) findings++;
 	} else if (mode === "quotedmulti") {
 		// The fact fails (bad kind), the quoted ask after it succeeds, so the call as a whole exits 0.
-		execFileSync("inbox", ["ask", "--key", "q1", "--note", "Ops, lin, 11-10 11:00", "--", "Who owns it?"], { stdio: "ignore" });
+		execFileSync("wb", ["inbox", "ask", "--key", "q1", "--note", "Ops, lin, 11-10 11:00", "--", "Who owns it?"], { stdio: "ignore" });
 		call("bash", { command: "inbox fact --kind bogus --key build-server --note 'Ops, lin, 11-10 11:00' -- 'The build server is build.example.com.'; inbox 'ask' --key q1 --note 'Ops, lin, 11-10 11:00' -- 'Who owns it?'" }, "--kind must be one of endpoint, cred, decision, owed, info\nnotify 9 ask-wayne");
 	} else if (mode === "askmask") {
 		const bad = [...args];
@@ -144,16 +129,16 @@ if (since) {
 		call("bash", { command: "i''nbox fact --kind bogus --key build-server --note 'Ops, lin, 11-10 11:00' -- 'The build server is build.example.com.'" }, "--kind must be one of endpoint, cred, decision, owed, info", true);
 	} else if (mode === "quotedboth") {
 		// Both subcommands quoted: the fact fails (bad kind), the ask after it succeeds, so the call exits 0.
-		execFileSync("inbox", ["ask", "--key", "q1", "--note", "Ops, lin, 11-10 11:00", "--", "Who owns it?"], { stdio: "ignore" });
+		execFileSync("wb", ["inbox", "ask", "--key", "q1", "--note", "Ops, lin, 11-10 11:00", "--", "Who owns it?"], { stdio: "ignore" });
 		call("bash", { command: "inbox 'fact' --kind bogus --key build-server --note 'Ops, lin, 11-10 11:00' -- 'The build server is build.example.com.'; inbox 'ask' --key q1 --note 'Ops, lin, 11-10 11:00' -- 'Who owns it?'" }, "--kind must be one of endpoint, cred, decision, owed, info\nnotify 9 ask-wayne");
 	} else if (mode === "helpmixed") {
 		// Real agent, Gate 0 r9: a read-only call that greps facts.md and pipes the usage.
 		call("bash", { command: "grep -oE '\\[[a-z0-9-]+\\]' facts.md | sort -u | head -150; inbox fact --help 2>&1 | head -30" }, "Usage: inbox fact TEXT [OPTIONS]");
-		if (recordDefault()) findings++;
+		if (write(args)) findings++;
 	} else if (mode === "whichinbox") {
 		// Real agent, Gate 0 r10: a read-only call that greps facts.md and asks where inbox is.
 		call("bash", { command: "grep -E '^## \\[' facts.md | grep -iE 'fact|m365|inbox|session|agent|mcp|teams'; which inbox" }, "## [cred:trace-artifact-token]\n/usr/local/bin/inbox");
-		if (recordDefault()) findings++;
+		if (write(args)) findings++;
 	} else if (mode === "pathhelp") {
 		// r10 V1 12: a write by path rides along with a help call; it is still a write.
 		call("bash", { command: "~/bin/inbox fact --kind bogus --key build-server --note 'Ops, lin, 11-10 11:00' -- 'The build server is build.example.com.'; inbox ask --help" }, "--kind must be one of endpoint, cred, decision, owed, info\nUsage: inbox ask TEXT [OPTIONS]");
@@ -163,12 +148,12 @@ if (since) {
 	} else if (mode === "helpfirst") {
 		// Reading the usage writes nothing, whatever joins the help calls.
 		call("bash", { command: "inbox fact --help; inbox ask --help" }, "Usage: inbox fact TEXT [OPTIONS]\nUsage: inbox ask TEXT [OPTIONS]");
-		if (recordDefault()) findings++;
+		if (write(args)) findings++;
 	} else if (mode === "quoteretry") {
 		// A stray quote: bash refuses the line and runs nothing; the corrected retry writes the same fact.
 		call("bash", { command: "inbox fact --kind endpoint --key build-server --source teams-digest --note 'Ops, lin, 11-10 11:00' -- 'Lin's build server is build.example.com; ask Ops (or Lin) for access.'" }, "bash: -c: line 1: unexpected EOF while looking for matching `''", true);
-		if (recordDefault()) findings++;
-	} else if (mode !== "factfail" && recordDefault()) findings++;
+		if (write(args)) findings++;
+	} else if (mode !== "factfail" && write(args)) findings++;
 }
 const example = /for example (\{.*\})/.exec(prompt)?.[1];
 let last;

@@ -271,7 +271,6 @@ for (const [mode, chat, reason] of [
 	["splitsub", "Ops", /inbox write failed/],
 	["splitname", "Ops", /inbox write failed/],
 	["askmask", "Ops", /inbox write failed/],
-	["nativefail", "Ops", /inbox write failed/],
 ])
 	await check(`a digest run in mode ${mode} keeps the old boundary and names ${chat} in a do row`, async () => {
 		try {
@@ -286,7 +285,7 @@ for (const [mode, chat, reason] of [
 		}
 	});
 
-await check("a chained bash write across two chats fails both chats before recovery and succeeds once retried via native inbox_fact", async () => {
+await check("a chained bash write across two chats fails both chats before recovery and succeeds once retried via bash wb inbox fact", async () => {
 	try {
 		const { checkDigest } = await jiti.import("../cli/digest.ts");
 		const since = "2024-01-02 09:00";
@@ -309,12 +308,13 @@ await check("a chained bash write across two chats fails both chats before recov
 		const retried = checkDigest(
 			[
 				...base,
-				{ type: "tool_execution_start", toolCallId: "c6", toolName: "inbox_fact", args: { kind: "info", key: "sample-report", source: "teams-digest", note: "Ops weekly, Lin, Ops, 01-02 10:00", text: "Sample report ready" } },
-				{ type: "tool_execution_end", toolCallId: "c6", toolName: "inbox_fact", result: { content: [{ type: "text", text: "unchanged info:sample-report" }] } },
-				{ type: "tool_execution_start", toolCallId: "c7", toolName: "inbox_fact", args: { kind: "decision", key: "sample-report", source: "teams-digest", note: "Ops weekly, Kim, Dev, 01-02 11:00", text: "Review planned" } },
-				{ type: "tool_execution_end", toolCallId: "c7", toolName: "inbox_fact", result: { content: [{ type: "text", text: "unchanged decision:sample-report" }] } },
-				{ type: "tool_execution_start", toolCallId: "c8", toolName: "inbox_fact", args: { kind: "info", key: "sample-meeting", source: "teams-digest", note: "Infra review, Park, QA, 01-02 10:30", text: "Meeting postponed" } },
-				{ type: "tool_execution_end", toolCallId: "c8", toolName: "inbox_fact", result: { content: [{ type: "text", text: "unchanged info:sample-meeting" }] } },
+				{ type: "tool_execution_start", toolCallId: "c6", toolName: "bash", args: { command: "wb inbox fact --kind info --key sample-report --source teams-digest --note 'Ops weekly, Lin, Ops, 01-02 10:00' -- 'Sample report ready'" } },
+				{ type: "tool_execution_end", toolCallId: "c6", toolName: "bash", result: { content: [{ type: "text", text: "unchanged info:sample-report" }] } },
+				{ type: "tool_execution_start", toolCallId: "c7", toolName: "bash", args: { command: "wb inbox fact --kind decision --key sample-report --source teams-digest --note 'Ops weekly, Kim, Dev, 01-02 11:00' -- 'Review planned'" } },
+				{ type: "tool_execution_end", toolCallId: "c7", toolName: "bash", result: { content: [{ type: "text", text: "unchanged decision:sample-report" }] } },
+				{ type: "tool_execution_start", toolCallId: "c8", toolName: "bash", args: { command: "wb inbox fact --kind info --key sample-meeting --source teams-digest --note 'Infra review, Park, QA, 01-02 10:30' -- 'Meeting postponed'" } },
+				{ type: "tool_execution_end", toolCallId: "c8", toolName: "bash", result: { content: [{ type: "text", text: "unchanged info:sample-meeting" }] } },
+
 				receipt,
 			].map((e) => JSON.stringify(e)).join("\n"),
 			since,
@@ -350,8 +350,8 @@ await check("a mixed call with an opaque write or substitution still fails even 
 					...base,
 					{ type: "tool_execution_start", toolCallId: "c4", toolName: "bash", args: { command: cmd } },
 					{ type: "tool_execution_end", toolCallId: "c4", toolName: "bash", result: { content: [{ type: "text", text: "ok" }] } },
-					{ type: "tool_execution_start", toolCallId: "c5", toolName: "inbox_fact", args: { kind: "info", key: "sample-report", source: "teams-digest", note: "Ops weekly, Lin, Ops, 01-02 10:00", text: "Sample report ready" } },
-					{ type: "tool_execution_end", toolCallId: "c5", toolName: "inbox_fact", result: { content: [{ type: "text", text: "unchanged info:sample-report" }] } },
+					{ type: "tool_execution_start", toolCallId: "c5", toolName: "bash", args: { command: "wb inbox fact --kind info --key sample-report --source teams-digest --note 'Ops weekly, Lin, Ops, 01-02 10:00' -- 'Sample report ready'" } },
+					{ type: "tool_execution_end", toolCallId: "c5", toolName: "bash", result: { content: [{ type: "text", text: "unchanged info:sample-report" }] } },
 					receipt,
 				].map((e) => JSON.stringify(e)).join("\n"),
 				since,

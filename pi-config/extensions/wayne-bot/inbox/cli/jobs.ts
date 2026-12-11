@@ -426,6 +426,19 @@ export function onPath(...names: string[]): string | undefined {
 	return undefined;
 }
 
+/**
+ * A job's tool list as the headless agent gets it. Inbox and board tools (`inbox_*`, `board_*`) are gone from the
+ * agent's tool set; they are dropped here, and `bash` (which runs `wb inbox ...`) is added once in their place. The
+ * stored `rules.yaml` is never rewritten, so this runs at read time.
+ */
+export function jobTools(tools?: string[]): { tools?: string[]; legacy: string[] } {
+	if (!tools) return { tools, legacy: [] };
+	const legacy = tools.filter((t) => /^(inbox|board)_/.test(t));
+	if (!legacy.length) return { tools, legacy };
+	const kept = tools.filter((t) => !/^(inbox|board)_/.test(t));
+	return { tools: kept.includes("bash") ? kept : [...kept, "bash"], legacy };
+}
+
 /** The headless agent command for a prompt: omp or pi in print mode, no session file, optionally only `tools`. */
 export function agentArgv(agent: string | undefined, prompt: string, tools?: string[]): string[] {
 	const name = agent ?? process.env.INBOX_AGENT ?? (onPath("omp") ? "omp" : onPath("pi") ? "pi" : undefined);
@@ -505,7 +518,7 @@ async function runDigest(store: InboxStore, job: Job, text: string, at: Date, o:
 	const { since, until } = digestWindow(job, at);
 	if (job.action.kind !== "digest" || !text.includes("{{receipt}}")) throw digestFailure(`the ${DIGEST} job is not a receipt-checked digest: run \`inbox rules-migrate\``, since, [{ chat: "all chats", reason: "the prompt asks for no receipt; run inbox rules-migrate" }]);
 	const prompt = text.replaceAll("{{since}}", since).replaceAll("{{until}}", until).replaceAll("{{receipt}}", receiptInstructions());
-	const argv = agentArgv(o.agent, prompt, job.tools);
+	const argv = agentArgv(o.agent, prompt, jobTools(job.tools).tools);
 	argv.splice(1, 0, "--mode", "json");
 	try {
 		return digestOutcome(await runPromptProcess(store, job, argv, timeoutSec(job), store.dir), since, until);
@@ -527,14 +540,22 @@ async function runPromptProcess(store: InboxStore, job: Job, argv: string[], tim
 	}
 }
 
+/** The legacy-tools line on a digest outcome's text, when the job still names inbox/board tools. */
+function withLegacyLine(out: Outcome, line: string | undefined): Outcome {
+	return line ? { ...out, text: `${line}\n${out.text}` } : out;
+}
+
 async function execute(store: InboxStore, job: Job, o: RunOptions, at: Date): Promise<Outcome> {
 	const a = job.action;
 	let output: string;
+	const { tools, legacy } = jobTools(job.tools);
+	const legacyLine = legacy.length ? `legacy tools in job ${job.name}: ${legacy.join(", ")} -> bash` : undefined;
 	if (a.kind === "shell") output = await runProcess(store, a.argv, timeoutSec(job), "shell");
-	else if (a.kind === "digest" || (a.kind === "prompt" && job.name === DIGEST)) return runDigest(store, job, a.text, at, o);
+	else if (a.kind === "digest" || (a.kind === "prompt" && job.name === DIGEST)) return withLegacyLine(await runDigest(store, job, a.text, at, o), legacyLine);
 	else if (a.kind === "prompt") {
-		output = await runPromptProcess(store, job, agentArgv(o.agent, a.text.replaceAll("{{since}}", boundary(job)), job.tools), timeoutSec(job), store.dir);
+		output = await runPromptProcess(store, job, agentArgv(o.agent, a.text.replaceAll("{{since}}", boundary(job)), tools), timeoutSec(job), store.dir);
 	} else throw new InboxError(`unknown action ${JSON.stringify(a)}`);
+	if (legacyLine) output = `${legacyLine}\n${output}`;
 	if (job.judge !== "on") return { action: "notify", status: "ok", detail: output.slice(0, 200), text: output };
 	if (!o.judge) throw new InboxError("judge needs the live session");
 	const { verdict, summary } = await o.judge(String(job.judge_prompt ?? ""), output);

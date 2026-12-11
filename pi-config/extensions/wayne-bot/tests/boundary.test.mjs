@@ -220,7 +220,7 @@ await check("U22: ledger verbs succeed without m365/node_modules, while agent pr
 	}
 });
 
-await check("U19: bin/ files parity, m365/bin absent, template github-prs runs watch-prs.sh, and CLI verbs match pre-split d6e3dd7", () => {
+await check("U19: bin/ files parity, m365/bin absent, template github-prs runs wb inbox github poll, and CLI verbs match pre-split d6e3dd7", () => {
 	strictEqual(existsSync(join(M365, "bin")), false, "m365/bin must not exist");
 	for (const f of ["wb", "inbox", "board", "bot", "dispatch", "strip-types.mjs", "watch-prs.sh", "pr-ready.sh"]) {
 		ok(existsSync(join(WAYNE_BOT, "bin", f)), `missing wayne-bot/bin/${f}`);
@@ -233,7 +233,7 @@ await check("U19: bin/ files parity, m365/bin absent, template github-prs runs w
 	strictEqual(existsSync(join(WAYNE_BOT, "bin", "auto-review.sh")), false, "bin/auto-review.sh must not exist");
 	const tpl = YAML.parse(readFileSync(join(WAYNE_BOT, "inbox", "templates", "rules.yaml"), "utf8"), { version: "1.1" });
 	const gh = tpl.schedule.find((j) => j.name === "github-prs");
-	deepStrictEqual(gh.action, { kind: "shell", argv: ["watch-prs.sh"] });
+	deepStrictEqual(gh.action, { kind: "shell", argv: ["wb", "inbox", "github", "poll"] });
 
 	const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-u19-"));
 	try {

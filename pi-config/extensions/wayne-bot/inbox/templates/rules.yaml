@@ -4,13 +4,13 @@
 # when:   exact field values (a list = any of them; "!x" = anything but x). Empty `when` matches everything.
 # action: do (an agent acts) | notify (tell you) | log (record only) | ignore (not recorded)
 # owner:  optional default handler written into the ledger row.
-# The `schedule` list below is job policy; `inbox schedule add|rm|enable|disable` edits it. Job run state, agent
+# The `schedule` list below is job policy; `wb schedule add|rm|enable|disable` edits it. Job run state, agent
 # watches and PR watches live in wayne-bot.sqlite; `teams_watch` lives in the m365 extension's rules file.
 
 github: # PR fields: number, event (review | check | merged | conflict), state, actor (login or auto-review; review only), verdict (clean | critical), commit
   # Repo event rules on a repo place also enable its events feed: event (pr_opened | pr_merged | pr_closed | issue_opened | issue_closed | labeled | issue_comment | pr_review | pr_review_comment), actor, number
   # Place `notifications` enables the notifications feed: event (mention | review_requested | assigned | comment | ci_activity | state_change), reason, repo, type, number
-  example-org/example-repo: # replace with your repos, then `inbox schedule enable github-prs`
+  example-org/example-repo: # replace with your repos, then `wb schedule enable github-prs`
     - when: { event: review, actor: [your-github-login, auto-review] }
       action: ignore
     - when: { event: review }
@@ -57,14 +57,14 @@ agents: # fields: event (result | idle | ask | ended | stalled), state, mux, hos
 # Each job: action (prompt: text for a headless omp or pi, run in this directory; shell: argv, with the plugin's
 # bin/ on PATH; turn: text delivered as a turn to the bot's home session), every (minutes) or cron, enabled, quiet
 # (a successful fire records no row; the job adds its own), timeout (seconds), tools (prompt only).
-# `inbox schedule add|rm|enable|disable` edits the list below.
+# `wb schedule add|rm|enable|disable` edits the list below.
 
-# Scheduled jobs. Written by `inbox schedule add|rm`; run by the bot's heartbeat in a main omp session and by `inbox schedule run`.
+# Scheduled jobs. Written by `wb schedule add|rm`; run by the bot's heartbeat in a main omp session and by `wb schedule run`.
 schedule:
   - name: agent-probe
     action:
       kind: shell
-      argv: [inbox, agent, probe]
+      argv: [wb, agent, probe]
     enabled: true
     quiet: true
     owner: ''
@@ -74,7 +74,7 @@ schedule:
   - name: github-prs
     action:
       kind: shell
-      argv: [watch-prs.sh]
+      argv: [wb, inbox, github, poll]
     enabled: false
     quiet: true
     owner: ''
@@ -87,13 +87,13 @@ schedule:
         You read every Teams chat with activity from {{since}} to {{until}} (local time) and record what must not be lost.
         Call `teams_chats` with `active_since` {{since}}. Also read the self-chat (`target: self`).
         For each chat call `teams_read` with `since` {{since}}, `until` {{until}} and `images` false. They read the whole window; do not pass `limit`.
-        Record each finding with the `inbox_ask` or `inbox_fact` tool (`inbox_facts` searches existing facts):
-        - someone waits for the user to decide or answer, and no later message shows they did: `inbox_ask` (`key`, `source: "teams-digest"`, `note`, `text`)
-        - an endpoint or how to reach a service: `inbox_fact` (`kind: "endpoint"`, `key`, `source: "teams-digest"`, `note`, `text`)
-        - where a credential lives, never its value: `inbox_fact` (`kind: "cred"`, `key`, `source: "teams-digest"`, `note`, `text`)
-        - a decision, standing rule or authorization anyone stated or agreed to: `inbox_fact` (`kind: "decision"`, `key`, `source: "teams-digest"`, `note`, `text`)
-        - who owes an action: `inbox_fact` (`kind: "owed"`, `key`, `source: "teams-digest"`, `note`, `text`)
-        - any other durable fact: `inbox_fact` (`kind: "info"`, `key`, `source: "teams-digest"`, `note`, `text`)
+        Record each finding with one bash call running `wb inbox ask` or `wb inbox fact` (`wb inbox facts` searches existing facts):
+        - someone waits for the user to decide or answer, and no later message shows they did: `wb inbox ask --key ... --source teams-digest --note ... -- TEXT`
+        - an endpoint or how to reach a service: `wb inbox fact --kind endpoint --key ... --source teams-digest --note ... -- TEXT`
+        - where a credential lives, never its value: `wb inbox fact --kind cred --key ... --source teams-digest --note ... -- TEXT`
+        - a decision, standing rule or authorization anyone stated or agreed to: `wb inbox fact --kind decision --key ... --source teams-digest --note ... -- TEXT`
+        - who owes an action: `wb inbox fact --kind owed --key ... --source teams-digest --note ... -- TEXT`
+        - any other durable fact: `wb inbox fact --kind info --key ... --source teams-digest --note ... -- TEXT`
         KEY: short, stable, lowercase words joined by `-`, naming the subject, not the time; the same subject seen again gets the same key.
         TEXT: one sentence in English; keep short quotes verbatim. NOTE: `CHAT, WHO, MM-DD HH:MM`: the chat name first, then who and when.
         Facts only, each from a message you read. Drop chit-chat, progress reports, and anything already resolved within the window. Never copy passwords, tokens or secrets. Do not post to Teams and write no file.
@@ -105,4 +105,4 @@ schedule:
     judge: 'off'
     every: 120
     timeout: 900
-    tools: [read, inbox_ask, inbox_fact, inbox_facts, inbox_ls, teams_read, teams_chats]
+    tools: [read, bash, teams_read, teams_chats]

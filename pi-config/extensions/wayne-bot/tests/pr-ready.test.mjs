@@ -717,7 +717,7 @@ await check("watch-prs emits no conflict for MERGEABLE or UNKNOWN PRs", () => {
 	});
 });
 
-await check("U22: template github-prs job executes watch-prs.sh with fake gh first on PATH and setup requires only gh", async () => {
+await check("U22: template github-prs job executes wb inbox github poll with fake gh first on PATH and setup requires only gh", async () => {
 	const fixture = [{
 		number: 42,
 		title: "Template job review",
@@ -742,7 +742,7 @@ await check("U22: template github-prs job executes watch-prs.sh with fake gh fir
 
 		const tpl = YAML.parse(readFileSync(TEMPLATE, "utf8"), { version: "1.1" });
 		const ghJob = tpl.schedule.find((j) => j.name === "github-prs");
-		deepStrictEqual(ghJob.action, { kind: "shell", argv: ["watch-prs.sh"] });
+		deepStrictEqual(ghJob.action, { kind: "shell", argv: ["wb", "inbox", "github", "poll"] });
 
 		const dueAt = "2026-11-10 12:00";
 		const store = openStore(inboxDir, "alfred", join(dir, "bots"));
@@ -756,6 +756,10 @@ await check("U22: template github-prs job executes watch-prs.sh with fake gh fir
 		mkdirSync(ghOnlyDir);
 		symlinkSync(process.execPath, join(onlyNodeDir, "node"));
 		symlinkSync(process.execPath, join(ghOnlyDir, "node"));
+		// The wb launcher is a bash script, so both dirs carry bash; only gh differs.
+		const bash = spawnSync("bash", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim();
+		symlinkSync(bash, join(onlyNodeDir, "bash"));
+		symlinkSync(bash, join(ghOnlyDir, "bash"));
 		symlinkSync(join(dir, "gh"), join(ghOnlyDir, "gh"));
 
 		const savedPath = process.env.PATH;
