@@ -117,6 +117,22 @@ for (const [label, chain] of [
 		ok(reason.includes("one plain `inbox ask|fact` per bash call"), reason);
 		deepStrictEqual(failedChats(digestRun([[chain, "added info:sample-report"], [OPS, "unchanged info:sample-report"]])), []);
 	});
+// U28: `wb inbox ask ... && wb inbox fact ...` in one bash call fails the chat with the one-plain-command reason; a later
+// single `wb inbox ask` of the same key recovers it.
+const ASK_AND_FACT = "wb inbox ask --key k --source teams-digest --note 'Ops weekly, Lin, 01-02 10:00' -- t && wb inbox fact --kind info --key k2 --source teams-digest --note 'Ops weekly, Lin, 01-02 10:00' -- t";
+const ASK_SINGLE = "wb inbox ask --key k --source teams-digest --note 'Ops weekly, Lin, 01-02 10:00' -- t";
+const FACT_K2 = "wb inbox fact --kind info --key k2 --source teams-digest --note 'Ops weekly, Lin, 01-02 10:00' -- t";
+await check("U28: a chained `wb inbox ask && wb inbox fact` in one bash call fails the chat with the one-plain-command reason", () => {
+	const out = checkDigest(digestRun([[ASK_AND_FACT, "notify 9 ask-wayne"]]), since, until);
+	deepStrictEqual(out.failed.map((f) => f.chat), ["Ops weekly"]);
+	ok(out.failed[0].reason.includes("one plain `inbox ask|fact` per bash call"), out.failed[0].reason);
+});
+await check("U28: a later single `wb inbox ask` and `wb inbox fact` of the chained writes' keys recover the chained write", () => {
+	deepStrictEqual(failedChats(digestRun([[ASK_AND_FACT, "notify 9 ask-wayne"], [ASK_SINGLE, "notify 9 ask-wayne"], [FACT_K2, "added info:k2"]])), []);
+});
+await check("U28: recovering only the chained ask leaves the chained fact unrecovered, so the chat still fails", () => {
+	deepStrictEqual(failedChats(digestRun([[ASK_AND_FACT, "notify 9 ask-wayne"], [ASK_SINGLE, "notify 9 ask-wayne"]])), ["Ops weekly"]);
+});
 await check("U28: a `wb inbox facts` read alone is not a write", () => {
 	deepStrictEqual(failedChats(digestRun([["wb inbox facts | head -5", "## [info:x]"]])), []);
 });
@@ -125,7 +141,7 @@ await check("U28: a `wb inbox facts` read alone is not a write", () => {
 const bin = mkdtempSync(join(tmpdir(), "digest-wb-agent-"));
 const recorder = join(bin, "record-agent");
 const argvFile = join(bin, "argv.json");
-writeFileSync(recorder, `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\n`);
+writeFileSync(recorder, `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\nconsole.log("agent output line");\n`);
 chmodSync(recorder, 0o755);
 
 /** A shell-less prompt job with `tools`, due at 12:00, run by the recording agent. */
@@ -142,8 +158,12 @@ await check("U26: a legacy job runs the agent with the normalized tools and name
 	const line = (await jobs.runDue(store, { session: false }, fireAt))[0];
 	deepStrictEqual(JSON.parse(readFileSync(argvFile, "utf8")).slice(-3, -1), ["--tools", "read,teams_read,bash"]);
 	ok(line.startsWith("ok legacy"), line);
-	const notices = rowsNamed().flatMap((r) => (r.note ?? "").split("\n")).filter((l) => l.startsWith("legacy tools in job legacy:"));
-	deepStrictEqual(notices, ["legacy tools in job legacy: inbox_ask, inbox_fact, board_list -> bash"]);
+	// The fire's output (the notice line, then the agent's nonempty output) is stored in the ledger row's note. The
+	// ledger's clean() flattens its newlines, so the stored note is one line: the notice once, then the agent output.
+	const notice = "legacy tools in job legacy: inbox_ask, inbox_fact, board_list -> bash";
+	const note = rowsNamed().map((r) => r.note ?? "").join("\n");
+	strictEqual(note.split(notice).length - 1, 1, `the notice must appear exactly once in the fire output:\n${note}`);
+	ok(note.includes(`${notice} agent output line`), `the stored note must carry the notice, then the agent output:\n${note}`);
 });
 
 await check("U26: a job that already names bash gets bash once", async () => {
