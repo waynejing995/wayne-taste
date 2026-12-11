@@ -106,7 +106,7 @@ async function watchInbox(push: Push, store: InboxStore, leaseId: string, signal
 			const rows = readRows(store).filter((r) => Number(r.id) > cursor && PUSHED.has(r.action));
 			if (rows.length === 0 || signal.aborted) return;
 			const actions = [...new Set(rows.map((r) => r.action))].join(",");
-			await push({ kind: "inbox", content: card(store, rows, LAUNCHER), meta: { sender: "inbox", policy: actions } });
+			await push({ kind: "inbox", content: card(store, rows, `${LAUNCHER} inbox`), meta: { sender: "inbox", policy: actions } });
 			if (signal.aborted) return;
 			writeCursor(store, Math.max(...rows.map((r) => Number(r.id))));
 		} catch (e) {

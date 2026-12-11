@@ -60,7 +60,7 @@ const archived = () => archivedRows(store);
 /** One agent row as the probe or the tailer records it; returns its id. */
 const agentRow = (event, key, note = "last said: which branch?") =>
 	recordAgentRow(store, { source: "agents", place: "n", key, subject: `n ${event}`, fields: [`event=${event}`], note }).split(" ")[1];
-const REFUSAL = /stopped without a new RESULT\. Read what the session last said \(the row note\), record what it waits on, then: inbox done <id> --verdict advanced --note "<what you sent into the session>" \| --verdict waiting-user --note "<the question for Wayne>" \| --verdict nothing-pending --note "<why nothing is owed>"$/;
+const REFUSAL = /stopped without a new RESULT\. Read what the session last said \(the row note\), record what it waits on, then: wb inbox done <id> --verdict advanced --note "<what you sent into the session>" \| --verdict waiting-user --note "<the question for Wayne>" \| --verdict nothing-pending --note "<why nothing is owed>"$/;
 
 for (const [label, event, key, tag] of [
 	["an agent-no-result row", "idle", "agents:n:g1:idle:1", "agent-no-result"],

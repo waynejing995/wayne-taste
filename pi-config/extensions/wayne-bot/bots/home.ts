@@ -224,7 +224,7 @@ function flushBound(): void {
 			sendFn(
 				{
 					customType: "inbox",
-					content: card(store, fresh, `${LAUNCHER} --bot ${binding.bot.slug}`),
+					content: card(store, fresh, `${LAUNCHER} --bot ${binding.bot.slug} inbox`),
 					display: true,
 					details: { ids: fresh.map((r) => r.id) },
 				},

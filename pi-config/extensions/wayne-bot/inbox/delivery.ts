@@ -10,8 +10,8 @@ import { readLive } from "../state/rows.ts";
 import { BIN_DIR } from "./cli/jobs.ts";
 import type { InboxStore } from "./cli/store.ts";
 
-/** The launcher the agent runs for `inbox set` / `inbox done`, named on every card. */
-export const LAUNCHER = path.join(BIN_DIR, "inbox");
+/** The `wb` launcher; every card names the inbox command built on it (`${LAUNCHER} inbox`, with `--bot <slug>` on a bot home). */
+export const LAUNCHER = path.join(BIN_DIR, "wb");
 export const PUSHED = new Set(["notify", "do"]);
 
 export function readRows(store: InboxStore): Row[] {

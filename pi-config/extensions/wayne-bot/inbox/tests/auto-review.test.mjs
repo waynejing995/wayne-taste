@@ -311,7 +311,7 @@ check("U7 bin/inbox --help and github auto-review --help need no bot profile", (
 		const r = spawnSync(inboxBin, args, { encoding: "utf8", env });
 		if (r.error) throw r.error;
 		strictEqual(r.status, 0, r.stderr);
-		match(r.stdout, /Usage: inbox/);
+		match(r.stdout, /Usage: wb inbox/);
 	}
 });
 

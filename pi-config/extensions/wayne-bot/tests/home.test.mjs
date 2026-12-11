@@ -6,7 +6,7 @@
  *   node tests/home.test.mjs
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -365,7 +365,14 @@ try {
 		recordDirect(storeT, "test", "notify", "i7-1", "Row for two", "test");
 		await until(() => cards.length === 1);
 		const content = cards[0].message.content;
-		ok(content.endsWith(`\`inbox\` is ${LAUNCHER} --bot i7two.`), `the launcher a card names carries --bot: ${content.slice(-200)}`);
+		// The card's own `done` command, run as the agent runs it: the full prefix (launcher, --bot, the inbox noun).
+		const done = `${LAUNCHER} --bot i7two inbox done`;
+		ok(content.includes(`\`${done} <id> --note <outcome>\``), `the card names the full runnable done command: ${content.slice(-300)}`);
+		const id = /^- #(\d+) \[/m.exec(content)?.[1];
+		ok(id, `the card lists the row by id: ${content.slice(0, 200)}`);
+		const out = spawnSync(LAUNCHER, ["--bot", "i7two", "inbox", "done", id, "--note", "handled"], { encoding: "utf8" });
+		strictEqual(out.status, 0, out.stderr);
+		deepStrictEqual(live(storeT), []);
 
 		ctx.cwd = tmp;
 		await syncHome(ctx);

@@ -66,7 +66,7 @@ const holdAs = async (chatId, pid) => {
 	return r.lease;
 };
 const ownerOf = async (chatId) => (await listOwners()).find((o) => o.chatId === chatId);
-const ask = (text, key) => execFileSync(LAUNCHER, ["ask", text, "--key", key], { env: process.env });
+const ask = (text, key) => execFileSync(LAUNCHER, ["inbox", "ask", text, "--key", key], { env: process.env });
 const text = (r) => (r.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
 mkdirSync(process.env.WAYNE_INBOX_DIR, { recursive: true });

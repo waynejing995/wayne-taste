@@ -156,7 +156,8 @@ function assertOutcomeParity(oldOut, newOut, label) {
 	} else {
 		strictEqual(oldOut.errorName, "InboxError", `${label}: oracle threw non-InboxError: ${oldOut.errorName}: ${oldOut.message}`);
 		strictEqual(newOut.errorName, "InboxError", `${label}: new threw non-InboxError: ${newOut.errorName}: ${newOut.message}`);
-		strictEqual(newOut.message, oldOut.message, `${label}: error message mismatch`);
+		// The one expected difference: the launcher a refusal names is `wb inbox done` now, `inbox done` in the oracle.
+		strictEqual(newOut.message.replaceAll("wb inbox done", "inbox done"), oldOut.message, `${label}: error message mismatch`);
 	}
 }
 

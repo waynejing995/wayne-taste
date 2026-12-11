@@ -43,8 +43,9 @@ async function check(label, fn) {
 let store;
 const run = (...args) => inbox(args, store);
 
+/** Everything but the schedule block; its program-written header comment above `schedule:` is part of the block (lists.ts). */
 function outside(text) {
-	const start = text.indexOf("schedule:");
+	const start = text.indexOf("# Scheduled jobs.");
 	const end = text.indexOf("\n# Teams watches");
 	return text.slice(0, start) + text.slice(end);
 }

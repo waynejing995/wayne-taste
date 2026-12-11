@@ -303,7 +303,7 @@ try {
 		const warnings = stderr.split("\n").filter((line) => line.includes("warning:"));
 		strictEqual(warnings.length, 1, `expected one warning across two reads, got ${JSON.stringify(warnings)}`);
 		ok(warnings[0].includes(rf) && warnings[0].includes("agent_watch") && warnings[0].includes("schedule.next_fire") && warnings[0].includes("schedule.fires"), warnings[0]);
-		ok(warnings[0].includes("bin/bot db import"), warnings[0]);
+		ok(warnings[0].includes("wb db import"), warnings[0]);
 		ok(dbStatus(strayRoot).includes("rules.yaml:agent_watch") && dbStatus(strayRoot).includes("rules.yaml:schedule"), dbStatus(strayRoot));
 
 		deepStrictEqual(runStates(s), dbRunBefore);
