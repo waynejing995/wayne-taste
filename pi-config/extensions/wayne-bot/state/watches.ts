@@ -132,7 +132,8 @@ export function settleAgentCard(db: SqliteDb, bot: string, name: string, opts: {
 		withCardSavepoint(db, "agent-waiting", () => addSystemComment(db, bot, target?.sourceKey ?? agentKey(bot, name), `agent closed; waiting on ${refs.length} open PR(s): ${refs.join(", ")}`, { dedup: true }));
 	}
 	const after = agentCardFor(db, bot, name);
-	return { ...(after ? { cardId: after.id, status: after.status } : applied !== undefined ? { cardId: applied } : {}) };
+	if (after) return { cardId: after.id, status: after.status };
+	return applied !== undefined ? { cardId: applied } : {};
 }
 
 function readAgentEntry(db: SqliteDb, bot: string, name: string): AgentEntry | undefined {
@@ -450,12 +451,18 @@ export function watchPr(store: InboxStore, repo: string, number: number, owner: 
 	);
 }
 
+/** The owner of the open watch of `(bot, repo, number)`, or `undefined` when none is open. */
+function openWatchOwner(db: SqliteDb, bot: string, repo: string, number: number): string | undefined {
+	const row = db.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").get(bot, repo, number);
+	return row === undefined ? undefined : String(row.owner);
+}
+
 /** Close the open watch of `(repo, number)`; `Error: no open watch for <repo>#<n>` when there is none. */
 export function unwatchPr(store: InboxStore, repo: string, number: number): void {
 	if (!Number.isInteger(number) || number <= 0) throw new InboxError(`PR number must be a positive whole number, got '${number}'`);
 	inboxErrors(() => {
 		const n = withBotWrite(store, (db) => {
-			const owner = db.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").get(store.slug, repo, number)?.owner;
+			const owner = openWatchOwner(db, store.slug, repo, number);
 			const changes = db
 				.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = 'unwatched' WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL")
 				.run(stamp(new Date(), true), store.slug, repo, number).changes;
@@ -464,7 +471,7 @@ export function unwatchPr(store: InboxStore, repo: string, number: number): void
 			if (db.prepare("SELECT 1 FROM pr_watches WHERE repo = ? AND number = ? AND closed_at IS NULL LIMIT 1").get(repo, number) === undefined) {
 				withCardSavepoint(db, "pr-close", () => closeAutoCard(db, store.slug, prKey(repo, number)));
 			}
-			settleAgentCard(db, store.slug, String(owner), {});
+			settleAgentCard(db, store.slug, owner, {});
 			return changes;
 		});
 		if (n === 0) throw new InboxError(`no open watch for ${repo}#${number}`);
@@ -476,13 +483,13 @@ export function unwatchPr(store: InboxStore, repo: string, number: number): void
  * The comment, the pr card close and the owner settle are raw writes with no savepoint: a failure throws out of this call, and the caller's transaction rolls the watch close back with them, so the next merge or poll retries the whole close.
  */
 export function closePrWatch(db: SqliteDb, store: InboxStore, repo: string, number: number, reason: "merged" | "closed"): boolean {
-	const owner = db.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").get(store.slug, repo, number)?.owner;
+	const owner = openWatchOwner(db, store.slug, repo, number);
 	const changes = db.prepare("UPDATE pr_watches SET closed_at = ?, close_reason = ? WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").run(stamp(new Date(), true), reason, store.slug, repo, number).changes;
 	if (changes !== 1 || owner === undefined) return false;
 	const comment = reason === "merged" ? `PR ${repo}#${number} merged` : `PR ${repo}#${number} closed without merge`;
-	addSystemComment(db, "github-prs", agentCardFor(db, store.slug, String(owner))?.sourceKey ?? agentKey(store.slug, String(owner)), comment);
+	addSystemComment(db, "github-prs", agentCardFor(db, store.slug, owner)?.sourceKey ?? agentKey(store.slug, owner), comment);
 	closeAutoCard(db, store.slug, prKey(repo, number));
-	applyAgentCard(db, store.slug, String(owner));
+	applyAgentCard(db, store.slug, owner);
 	return true;
 }
 
@@ -490,10 +497,10 @@ export function closePrWatch(db: SqliteDb, store: InboxStore, repo: string, numb
 export function settleMergedPr(store: InboxStore, repo: string, number: number): { closed: boolean; owner?: string; status?: CardStatus } {
 	return withBotWrite(store, (db) => {
 		// The owner is read before the close: a closed watch no longer matches the open-row query.
-		const owner = db.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").get(store.slug, repo, number)?.owner;
+		const owner = openWatchOwner(db, store.slug, repo, number);
 		const closed = closePrWatch(db, store, repo, number, "merged");
 		if (owner === undefined) return { closed };
-		return { closed, owner: String(owner), status: agentCardFor(db, store.slug, String(owner))?.status };
+		return { closed, owner, status: agentCardFor(db, store.slug, owner)?.status };
 	});
 }
 

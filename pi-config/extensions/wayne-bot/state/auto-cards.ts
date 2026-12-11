@@ -10,7 +10,7 @@ import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { addSystemComment, agentCardFor, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
 import { SCHEMA_VERSION, withRead, withWrite, type SqliteDb } from "./db.ts";
-import { liveAlertOwners } from "./watches.ts";
+import { liveAlertOwners, openPrCount } from "./watches.ts";
 import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 
 /** One inbox row's card: `inbox-row:<bot>:<id>`, live and archived rows alike. */
@@ -291,14 +291,13 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			if (spec) plans.push({ op: "upsert", key: spec.sourceKey, apply: (tx) => upsertAutoCard(tx, bot, spec) });
 		}
 		const watched = new Set<string>();
-		const openPrsOf = (bot: string, owner: string): number => Number(db.prepare("SELECT COUNT(*) AS n FROM pr_watches WHERE bot_slug = ? AND owner = ? AND closed_at IS NULL").get(bot, owner)?.n ?? 0);
 		for (const row of db.prepare("SELECT bot_slug, name, body FROM agent_watches ORDER BY bot_slug, ord").all()) {
 			const bot = String(row.bot_slug);
 			const name = String(row.name);
 			const entry = JSON.parse(String(row.body)) as AgentEntry;
 			const key = agentKey(bot, name);
 			watched.add(key);
-			const openPrs = openPrsOf(bot, name);
+			const openPrs = openPrCount(db, bot, name);
 			// The card every agent-card write resolves — `agentCardFor`, so a bound card follows the same rule as the keyed one.
 			const card = agentCardFor(db, bot, name);
 			const action = agentCardAction(bot, entry, openPrs, card?.status);
@@ -310,22 +309,21 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 				if (card && lift !== undefined && lift !== card.status) plans.push({ op: "lift", key, apply: (tx) => setAgentCardStatus(tx, bot, card.id, lift) });
 			}
 		}
-		// A pre-v3 file has no `source_key` column and no keyed cards, so no card is stale; a read must not migrate, so the
-		// stale-card scan waits for the writer's migration [F1].
-		if (Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION) {
+		// A pre-v3 file has no `source_key` column and no keyed cards, so no card is stale and no owner's card can be live [F1].
+		// A read must not migrate, so the stale-card scan and the PR owners wait for the writer's migration.
+		const keyed = Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION;
+		if (keyed) {
 			for (const card of db.prepare("SELECT source_key, owner, status FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')").all()) {
 				const key = String(card.source_key);
 				const [, bot, id] = key.split(":");
 				// An absent watch with open PRs, or a card left `open`, stays: the done gate is the same rule the watch writes use.
 				const stale = key.startsWith("inbox-row:")
 					? !live.get(bot)?.has(id)
-					: !watched.has(key) && agentCardAction(bot, undefined, openPrsOf(bot, id), card.status as CardStatus).close === true;
+					: !watched.has(key) && agentCardAction(bot, undefined, openPrCount(db, bot, id), card.status as CardStatus).close === true;
 				// Author is the bot the key names, not the current owner: a human who took the card is still woken [D15].
 				if (stale) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
 			}
 		}
-		// A pre-v3 file has no `source_key` column, so no card is keyed and no owner's card can be live [F1].
-		const keyed = Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION;
 		// The card is global: one plan per distinct PR, decided by the PR's shown row across all bots, so one bot's sparse row cannot close what another bot's rich row keeps open [D20].
 		for (const row of db.prepare("SELECT DISTINCT repo, number FROM pr_watches").all()) {
 			const repo = String(row.repo);
