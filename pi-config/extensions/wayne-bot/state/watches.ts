@@ -10,7 +10,7 @@ import { clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from ".
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
-import { absorbPrAlerts, agentCardAction, agentCardSpec, agentKey, alertOwners, prAlertAction, prKey, type AgentCardAction } from "./auto-cards.ts";
+import { absorbPrAlerts, agentCardAction, agentCardSpec, agentKey, alertOwners, keptCardStatus, prAlertAction, prKey, type AgentCardAction } from "./auto-cards.ts";
 import { addSystemComment, agentCardFor, bindAgentCard, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type Card, type CardStatus } from "./board.ts";
 import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
@@ -100,11 +100,11 @@ function applyAgentAction(db: SqliteDb, bot: string, name: string, plan: AgentPl
 	if ("close" in action && card) {
 		if (card.sourceKey === agentKey(bot, name) || card.sourceKey?.startsWith("agent:")) closeAutoCard(db, bot, card.sourceKey);
 		else setAgentCardStatus(db, bot, card.id, "done");
-	} else if (("reopen" in action || ("keep" in action && openPrs > 0)) && card && card.status === "done") {
-		// A PR watched after the agent closed leaves the card done; the open PR keeps it live again.
-		setAgentCardStatus(db, bot, card.id, "working");
-	} else if ("reopen" in action && card) {
-		setAgentCardStatus(db, bot, card.id, "open");
+	} else if (card) {
+		// The kept/reopened rule in one place: an open PR holds the card at working (done or open alike — a PR watched
+		// after the gone guard reverted the card re-opens the done gate); a reopen reverts the working card to open [I12].
+		const lift = keptCardStatus(action, openPrs, card.status);
+		if (lift !== undefined && lift !== card.status) setAgentCardStatus(db, bot, card.id, lift);
 	}
 	return card?.id;
 }
@@ -228,7 +228,12 @@ export function bindCardToAgent(db: SqliteDb, author: string, cardId: number, bo
 	if (entry && !entry.closing) {
 		const card = agentCardFor(db, bot, name);
 		const spec = agentCardSpec(bot, entry);
-		if (card && (card.status === "open" || card.status === "waiting" || (card.status === "done" && spec.eventKey !== card.sourceEventKey))) {
+		if ("gone" in entry && entry.gone) {
+			// A gone watch binds the way the card rule keeps it: only an open PR lifts the bound card; `waiting` is never touched [I12].
+			const openPrs = openPrCount(db, bot, name);
+			const lift = keptCardStatus(agentCardAction(bot, entry, openPrs, card?.status), openPrs, card?.status);
+			if (card && lift !== undefined && lift !== card.status) lifted = setAgentCardStatus(db, bot, card.id, lift);
+		} else if (card && (card.status === "open" || card.status === "waiting" || (card.status === "done" && spec.eventKey !== card.sourceEventKey))) {
 			setAgentCardStatus(db, bot, card.id, "working");
 			lifted = true;
 		}

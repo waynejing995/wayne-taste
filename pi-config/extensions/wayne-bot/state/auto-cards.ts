@@ -8,7 +8,7 @@ import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { InboxError, type Row } from "../inbox/cli/ledger.ts";
 import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
-import { addSystemComment, agentCardFor, closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
+import { addSystemComment, agentCardFor, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
 import { SCHEMA_VERSION, withRead, withWrite, type SqliteDb } from "./db.ts";
 import { liveAlertOwners } from "./watches.ts";
 import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
@@ -193,6 +193,19 @@ export function agentCardAction(bot: string, entry: (AgentEntry & { gone?: boole
 	return openPrs > 0 || cardStatus === "open" ? { keep: true } : { close: true };
 }
 
+/**
+ * The status a kept or reopened card moves to, or `undefined` to leave it: a gone, closing or absent watch with at least one
+ * open PR holds its card at `working` — `done` and `open` alike, so a PR watched after the gone guard reverted the card
+ * re-opens the done gate — while `reopen` reverts a working card to `open` [D9, I12]. `waiting` is never touched: only board
+ * wait and the ask path move cards out of waiting.
+ */
+export function keptCardStatus(action: AgentCardAction, openPrs: number, cardStatus: CardStatus | undefined): CardStatus | undefined {
+	if ("upsert" in action || "close" in action || cardStatus === undefined) return undefined;
+	// Only `open` and `done` lift: a dismissed keyed card still resolves by source key, and the rule must not resurrect it.
+	if ("keep" in action) return openPrs > 0 && (cardStatus === "open" || cardStatus === "done") ? "working" : undefined;
+	return cardStatus === "done" ? "working" : "open";
+}
+
 /** Kind and status each board tag carries. `decision` and `routine` are the schedule tags [D11, R7]. */
 export const BOARD_CARD: Record<string, Pick<AutoCardSpec, "kind" | "status">> = {
 	decision: { kind: "decision", status: "waiting" },
@@ -240,13 +253,13 @@ function scheduleExplicit(tags: Map<string, Map<string, "decision" | "routine">>
 }
 
 interface Planned {
-	op: "upsert" | "close";
+	op: "upsert" | "close" | "lift";
 	key: string;
 	apply: (db: TxDb) => { id: number; outcome: AutoCardOutcome } | boolean;
 }
 
 /** One line of a reconcile or drain: `would|did <op> <key> [#<id> <outcome>]`. */
-function planLine(dryRun: boolean, op: "upsert" | "close", key: string, result?: { id: number; outcome: AutoCardOutcome } | boolean): string {
+function planLine(dryRun: boolean, op: "upsert" | "close" | "lift", key: string, result?: { id: number; outcome: AutoCardOutcome } | boolean): string {
 	const head = `${dryRun ? "would" : "did"} ${op} ${key}`;
 	if (result === undefined || typeof result === "boolean") return head;
 	return `${head} #${result.id} ${result.outcome}`;
@@ -279,19 +292,23 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 		}
 		const watched = new Set<string>();
 		const openPrsOf = (bot: string, owner: string): number => Number(db.prepare("SELECT COUNT(*) AS n FROM pr_watches WHERE bot_slug = ? AND owner = ? AND closed_at IS NULL").get(bot, owner)?.n ?? 0);
-		const cardStatusOf = (key: string): CardStatus | undefined => {
-			const row = db.prepare("SELECT status FROM board_cards WHERE source_key = ?").get(key) as { status?: string } | undefined;
-			return row?.status as CardStatus | undefined;
-		};
 		for (const row of db.prepare("SELECT bot_slug, name, body FROM agent_watches ORDER BY bot_slug, ord").all()) {
 			const bot = String(row.bot_slug);
 			const name = String(row.name);
 			const entry = JSON.parse(String(row.body)) as AgentEntry;
 			const key = agentKey(bot, name);
 			watched.add(key);
-			const action = agentCardAction(bot, entry, openPrsOf(bot, name), cardStatusOf(key));
+			const openPrs = openPrsOf(bot, name);
+			// The card every agent-card write resolves — `agentCardFor`, so a bound card follows the same rule as the keyed one.
+			const card = agentCardFor(db, bot, name);
+			const action = agentCardAction(bot, entry, openPrs, card?.status);
 			if ("upsert" in action) plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, bot, action.upsert) });
 			else if ("close" in action) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
+			else {
+				// The same kept/reopened rule the watch writes apply [I12]: a gone or closing/absent watch's open PR holds the card at working.
+				const lift = keptCardStatus(action, openPrs, card?.status);
+				if (card && lift !== undefined && lift !== card.status) plans.push({ op: "lift", key, apply: (tx) => setAgentCardStatus(tx, bot, card.id, lift) });
+			}
 		}
 		// A pre-v3 file has no `source_key` column and no keyed cards, so no card is stale; a read must not migrate, so the
 		// stale-card scan waits for the writer's migration [F1].
@@ -331,7 +348,7 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			// One plan's card write rolls back alone when it fails, so the rest of the pass still lands; the failure is logged [F7a].
 			const result = withCardSavepoint(db, p.key, () => p.apply(db));
 			if (result === undefined) continue;
-			if (p.op === "close" && result === false) continue;
+			if (result === false) continue; // a close or lift that found nothing to change
 			if (p.op === "upsert" && typeof result === "object" && (result.outcome === "kept" || result.outcome === "ignored")) continue;
 			lines.push(planLine(false, p.op, p.key, result));
 		}

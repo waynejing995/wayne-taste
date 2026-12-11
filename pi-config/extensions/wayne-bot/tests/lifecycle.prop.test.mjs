@@ -2,7 +2,8 @@
  * U10 (I2): fast-check model test over the agent-card done gate. The model computes expectations
  * independently of `agentCardAction`: after every step, at most one card per agent key, a card is done
  * exactly when the model says so, never done while the model has open PRs, at most one merged comment
- * per (bot, PR), and ops on one bot leave the other bot's watches and agent cards unchanged.
+ * per (bot, PR), ops on one bot leave the other bot's watches and agent cards unchanged, and a gone,
+ * non-waited slot's card is working exactly while the model has an open PR for it, else open [I12].
  *
  *   env -u WAYNE_BOT_INBOX WAYNE_BOTS_DIR=$(mktemp -d) WAYNE_BOT_PEERS_DIR=$(mktemp -d) node tests/lifecycle.prop.test.mjs
  */
@@ -121,7 +122,6 @@ try {
 				// Channel roots the model opened (key, bot), and the cards `board wait` moved to waiting.
 				const channelRoots = [];
 				const waitedCards = new Set();
-				const invalidate = () => { for (const bot of BOTS) for (const name of NAMES) delete model[bot][name].predicted; };
 				// A later bind of (bot, name) supersedes the roots bound to it before: bindCardToAgent dismisses a live holder.
 				const supersedeRoots = (bot, name, keep) => {
 					for (const r of channelRoots) if (r.bot === bot && r.bound === name && r.key !== keep) r.superseded = true;
@@ -147,7 +147,6 @@ try {
 					} else if (op.t === "watch") {
 						watchPr(store, REPO, op.pr, op.name);
 						slot.prs.add(op.pr);
-						invalidate();
 						// A PR watched after the agent closed keeps the card, so the done expectation lifts.
 						if (slot.phase !== "live") slot.open = false;
 					} else if (op.t === "merge" || op.t === "closePr") {
@@ -167,7 +166,6 @@ try {
 							db.close();
 						}
 						for (const name of NAMES) model[op.bot][name].prs.delete(op.pr);
-						invalidate();
 					} else if (op.t === "unwatch") {
 						const row = openState(runRoot, { write: false, busyTimeoutMs: 5000 });
 						const open = row?.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").get(op.bot, REPO, op.pr);
@@ -175,7 +173,6 @@ try {
 						if (open) {
 							unwatchPr(store, REPO, op.pr);
 							model[op.bot][String(open.owner)]?.prs.delete(op.pr);
-							invalidate();
 						}
 					} else if (op.t === "channelRoot") {
 						// A Wayne-authored #wayne-agent root through the real insert path (board_inbound -> drain): its card is open, never working.
@@ -200,7 +197,7 @@ try {
 						}
 					} else if (op.t === "gone" || op.t === "goneAgain") {
 						// The gone guard: a live watch the probe finds gone without RESULT done. `goneAgain` repeats the probe.
-						// The model predicts the card from its own PR count and card status, not from agentCardAction.
+						// The model computes the expectation from its own PR count, never from agentCardAction.
 						const applies = slot.phase === "live" && (op.t === "gone" ? !slot.gone && op.result !== "done" : slot.gone);
 						if (applies) {
 							const before = goneCommentCount(runRoot);
@@ -209,10 +206,10 @@ try {
 							// Repeat probes add no comment; a first gone adds exactly one.
 							const added = goneCommentCount(runRoot) - before;
 							strictEqual(added, op.t === "gone" ? 1 : 0, `${op.t} of ${op.name} added ${added} gone comment(s)`);
-							// Model prediction: open PRs keep the card; otherwise a working card reopens to open, an open one stays open.
+							// The gone rule: open PRs keep the card working; otherwise the card is open. A card `board wait` moved
+							// to waiting stays waiting — the rule never touches it.
 							const card = cardOf(runRoot, op.bot, op.name);
-							slot.predicted = slot.prs.size > 0 ? "working" : "open";
-							strictEqual(card?.status, slot.predicted, `gone ${op.name} with ${slot.prs.size} open PR(s): card ${card?.status}, predicted ${slot.predicted}`);
+							if (!card || !waitedCards.has(card.id)) strictEqual(card.status, slot.prs.size > 0 ? "working" : "open", `gone ${op.name} with ${slot.prs.size} open PR(s)`);
 						} else if (op.t === "gone" && slot.phase === "live" && op.result === "done") {
 							// A RESULT of done is not gone: the guard changes nothing and the card keeps its status.
 							const before = cardOf(runRoot, op.bot, op.name)?.status;
@@ -257,18 +254,14 @@ try {
 					apply(op);
 					const state = readOf(runRoot);
 					assertInvariants(state, model, merged, op, { channelRoots, waitedCards, runRoot });
+					// The gone rule, recomputed after every op: the write paths themselves must hold it [I12].
+					assertGoneRule(runRoot, model, waitedCards, op.t);
 					// Reconcile after every step: it must leave the gone guard's cards and every channel root where they were.
 					const rootsBefore = new Map(state.all.filter((c) => channelRoots.some((r) => r.key === c.source_key)).map((c) => [c.source_key, c.status]));
 					reconcileAutoCards(runRoot, { dryRun: false });
 					assertInvariants(readOf(runRoot), model, merged, { t: `${op.t}+reconcile` }, { channelRoots, waitedCards, runRoot });
-					// Reconcile keeps every gone card where the guard left it: the model's prediction still holds, exactly.
-					for (const bot of BOTS) {
-						for (const name of NAMES) {
-							const slot = model[bot][name];
-							if (!slot.gone || slot.predicted === undefined) continue;
-							strictEqual(cardOf(runRoot, bot, name)?.status, slot.predicted, `reconcile after ${op.t} moved gone ${bot}/${name} off ${slot.predicted}`);
-						}
-					}
+					// Reconcile agrees with the same rule, so it holds after the pass too, exactly.
+					assertGoneRule(runRoot, model, waitedCards, `${op.t}+reconcile`);
 					for (const root of channelRoots) {
 						const card = readOf(runRoot).all.find((c) => c.source_key === root.key);
 						strictEqual(card?.status, rootsBefore.get(root.key), `reconcile after ${op.t} moved root ${root.key}`);
@@ -296,6 +289,24 @@ function cardOf(root, bot, name) {
 		return agentCardFor(db, bot, name);
 	} finally {
 		db.close();
+	}
+}
+
+/**
+ * The gone rule, recomputed after every op and after the reconcile pass [I12]: a gone, non-waited slot's card is
+ * `working` exactly while the model holds at least one open PR for `(bot, name)`, else `open`. Cards `board wait`
+ * moved to waiting are out of scope — the rule never touches waiting.
+ */
+function assertGoneRule(runRoot, model, waitedCards, label) {
+	for (const bot of BOTS) {
+		for (const name of NAMES) {
+			const slot = model[bot][name];
+			if (!slot.gone || slot.phase !== "live") continue;
+			const card = cardOf(runRoot, bot, name);
+			if (!card || card.status === "dismissed" || waitedCards.has(card.id)) continue;
+			const expect = slot.prs.size > 0 ? "working" : "open";
+			strictEqual(card.status, expect, `gone ${bot}/${name} after ${label}: card ${card.status}, rule says ${expect} with ${slot.prs.size} open PR(s)`);
+		}
 	}
 }
 

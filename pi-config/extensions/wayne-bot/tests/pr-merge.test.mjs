@@ -219,9 +219,11 @@ await check("U40: wb pr --help lists merge", (ctx) => {
 });
 
 /**
- * Owner `n` gets a keyed agent card A, bound and open (not live), so PR 1's alert opens its own `pr:` card B instead of
- * being absorbed into A. The live watch then raises A to working, and the closing watch keeps it working with PR 1 still
- * open. A and B are separate rows, so each side effect of the merge is its own write.
+ * Owner `n` gets the keyed agent card A, bound and open (not live). The PR 1 watch row is seeded directly — through
+ * `watchPr` it would settle A, and A's open PR lifts it to working [I12], so the failing-CI alert would absorb into A
+ * instead of opening its own card. Seeded, the alert opens the `pr:` card B while A is open, not live. The live watch
+ * then raises A to working, and the closing watch keeps it working with PR 1 still open. A and B are separate rows, so
+ * each side effect of the merge is its own write.
  */
 async function ownerWithAlert(ctx) {
 	const db = openState(ctx.botsDir, { write: true, busyTimeoutMs: 5000 });
@@ -232,7 +234,7 @@ async function ownerWithAlert(ctx) {
 		db.close();
 	}
 	withBotWrite(ctx.store, (tx) => bindCardToAgent(tx, "alpha", cardId, "alpha", "n"));
-	watchPr(ctx.store, REPO, 1, "n");
+	runSql(ctx.botsDir, `INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at) VALUES ('alpha', '${REPO}', 1, 'n', '', '2026-01-01T00:00:00.000Z')`);
 	syncPrSnapshots(ctx.store, REPO, [{ number: 1, ciState: "FAILURE", reviewVerdict: "clean", headSha: "abc1234" }]);
 	putAgentWatch(ctx.store, entryOf("n"), { card: cardId });
 	putAgentWatch(ctx.store, { ...entryOf("n"), closing: { at: "t", ack: "a", note: "k" } });

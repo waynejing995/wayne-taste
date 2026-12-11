@@ -34,9 +34,9 @@ const { readObserved } = await jiti.import("../inbox/cli/observed.ts");
 const { probeAgents } = await jiti.import("../inbox/cli/probe.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { agentCardAction, reconcileAutoCards, threadKey } = await jiti.import("../state/auto-cards.ts");
-const { agentCardFor, createCard, openBoard, pendingWakes, showCard, upsertAutoCard } = await jiti.import("../state/board.ts");
+const { agentCardFor, createCard, inImmediate, openBoard, pendingWakes, showCard, upsertAutoCard } = await jiti.import("../state/board.ts");
 const watches = await jiti.import("../state/watches.ts");
-const { listAgentWatches, putAgentWatch, syncPrSnapshots, watchPr } = watches;
+const { bindCardToAgent, listAgentWatches, putAgentWatch, syncPrSnapshots, unwatchPr, watchPr } = watches;
 
 const REPO = "o/r";
 const RULES = [
@@ -248,6 +248,164 @@ try {
 		// Once the open PR merges, the gone watch settles working -> open.
 		syncPrSnapshots(store, REPO, [{ number: 1, prState: "MERGED", ciState: "SUCCESS", reviewVerdict: "clean", headSha: "h1" }]);
 		strictEqual(agentCard(store, "n").status, "open", "after last PR merges, gone watch reverts working -> open");
+	});
+
+	await check("I12: gone open card + watchPr lifts it back to working, and reconcile keeps it working", async (store) => {
+		await addAgent(store, { name: "n", mux: "tern", pane: "1", goal: "Reopen gate" }, async () => aliveProbe(T0));
+		strictEqual(agentCard(store, "n").status, "working");
+
+		// The gone guard reverts working -> open while the owner has 0 open watched PRs.
+		const probeAt = T0 + 60;
+		await probeAgents(store, {
+			stallMin: 30,
+			digestMin: 30,
+			noDigest: true,
+			now: () => probeAt * 1000,
+			probe: async () => deadProbe(probeAt, { rstatus: "" }),
+		});
+		strictEqual(agentCard(store, "n").status, "open", "0 open PRs reverts working -> open");
+
+		// A PR watched for the gone owner re-opens the done gate: the card becomes working again.
+		watchPr(store, REPO, 7, "n");
+		strictEqual(agentCard(store, "n").status, "working", "watchPr lifts the gone guard's open card back to working");
+
+		// Reconcile agrees with the same rule: the open PR keeps the card working.
+		reconcileAutoCards(store.root, { dryRun: false });
+		strictEqual(agentCard(store, "n").status, "working", "reconcile keeps the lifted card working");
+
+		// Unwatching the last PR with the agent gone reverts to open (0 open PRs + gone -> open), not done.
+		unwatchPr(store, REPO, 7);
+		strictEqual(agentCard(store, "n").status, "open", "the last PR unwatched, the gone card reverts to open, not done");
+	});
+
+	await check("I12: reconcile itself applies the keep rule — a gone open card lifts when an open PR appears", async (store) => {
+		await addAgent(store, { name: "n", mux: "tern", pane: "1", goal: "Reconcile gate" }, async () => aliveProbe(T0));
+		const probeAt = T0 + 60;
+		await probeAgents(store, {
+			stallMin: 30,
+			digestMin: 30,
+			noDigest: true,
+			now: () => probeAt * 1000,
+			probe: async () => deadProbe(probeAt, { rstatus: "" }),
+		});
+		strictEqual(agentCard(store, "n").status, "open");
+
+		// The open PR watch is inserted directly, so no watch-write path settles the card first: reconcile must apply the same rule.
+		const db = boardDb(store, true);
+		try {
+			db.prepare("INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at) VALUES (?, ?, ?, ?, '', ?)").run("alfred", REPO, 7, "n", "2026-12-10T12:00:00.000Z");
+		} finally {
+			db.close();
+		}
+		reconcileAutoCards(store.root, { dryRun: false });
+		strictEqual(agentCard(store, "n").status, "working", "reconcile lifts the gone open card: the open PR holds it working");
+	});
+
+	await check("I12: open card bound to an absent watch lifts on watchPr; the last PR unwatch closes it", async (store) => {
+		// A thread card bound to an agent that never started: no watch exists, the bind leaves the card open.
+		const db = boardDb(store, true);
+		let cardId;
+		try {
+			cardId = upsertAutoCard(db, "alfred", {
+				sourceKey: threadKey("c1", "r1"),
+				eventKey: "r1",
+				title: "Thread work",
+				kind: "work",
+				status: "open",
+				owner: "alfred",
+			}).id;
+			const bound = inImmediate(db, () => bindCardToAgent(db, "alfred", cardId, "alfred", "n"));
+			strictEqual(bound.status, "open", "no watch binds without lifting");
+		} finally {
+			db.close();
+		}
+
+		watchPr(store, REPO, 7, "n");
+		strictEqual(agentCard(store, "n")?.id, cardId, "the bound card stays the resolved card");
+		strictEqual(agentCard(store, "n")?.status, "working", "watchPr lifts a bound open card whose watch is absent");
+		reconcileAutoCards(store.root, { dryRun: false });
+		strictEqual(agentCard(store, "n")?.status, "working", "reconcile keeps it working");
+
+		// An absent watch with no open PR closes the card: working = live agent OR open PR.
+		unwatchPr(store, REPO, 7);
+		const after = boardDb(store, true);
+		try {
+			strictEqual(showCard(after, cardId).card.status, "done", "absent watch: the last PR unwatch closes the bound card");
+		} finally {
+			after.close();
+		}
+	});
+
+	await check("I12: open card bound to a closing watch lifts on watchPr; the last PR unwatch closes it", async (store) => {
+		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since: "s", closing: { at: "t", ack: "none", note: "k" } });
+		const db = boardDb(store, true);
+		let cardId;
+		try {
+			cardId = upsertAutoCard(db, "alfred", {
+				sourceKey: threadKey("c1", "r1"),
+				eventKey: "r1",
+				title: "Thread work",
+				kind: "work",
+				status: "open",
+				owner: "alfred",
+			}).id;
+			const bound = inImmediate(db, () => bindCardToAgent(db, "alfred", cardId, "alfred", "n"));
+			strictEqual(bound.status, "open", "a closing watch binds without lifting");
+		} finally {
+			db.close();
+		}
+
+		watchPr(store, REPO, 7, "n");
+		strictEqual(agentCard(store, "n")?.status, "working", "watchPr lifts a bound open card whose watch is closing");
+		reconcileAutoCards(store.root, { dryRun: false });
+		strictEqual(agentCard(store, "n")?.status, "working", "reconcile keeps it working");
+
+		// A closing watch with no open PR closes the card.
+		unwatchPr(store, REPO, 7);
+		const after = boardDb(store, true);
+		try {
+			strictEqual(showCard(after, cardId).card.status, "done", "closing watch: the last PR unwatch closes the bound card");
+		} finally {
+			after.close();
+		}
+	});
+
+	await check("I12: binding a card to a gone watch follows the gone rule, not the live lift", async (store) => {
+		await addAgent(store, { name: "n", mux: "tern", pane: "1", goal: "Bind gate" }, async () => aliveProbe(T0));
+		const probeAt = T0 + 60;
+		await probeAgents(store, {
+			stallMin: 30,
+			digestMin: 30,
+			noDigest: true,
+			now: () => probeAt * 1000,
+			probe: async () => deadProbe(probeAt, { rstatus: "" }),
+		});
+		strictEqual(agentCard(store, "n").status, "open", "0 open PRs reverts working -> open");
+
+		// A card bound to the gone watch is not lifted: working needs a live agent or an open PR.
+		const db = boardDb(store, true);
+		try {
+			const bound = inImmediate(db, () => {
+				const card = upsertAutoCard(db, "alfred", { sourceKey: threadKey("c2", "r2"), eventKey: "r2", title: "Later root", kind: "work", status: "open", owner: "alfred" });
+				return bindCardToAgent(db, "alfred", card.id, "alfred", "n");
+			});
+			strictEqual(bound.status, "open", "a gone watch with 0 open PRs does not lift a bound card to working");
+		} finally {
+			db.close();
+		}
+
+		// With an open PR the same bind lifts: the gone rule holds the card at working.
+		watchPr(store, REPO, 7, "n");
+		const db2 = boardDb(store, true);
+		try {
+			const lifted = inImmediate(db2, () => {
+				const card = upsertAutoCard(db2, "alfred", { sourceKey: threadKey("c3", "r3"), eventKey: "r3", title: "PR root", kind: "work", status: "open", owner: "alfred" });
+				return bindCardToAgent(db2, "alfred", card.id, "alfred", "n");
+			});
+			strictEqual(lifted.status, "working", "a gone watch with an open PR lifts the bound card to working");
+		} finally {
+			db2.close();
+		}
 	});
 
 	await check("U39: gone + RESULT status done -> card unchanged, no gone mark, no gone comment, no wake", async (store) => {
