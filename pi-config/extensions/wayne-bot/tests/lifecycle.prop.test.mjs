@@ -25,8 +25,12 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { agentKey, reconcileAutoCards } = await jiti.import("../state/auto-cards.ts");
 const { createCard, inImmediate, openBoard } = await jiti.import("../state/board.ts");
-const { bindCardToAgent, closePrWatch, putAgentWatch, removeAgentWatch, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
+const { bindCardToAgent, closePrWatch, markGone, putAgentWatch, removeAgentWatch, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
 const { openState } = await jiti.import("../state/db.ts");
+const { updateCardTx } = await jiti.import("../state/board.ts");
+const { recordAgentRow } = await jiti.import("../inbox/cli/agents.ts");
+const { drainInbound } = await jiti.import("../state/auto-cards.ts");
+const { withWrite } = await jiti.import("../state/db.ts");
 
 const REPO = "o/r";
 const RULES = "github:\n  o/r:\n    - action: ignore\n";
@@ -89,6 +93,12 @@ try {
 			fc.record({ t: fc.constant("unwatch"), bot: fc.constantFrom(...BOTS), pr: fc.constantFrom(...PRS) }),
 			fc.record({ t: fc.constant("closeAgent"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES) }),
 			fc.record({ t: fc.constant("removeAgent"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES) }),
+			fc.record({ t: fc.constant("channelRoot"), bot: fc.constantFrom(...BOTS) }),
+			fc.record({ t: fc.constant("bindRoot"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES) }),
+			fc.record({ t: fc.constant("gone"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES), result: fc.constantFrom("done", "none") }),
+			fc.record({ t: fc.constant("goneAgain"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES) }),
+			fc.record({ t: fc.constant("asking"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES), retag: fc.boolean() }),
+			fc.record({ t: fc.constant("waitCard"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES) }),
 			fc.record({ t: fc.constant("reconcile") }),
 		);
 		let seq = 0;
@@ -106,8 +116,11 @@ try {
 				}
 				// The model: per bot, per name, the watch phase and its open PRs. Expectations never call agentCardAction.
 				const model = {};
-				for (const bot of BOTS) model[bot] = Object.fromEntries(NAMES.map((name) => [name, { phase: "absent", since: 0, open: false, prs: new Set() }]));
+				for (const bot of BOTS) model[bot] = Object.fromEntries(NAMES.map((name) => [name, { phase: "absent", since: 0, open: false, prs: new Set(), gone: false }]));
 				const merged = new Set();
+				// Channel roots the model opened (key, bot), and the cards `board wait` moved to waiting.
+				const channelRoots = [];
+				const waitedCards = new Set();
 				const apply = (op) => {
 					const store = op.bot ? runStores[op.bot] : undefined;
 					const slot = op.name ? model[op.bot][op.name] : undefined;
@@ -122,6 +135,7 @@ try {
 						if (!slot.open) slot.open = true;
 					} else if (op.t === "board-update-agent") {
 						slot.phase = "live";
+						slot.gone = false;
 						slot.since += 1;
 						putAgentWatch(store, entryOf(op.name, `s${slot.since}`));
 					} else if (op.t === "watch") {
@@ -154,6 +168,65 @@ try {
 							unwatchPr(store, REPO, op.pr);
 							model[op.bot][String(open.owner)]?.prs.delete(op.pr);
 						}
+					} else if (op.t === "channelRoot") {
+						// A Wayne-authored #wayne-agent root through the real insert path (board_inbound -> drain): its card is open, never working.
+						const rootId = `r${++seq}`;
+						const body = { type: "root", by: "wayne", teamId: "t", channelId: "c", rootId, title: "Wayne asked", author: op.bot };
+						withWrite(runRoot, (db) => db.prepare("INSERT INTO board_inbound (id, body, created_at) VALUES (?, ?, ?)").run(`in-${seq}`, JSON.stringify(body), "2026-01-01T00:00:00.000Z"));
+						drainInbound(runRoot);
+						channelRoots.push({ key: `teams-thread:c:${rootId}`, bot: op.bot, bound: null });
+					} else if (op.t === "bindRoot") {
+						// Bind the oldest unbound Wayne root of this bot to (bot, name) through the real bind path: it becomes working.
+						const root = channelRoots.find((r) => r.bot === op.bot && r.bound === null);
+						if (root) {
+							const db = openBoard({ root: runRoot, busyTimeoutMs: 5000, create: true });
+							try {
+								const card = db.prepare("SELECT id FROM board_cards WHERE source_key = ?").get(root.key);
+								inImmediate(db, () => bindCardToAgent(db, op.bot, Number(card.id), op.bot, op.name));
+							} finally {
+								db.close();
+							}
+							root.bound = op.name;
+						}
+					} else if (op.t === "gone" || op.t === "goneAgain") {
+						// The gone guard: a live watch the probe finds gone without RESULT done. `goneAgain` repeats the probe.
+						// The model predicts the card from its own PR count and card status, not from agentCardAction.
+						const applies = slot.phase === "live" && (op.t === "gone" ? !slot.gone && op.result !== "done" : slot.gone);
+						if (applies) {
+							const before = goneCommentCount(runRoot);
+							markGone(store, op.name, `s${slot.since}`, op.t === "gone" ? op.result : undefined);
+							if (op.t === "gone") slot.gone = true;
+							// Repeat probes add no comment; a first gone adds exactly one.
+							const added = goneCommentCount(runRoot) - before;
+							strictEqual(added, op.t === "gone" ? 1 : 0, `${op.t} of ${op.name} added ${added} gone comment(s)`);
+							// Model prediction: open PRs keep the card; otherwise a working card reopens to open, an open one stays open.
+							const card = cardOf(runRoot, op.bot, op.name);
+							slot.predicted = slot.prs.size > 0 ? "working" : "open";
+							strictEqual(card?.status, slot.predicted, `gone ${op.name} with ${slot.prs.size} open PR(s): card ${card?.status}, predicted ${slot.predicted}`);
+						} else if (op.t === "gone" && slot.phase === "live" && op.result === "done") {
+							// A RESULT of done is not gone: the guard changes nothing and the card keeps its status.
+							const before = cardOf(runRoot, op.bot, op.name)?.status;
+							markGone(store, op.name, `s${slot.since}`, "done");
+							strictEqual(cardOf(runRoot, op.bot, op.name)?.status, before, `RESULT done changed ${op.name}'s card`);
+						}
+					} else if (op.t === "asking") {
+						// The probe ask path: an ask row (optionally retagged `ask-wayne`) changes no card to waiting.
+						const id = `ask-${op.bot}-${op.name}`;
+						const rules = `${RULES}agents:\n  "*":\n    - when: { event: ask }\n      action: do\n      tag: ${op.retag ? "ask-wayne" : "agent-ask"}\n`;
+						writeFileSync(join(runRoot, op.bot, "inbox", "rules.yaml"), rules);
+						recordAgentRow(store, { source: "agents", place: op.name, key: `agents:${op.name}:ask:${++seq}`, subject: `ask ${id}`, fields: ["event=ask", "state=ask"], note: "waiting on ask: q" });
+					} else if (op.t === "waitCard") {
+						// `board wait` is the one sanctioned writer of waiting: it runs the same update the verb runs.
+						const db = openBoard({ root: runRoot, busyTimeoutMs: 5000, create: true });
+						try {
+							const card = db.prepare("SELECT id FROM board_cards WHERE owner = ? AND agent_name = ? AND status IN ('open', 'working', 'waiting') ORDER BY id DESC LIMIT 1").get(op.bot, op.name);
+							if (card) {
+								inImmediate(db, () => updateCardTx(db, new Set(BOTS), op.bot, Number(card.id), { status: "waiting" }));
+								waitedCards.add(Number(card.id));
+							}
+						} finally {
+							db.close();
+						}
 					} else if (op.t === "closeAgent") {
 						if (slot.phase === "live") {
 							slot.phase = "closing";
@@ -163,6 +236,7 @@ try {
 						if (slot.phase !== "absent") {
 							removeAgentWatch(store, op.name);
 							slot.phase = "absent";
+							slot.gone = false;
 						}
 					} else {
 						reconcileAutoCards(runRoot, { dryRun: false });
@@ -172,7 +246,10 @@ try {
 					const before = op.bot ? readOf(runRoot, op.bot === "alpha" ? "beta" : "alpha") : undefined;
 					apply(op);
 					const state = readOf(runRoot);
-					assertInvariants(state, model, merged, op);
+					assertInvariants(state, model, merged, op, { channelRoots, waitedCards, runRoot });
+					// Reconcile after every step: the gone guard's card state must survive a reconcile unchanged.
+					reconcileAutoCards(runRoot, { dryRun: false });
+					assertInvariants(readOf(runRoot), model, merged, { t: `${op.t}+reconcile` }, { channelRoots, waitedCards, runRoot });
 					if (before) {
 						const other = op.bot === "alpha" ? "beta" : "alpha";
 						const after = readOf(runRoot, other);
@@ -188,9 +265,20 @@ try {
 	rmSync(tmp, { recursive: true, force: true });
 }
 
+/** The agent card of `(bot, name)` on a run root, through the same key the done gate reads. */
+function cardOf(root, bot, name) {
+	const db = openState(root, { write: false, busyTimeoutMs: 5000 });
+	if (!db) return undefined;
+	try {
+		return db.prepare("SELECT status, owner, agent_name FROM board_cards WHERE source_key = ?").get(`agent:${bot}:${name}`);
+	} finally {
+		db.close();
+	}
+}
+
 function readOf(root, bot) {
 	const db = openState(root, { write: false, busyTimeoutMs: 5000 });
-	if (!db) return { watches: [], cards: [], comments: [], prs: [] };
+	if (!db) return { watches: [], cards: [], comments: [], prs: [], all: [], allComments: [] };
 	try {
 		const where = bot ? " WHERE bot_slug = ?" : "";
 		const watches = db.prepare(`SELECT bot_slug, name, body FROM agent_watches${where} ORDER BY bot_slug, name`).all(...(bot ? [bot] : []));
@@ -199,13 +287,26 @@ function readOf(root, bot) {
 			.prepare(`SELECT source_key, status, owner, agent_name FROM board_cards WHERE source_key LIKE 'agent:%'${bot ? " AND owner = ?" : ""} ORDER BY source_key`)
 			.all(...(bot ? [bot] : []));
 		const comments = db.prepare("SELECT body FROM board_comments WHERE body LIKE 'PR % merged'").all();
-		return { watches, prs, cards, comments };
+		const all = db.prepare("SELECT id, source_key, status, owner, agent_name FROM board_cards").all().map((c) => ({ ...c, id: Number(c.id) }));
+		const allComments = db.prepare("SELECT author, body FROM board_comments").all();
+		return { watches, prs, cards, comments, all, allComments };
 	} finally {
 		db.close();
 	}
 }
 
-function assertInvariants(state, model, merged, op) {
+/** The agent-probe gone comments on the store, so a repeat probe can be counted. */
+function goneCommentCount(root) {
+	const db = openState(root, { write: false, busyTimeoutMs: 5000 });
+	if (!db) return 0;
+	try {
+		return Number(db.prepare("SELECT COUNT(*) AS n FROM board_comments WHERE author = 'agent-probe'").get()?.n ?? 0);
+	} finally {
+		db.close();
+	}
+}
+
+function assertInvariants(state, model, merged, op, ctx) {
 	const byKey = new Map();
 	for (const card of state.cards) {
 		ok(!byKey.has(card.source_key), `two cards for ${card.source_key} after ${op.t}`);
@@ -223,12 +324,36 @@ function assertInvariants(state, model, merged, op) {
 			else if (card.status === "done" && slot.phase === "live") ok(false, `${bot}/${name} is done while its watch is live after ${op.t}`);
 		}
 	}
+	// A Wayne root's card is exactly `open` until a bind: the insert path never starts it working. After the bind the
+	// card is exactly `working`, keeps its teams-thread source key, and is found by owner and agent name.
+	for (const root of ctx.channelRoots) {
+		const card = state.all.find((c) => c.source_key === root.key);
+		ok(card, `channel root ${root.key} opened no card after ${op.t}`);
+		if (root.bound === null) {
+			strictEqual(card.status, "open", `unbound root ${root.key} is ${card.status}, not open, after ${op.t}`);
+			ok(card.agent_name === null, `unbound root ${root.key} has an agent name after ${op.t}`);
+		} else {
+			strictEqual(card.status, "working", `bound root ${root.key} is ${card.status}, not working, after ${op.t}`);
+			strictEqual(card.agent_name, root.bound, `bound root ${root.key} lost its agent name after ${op.t}`);
+			strictEqual(card.owner, root.bot, `bound root ${root.key} changed owner after ${op.t}`);
+		}
+	}
+	// No card is waiting unless `board wait` moved it: the probe ask path and the gone guard never write waiting.
+	for (const card of state.all.filter((c) => c.status === "waiting")) {
+		ok(ctx.waitedCards.has(card.id), `card ${card.id} is waiting but no board wait moved it, after ${op.t}`);
+	}
 	const seen = new Map();
 	for (const comment of state.comments) {
 		seen.set(comment.body, (seen.get(comment.body) ?? 0) + 1);
 	}
 	for (const [body, n] of seen) strictEqual(n, 1, `merged comment repeated: ${body}`);
 	for (const key of merged) ok([...seen.keys()].some((body) => body.includes(`#${key.split("#")[1]}`)), `missing merged comment for ${key}`);
+	// The gone guard: one agent-probe gone comment per watch (name, since), however often it is probed.
+	const goneSeen = new Map();
+	for (const comment of state.allComments) {
+		if (comment.author === "agent-probe") goneSeen.set(comment.body, (goneSeen.get(comment.body) ?? 0) + 1);
+	}
+	for (const [body, n] of goneSeen) ok(n <= 1, `gone comment repeated ${n} times: ${body}`);
 }
 
 console.log(failed === 0 ? "\nall green" : `\n${failed} failed`);

@@ -9,7 +9,7 @@ import { deleteScheduleState, patchRunState, type RunState } from "../../state/s
 import { checkBindable } from "../../state/board.ts";
 import { inboxErrors, withRead } from "../../state/db.ts";
 import { doneHint, listHints, putHint } from "../../state/hints.ts";
-import { listPrWatches, unwatchPr, watchPr } from "../../state/watches.ts";
+import { listPrWatches, settleMergedPr, unwatchPr, watchPr } from "../../state/watches.ts";
 import { addAgent, closeAgent, listAgents, MUXES, readAgents, recordAgentRow } from "./agents.ts";
 import { actionLine, checkName, dueJobs, execAction, findJob, finishFire, jobDefinition, KINDS, makeDue, needsSession, nextFire, parseAction, readJobs, runDue, validateWhen, widgetLines, writeJobs, type Job } from "./jobs.ts";
 import { addEvent, compact, doneRows, exportTsvLine, formatTsv, guardVerdict, InboxError, listRows, places, recordDirect, searchRows, setRows, stamp, STATES, VERDICTS, withRulesLock } from "./ledger.ts";
@@ -22,6 +22,7 @@ import { addThen, checkThens, guardDone, openThenLines, thenDone } from "./thens
 import { sweep } from "./sweep.ts";
 import { dispatch } from "./dispatch.ts";
 import { latestAutoReview } from "./github/auto-review.ts";
+import { mergePr, realGh } from "./github/gh.ts";
 import { pollGithub, REPO_KEY_RE } from "./github/poll.ts";
 import type * as BoardModule from "pi-ext-m365/board";
 import type { BoardClient, BoardStatus } from "pi-ext-m365/board";
@@ -563,6 +564,21 @@ const COMMANDS: Record<string, Command> = {
 			const { repo, number } = prRef(p.args[0]);
 			unwatchPr(store, repo, number);
 			return `unwatched ${repo}#${number}`;
+		},
+	},
+	"pr merge": {
+		help: "Merge a PR with a merge commit, only while its head is --match-head, then close its watch.",
+		args: ["pr"],
+		opts: { "match-head": { required: true, help: "the head commit the merge is pinned to; gh refuses if it moved" } },
+		run: async (p, store) => {
+			const { repo, number } = prRef(p.args[0]);
+			const head = p.opts["match-head"]!;
+			// gh refuses a moved head or a non-mergeable PR: the throw leaves the watch and cards untouched.
+			await mergePr(realGh, repo, number, head);
+			const settled = settleMergedPr(store, repo, number);
+			const lines = [`merged ${repo}#${number} @${head.slice(0, 7)}`, settled.closed ? "watch closed" : "no open watch"];
+			if (settled.owner !== undefined && settled.status !== undefined) lines.push(`agent ${settled.owner} card: ${settled.status}`);
+			return lines.join("\n");
 		},
 	},
 	"pr ls": {

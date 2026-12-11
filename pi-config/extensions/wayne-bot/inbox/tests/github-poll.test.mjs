@@ -943,7 +943,7 @@ await check("U35: scheduled job running inbox github poll with failing gh settle
 
 	// Also verify `inbox github poll --help` shows `[repo...]` and no-scope fails cleanly
 	const help = await inbox(["github", "poll", "--help"], store);
-	ok(help.includes("Usage: inbox github poll [repo...]"), `unexpected usage: ${help}`);
+	ok(help.includes("Usage: wb inbox github poll [repo...]"), `unexpected usage: ${help}`);
 
 	const oldPath = process.env.PATH;
 	process.env.PATH = `${fakeBin}${delimiter}${oldPath ?? ""}`;
@@ -1242,7 +1242,7 @@ await check("empty github scope throws InboxError naming rules.yaml; CLI repo ar
 	}
 
 	const help = await inbox(["github", "poll", "--help"], store);
-	ok(help.includes("Usage: inbox github poll [repo...] [OPTIONS]"), help);
+	ok(help.includes("Usage: wb inbox github poll [repo...] [OPTIONS]"), help);
 });
 
 // U8 (board-v2 I3): poll caches PR snapshots on pr_watches without inserting unwatched rows or changing gh args

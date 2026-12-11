@@ -60,6 +60,15 @@ export const realGh: GhExec = (args, opts) => {
 	return promise;
 };
 
+/**
+ * Merge PR `number` of `repo` with a merge commit, only if its head is still `headSha`: gh refuses when the head moved.
+ * The method is `--merge` only; squash and rebase are never passed. A nonzero exit is an InboxError carrying gh's stderr.
+ */
+export async function mergePr(exec: GhExec, repo: string, number: number, headSha: string): Promise<void> {
+	const r = await exec(["pr", "merge", String(number), "-R", repo, "--merge", "--match-head-commit", headSha], { timeoutMs: GH_TIMEOUT_MS });
+	if (r.code !== 0) throw new InboxError(redact(`gh pr merge failed (exit ${r.code}): ${r.stderr.trim()}`));
+}
+
 /** Execute `gh` via `exec` and parse JSON stdout; redact any nonzero exit or non-JSON error. */
 export async function ghJson<T>(exec: GhExec, args: string[], timeoutMs: number = GH_TIMEOUT_MS): Promise<T> {
 	const r = await exec(args, { timeoutMs });

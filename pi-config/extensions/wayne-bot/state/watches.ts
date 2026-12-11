@@ -455,6 +455,17 @@ export function closePrWatch(db: SqliteDb, store: InboxStore, repo: string, numb
 	return true;
 }
 
+/** `wb pr merge` settle: closes the open watch of `(repo, number)` as merged in one write; returns whether it closed one, and its owner's agent card status. */
+export function settleMergedPr(store: InboxStore, repo: string, number: number): { closed: boolean; owner?: string; status?: CardStatus } {
+	return withBotWrite(store, (db) => {
+		// The owner is read before the close: a closed watch no longer matches the open-row query.
+		const owner = db.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").get(store.slug, repo, number)?.owner;
+		const closed = closePrWatch(db, store, repo, number, "merged");
+		if (owner === undefined) return { closed };
+		return { closed, owner: String(owner), status: agentCardFor(db, store.slug, String(owner))?.status };
+	});
+}
+
 /** Snapshot fields fetched by `github-prs` poll; `undefined` preserves the stored column, `null` overwrites it with NULL. */
 export interface PrSnapshot {
 	number: number;
