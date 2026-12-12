@@ -24,8 +24,9 @@ delete process.env.WAYNE_BOT_INBOX;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
+const { stamp } = await jiti.import("../inbox/cli/ledger.ts");
 const { agentKey, reconcileAutoCards } = await jiti.import("../state/auto-cards.ts");
-const { createCard, inImmediate, openBoard } = await jiti.import("../state/board.ts");
+const { createCard, inImmediate, openBoard, setAgentCardStatus } = await jiti.import("../state/board.ts");
 const { bindCardToAgent, closePrWatch, markGone, putAgentWatch, removeAgentWatch, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
 const { openState } = await jiti.import("../state/db.ts");
 const { agentCardFor, updateCardTx } = await jiti.import("../state/board.ts");
@@ -59,6 +60,9 @@ for (const bot of BOTS) {
 	makeBot(root, bot, { inbox });
 }
 const stores = Object.fromEntries(BOTS.map((bot) => [bot, openStore(join(root, bot, "inbox"), bot, root)]));
+
+const BASE_MS = Date.now() + 60_000;
+const sinceStr = (n) => (n === 0 ? "s0" : stamp(new Date(BASE_MS + n * 60_000), true));
 
 const entryOf = (name, since, closing) => ({
 	name,
@@ -96,6 +100,7 @@ try {
 			fc.record({ t: fc.constant("removeAgent"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES) }),
 			fc.record({ t: fc.constant("channelRoot"), bot: fc.constantFrom(...BOTS) }),
 			fc.record({ t: fc.constant("bindRoot"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES) }),
+			fc.record({ t: fc.constant("closeBound"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES) }),
 			fc.record({ t: fc.constant("gone"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES), result: fc.constantFrom("done", "none") }),
 			fc.record({ t: fc.constant("goneAgain"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES) }),
 			fc.record({ t: fc.constant("asking"), bot: fc.constantFrom(...BOTS), name: fc.constantFrom(...NAMES), retag: fc.boolean() }),
@@ -119,12 +124,25 @@ try {
 				const model = {};
 				for (const bot of BOTS) model[bot] = Object.fromEntries(NAMES.map((name) => [name, { phase: "absent", since: 0, open: false, prs: new Set(), gone: false }]));
 				const merged = new Set();
-				// Channel roots the model opened (key, bot), and the cards `board wait` moved to waiting.
+				// Channel roots the model opened (key, bot, bound, status), and the cards `board wait` moved to waiting.
 				const channelRoots = [];
 				const waitedCards = new Set();
-				// A later bind of (bot, name) supersedes the roots bound to it before: bindCardToAgent dismisses a live holder.
+				const activeRoot = (bot, name) => channelRoots.find((r) => r.bot === bot && r.bound === name && !r.superseded);
+				const settleRootPrLoss = (bot, name) => {
+					const s = model[bot][name];
+					const r = activeRoot(bot, name);
+					if (!r || s.prs.size > 0) return;
+					if (s.phase !== "live" && (r.status === "working" || r.status === "waiting")) r.status = "done";
+					else if (s.phase === "live" && s.gone && r.status === "working") r.status = "open";
+				};
+				// A later bind of (bot, name) supersedes the roots bound to it before: bindCardToAgent dismisses a live holder and leaves done as done.
 				const supersedeRoots = (bot, name, keep) => {
-					for (const r of channelRoots) if (r.bot === bot && r.bound === name && r.key !== keep) r.superseded = true;
+					for (const r of channelRoots) {
+						if (r.bot === bot && r.bound === name && r.key !== keep) {
+							r.superseded = true;
+							if (r.status !== "done") r.status = "dismissed";
+						}
+					}
 				};
 				const apply = (op) => {
 					const store = op.bot ? runStores[op.bot] : undefined;
@@ -143,14 +161,26 @@ try {
 						slot.phase = "live";
 						slot.gone = false;
 						slot.since += 1;
-						putAgentWatch(store, entryOf(op.name, `s${slot.since}`));
+						putAgentWatch(store, entryOf(op.name, sinceStr(slot.since)));
+						const r = activeRoot(op.bot, op.name);
+						if (r && r.status === "open") r.status = "working";
 					} else if (op.t === "watch") {
 						watchPr(store, REPO, op.pr, op.name);
 						// A PR has one owner per bot: watching it moves it from any other name, which loses its open PR.
-						for (const other of NAMES) if (other !== op.name) model[op.bot][other].prs.delete(op.pr);
+						for (const other of NAMES) {
+							if (other !== op.name && model[op.bot][other].prs.delete(op.pr)) settleRootPrLoss(op.bot, other);
+						}
 						slot.prs.add(op.pr);
 						// A PR watched after the agent closed keeps the card, so the done expectation lifts.
 						if (slot.phase !== "live") slot.open = false;
+						const r = activeRoot(op.bot, op.name);
+						if (r) {
+							if (slot.phase === "live" && !slot.gone) {
+								if (r.status === "open") r.status = "working";
+							} else if (r.status === "open" || r.status === "done") {
+								r.status = "working";
+							}
+						}
 					} else if (op.t === "merge" || op.t === "closePr") {
 						const db = openState(runRoot, { write: true, busyTimeoutMs: 5000 });
 						try {
@@ -158,23 +188,26 @@ try {
 							const closed = closePrWatch(db, store, REPO, op.pr, op.t === "merge" ? "merged" : "closed");
 							db.exec("COMMIT");
 							if (closed && op.t === "merge") {
-							const card = openState(runRoot, { write: false, busyTimeoutMs: 5000 });
-							const owner = card?.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ?").get(op.bot, REPO, op.pr)?.owner;
-							const hasCard = owner !== undefined && card.prepare("SELECT 1 FROM board_cards WHERE owner = ? AND agent_name = ?").get(op.bot, String(owner)) !== undefined;
-							card?.close();
-							if (hasCard) merged.add(`${op.bot}#${op.pr}`);
-						}
+								const card = openState(runRoot, { write: false, busyTimeoutMs: 5000 });
+								const owner = card?.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ?").get(op.bot, REPO, op.pr)?.owner;
+								const hasCard = owner !== undefined && card.prepare("SELECT 1 FROM board_cards WHERE owner = ? AND agent_name = ?").get(op.bot, String(owner)) !== undefined;
+								card?.close();
+								if (hasCard) merged.add(`${op.bot}#${op.pr}`);
+							}
 						} finally {
 							db.close();
 						}
-						for (const name of NAMES) model[op.bot][name].prs.delete(op.pr);
+						for (const name of NAMES) {
+							if (model[op.bot][name].prs.delete(op.pr)) settleRootPrLoss(op.bot, name);
+						}
 					} else if (op.t === "unwatch") {
 						const row = openState(runRoot, { write: false, busyTimeoutMs: 5000 });
 						const open = row?.prepare("SELECT owner FROM pr_watches WHERE bot_slug = ? AND repo = ? AND number = ? AND closed_at IS NULL").get(op.bot, REPO, op.pr);
 						row?.close();
 						if (open) {
 							unwatchPr(store, REPO, op.pr);
-							model[op.bot][String(open.owner)]?.prs.delete(op.pr);
+							const ownerName = String(open.owner);
+							if (model[op.bot][ownerName]?.prs.delete(op.pr)) settleRootPrLoss(op.bot, ownerName);
 						}
 					} else if (op.t === "channelRoot") {
 						// A Wayne-authored #wayne-agent root through the real insert path (board_inbound -> drain): its card is open, never working.
@@ -182,9 +215,9 @@ try {
 						const body = { type: "root", by: "wayne", teamId: "t", channelId: "c", rootId, title: "Wayne asked", author: op.bot };
 						withWrite(runRoot, (db) => db.prepare("INSERT INTO board_inbound (id, body, created_at) VALUES (?, ?, ?)").run(`in-${seq}`, JSON.stringify(body), "2026-01-01T00:00:00.000Z"));
 						drainInbound(runRoot);
-						channelRoots.push({ key: `teams-thread:c:${rootId}`, bot: op.bot, bound: null });
+						channelRoots.push({ key: `teams-thread:c:${rootId}`, bot: op.bot, bound: null, status: "open" });
 					} else if (op.t === "bindRoot") {
-						// Bind the oldest unbound Wayne root of this bot to (bot, name) through the real bind path: it becomes working.
+						// Bind the oldest unbound Wayne root of this bot to (bot, name) through the real bind path.
 						const root = channelRoots.find((r) => r.bot === op.bot && r.bound === null);
 						if (root) {
 							const db = openBoard({ root: runRoot, busyTimeoutMs: 5000, create: true });
@@ -196,6 +229,20 @@ try {
 							}
 							supersedeRoots(op.bot, op.name, root.key);
 							root.bound = op.name;
+							root.status = slot.phase === "live" ? (slot.gone ? (slot.prs.size > 0 ? "working" : "open") : "working") : "open";
+						}
+					} else if (op.t === "closeBound") {
+						// A human closes the active bound channel root by hand while its watch may still be live.
+						const r = activeRoot(op.bot, op.name);
+						if (r && r.status !== "done" && r.status !== "waiting") {
+							const db = openBoard({ root: runRoot, busyTimeoutMs: 5000, create: true });
+							try {
+								const card = db.prepare("SELECT id FROM board_cards WHERE source_key = ?").get(r.key);
+								if (card) inImmediate(db, () => setAgentCardStatus(db, op.bot, Number(card.id), "done"));
+							} finally {
+								db.close();
+							}
+							r.status = "done";
 						}
 					} else if (op.t === "gone" || op.t === "goneAgain") {
 						// The gone guard: a live watch the probe finds gone without RESULT done. `goneAgain` repeats the probe.
@@ -203,19 +250,31 @@ try {
 						const applies = slot.phase === "live" && (op.t === "gone" ? !slot.gone && op.result !== "done" : slot.gone);
 						if (applies) {
 							const before = goneCommentCount(runRoot);
-							markGone(store, op.name, `s${slot.since}`, op.t === "gone" ? op.result : undefined);
-							if (op.t === "gone") slot.gone = true;
+							markGone(store, op.name, sinceStr(slot.since), op.t === "gone" ? op.result : undefined);
+							if (op.t === "gone") {
+								slot.gone = true;
+								const r = activeRoot(op.bot, op.name);
+								if (r) {
+									if (slot.prs.size > 0 && (r.status === "open" || r.status === "done")) r.status = "working";
+									else if (slot.prs.size === 0 && r.status === "working") r.status = "open";
+								}
+							}
 							// Repeat probes add no comment; a first gone adds exactly one.
 							const added = goneCommentCount(runRoot) - before;
 							strictEqual(added, op.t === "gone" ? 1 : 0, `${op.t} of ${op.name} added ${added} gone comment(s)`);
-							// The gone rule: open PRs keep the card working; otherwise the card is open. A card `board wait` moved
-							// to waiting stays waiting — the rule never touches it.
+							// The gone rule: open PRs keep the card working; otherwise a working card reverts to open, while a
+							// bound card already closed to done stays done and a waited card stays waiting.
 							const card = cardOf(runRoot, op.bot, op.name);
-							if (!card || !waitedCards.has(card.id)) strictEqual(card.status, slot.prs.size > 0 ? "working" : "open", `gone ${op.name} with ${slot.prs.size} open PR(s)`);
+							const r = activeRoot(op.bot, op.name);
+							if (r && r.status === "done" && slot.prs.size === 0) {
+								strictEqual(card?.status, "done", `gone ${op.name} with 0 open PRs reopened done bound card`);
+							} else if (!card || !waitedCards.has(card.id)) {
+								strictEqual(card.status, slot.prs.size > 0 ? "working" : "open", `gone ${op.name} with ${slot.prs.size} open PR(s)`);
+							}
 						} else if (op.t === "gone" && slot.phase === "live" && op.result === "done") {
 							// A RESULT of done is not gone: the guard changes nothing and the card keeps its status.
 							const before = cardOf(runRoot, op.bot, op.name)?.status;
-							markGone(store, op.name, `s${slot.since}`, "done");
+							markGone(store, op.name, sinceStr(slot.since), "done");
 							strictEqual(cardOf(runRoot, op.bot, op.name)?.status, before, `RESULT done changed ${op.name}'s card`);
 						}
 					} else if (op.t === "asking") {
@@ -232,6 +291,8 @@ try {
 							if (card) {
 								inImmediate(db, () => updateCardTx(db, new Set(BOTS), op.bot, Number(card.id), { status: "waiting" }));
 								waitedCards.add(Number(card.id));
+								const r = activeRoot(op.bot, op.name);
+								if (r && r.status !== "done") r.status = "waiting";
 							}
 						} finally {
 							db.close();
@@ -239,13 +300,17 @@ try {
 					} else if (op.t === "closeAgent") {
 						if (slot.phase === "live") {
 							slot.phase = "closing";
-							putAgentWatch(store, { ...entryOf(op.name, `s${slot.since}`), closing: { at: "t", ack: "a", note: "k" } });
+							putAgentWatch(store, { ...entryOf(op.name, sinceStr(slot.since)), closing: { at: "t", ack: "a", note: "k" } });
+							const r = activeRoot(op.bot, op.name);
+							if (r && slot.prs.size === 0 && (r.status === "working" || r.status === "waiting")) r.status = "done";
 						}
 					} else if (op.t === "removeAgent") {
 						if (slot.phase !== "absent") {
 							removeAgentWatch(store, op.name);
 							slot.phase = "absent";
 							slot.gone = false;
+							const r = activeRoot(op.bot, op.name);
+							if (r && slot.prs.size === 0 && (r.status === "working" || r.status === "waiting")) r.status = "done";
 						}
 					} else {
 						reconcileAutoCards(runRoot, { dryRun: false });
@@ -296,8 +361,8 @@ function cardOf(root, bot, name) {
 
 /**
  * The gone rule, recomputed after every op and after the reconcile pass [I12]: a gone, non-waited slot's card is
- * `working` exactly while the model holds at least one open PR for `(bot, name)`, else `open`. Cards `board wait`
- * moved to waiting are out of scope — the rule never touches waiting.
+ * `working` exactly while the model holds at least one open PR for `(bot, name)`, else `open` (except a bound card
+ * already `done` with 0 open PRs stays `done`). Cards `board wait` moved to waiting are out of scope — the rule never touches waiting.
  */
 function assertGoneRule(runRoot, model, waitedCards, label) {
 	for (const bot of BOTS) {
@@ -306,6 +371,7 @@ function assertGoneRule(runRoot, model, waitedCards, label) {
 			if (!slot.gone || slot.phase !== "live") continue;
 			const card = cardOf(runRoot, bot, name);
 			if (!card || card.status === "dismissed" || waitedCards.has(card.id)) continue;
+			if (card.sourceKey !== agentKey(bot, name) && card.status === "done" && slot.prs.size === 0) continue;
 			const expect = slot.prs.size > 0 ? "working" : "open";
 			strictEqual(card.status, expect, `gone ${bot}/${name} after ${label}: card ${card.status}, rule says ${expect} with ${slot.prs.size} open PR(s)`);
 		}
@@ -363,8 +429,8 @@ function assertInvariants(state, model, merged, op, ctx) {
 		}
 	}
 	// A Wayne root's card is exactly `open` until a bind: the insert path never starts it working. After the bind it keeps
-	// its teams-thread source key, owner and agent name; it is working while the agent's watch is live, and a later bind
-	// of the same agent supersedes it (dismissed, or done if it had already finished).
+	// its teams-thread source key, owner and agent name; it tracks the model's exact status (never reopened from `done` by a
+	// live-watch upsert), and a later bind of the same agent supersedes it (dismissed, or done if it had already finished).
 	for (const root of ctx.channelRoots) {
 		const card = state.all.find((c) => c.source_key === root.key);
 		ok(card, `channel root ${root.key} opened no card after ${op.t}`);
@@ -379,8 +445,7 @@ function assertInvariants(state, model, merged, op, ctx) {
 			ok(card.status === "dismissed" || card.status === "done", `superseded root ${root.key} is ${card.status} after ${op.t}`);
 			continue;
 		}
-		const slot = model[root.bot][root.bound];
-		if (slot.phase === "live" && !slot.gone && !ctx.waitedCards.has(card.id)) strictEqual(card.status, "working", `bound root ${root.key} of a live agent is ${card.status} after ${op.t}`);
+		strictEqual(card.status, root.status, `bound root ${root.key} is ${card.status}, model expects ${root.status}, after ${op.t}`);
 	}
 	// No card is waiting unless `board wait` moved it: the probe ask path and the gone guard never write waiting.
 	for (const card of state.all.filter((c) => c.status === "waiting")) {

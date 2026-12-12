@@ -7,7 +7,6 @@ import { existsSync } from "node:fs";
 import { YAMLMap, YAMLSeq } from "yaml";
 import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { addEvent, clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from "../inbox/cli/ledger.ts";
-import { parseStamp } from "../inbox/cli/jobs.ts";
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import type { GhEvent } from "../inbox/cli/github/poll.ts";
@@ -84,7 +83,7 @@ export function planAgentCard(db: SqliteDb, bot: string, name: string, entry?: A
 
 /** Writes the planned action to the card inside the caller's transaction; returns the upsert outcome or whether a close/lift changed status. A throw propagates. */
 export function applyAgentAction(db: SqliteDb, bot: string, name: string, plan: AgentPlan): { id: number; outcome: AutoCardOutcome } | boolean {
-	const { action, card, stored, openPrs } = plan;
+	const { action, card, openPrs } = plan;
 	if ("upsert" in action) {
 		if (!card) return upsertAutoCard(db, bot, action.upsert);
 		if (card.sourceKey === agentKey(bot, name)) {
@@ -93,12 +92,9 @@ export function applyAgentAction(db: SqliteDb, bot: string, name: string, plan: 
 			if (holder) return { id: card.id, outcome: "kept" };
 			return upsertAutoCard(db, bot, action.upsert);
 		}
-		const since = stored?.since;
-		// A bound card keeps its own source key, so `since` never lands in its event key: comparing the two would
-		// reopen a card closed by hand during the live session on every settle. Reopen only when the card went done
-		// before this session started. An unparseable or missing `since` never reopens.
-		const doneBeforeSession = card.status === "done" && since !== undefined && doneBefore(card.updatedAt, since);
-		if ((card.status === "open" && action.upsert.status === "working") || doneBeforeSession) {
+		// A non-agent-keyed bound card keeps its own source key; live-watch upserts lift `open` to `working`
+		// and never reopen `done` (only explicit `--card`/`board update --agent` rebinding or keptCardStatus lifts `done`).
+		if (card.status === "open" && action.upsert.status === "working") {
 			return { id: card.id, outcome: setAgentCardStatus(db, bot, card.id, "working") ? "reopened" : "kept" };
 		}
 		return { id: card.id, outcome: "kept" };
@@ -113,16 +109,6 @@ export function applyAgentAction(db: SqliteDb, bot: string, name: string, plan: 
 		if (lift !== undefined && lift !== card.status) return setAgentCardStatus(db, bot, card.id, lift);
 	}
 	return false;
-}
-
-/** Whether `updatedAt` (an ISO stamp) is strictly before the start of `since` (a ledger stamp). An unparseable `since` is never before. */
-function doneBefore(updatedAt: string, since: string): boolean {
-	try {
-		return new Date(updatedAt).getTime() < parseStamp(since).getTime();
-	} catch (e) {
-		if (e instanceof InboxError) return false;
-		throw e;
-	}
 }
 
 /**

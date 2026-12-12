@@ -674,6 +674,34 @@ try {
 		ok(commentsOf(store, cardId).some((c) => c.body === "PR o/r#9 merged"), "merge comment landed on done bound card");
 	});
 
+	await check("E: bound card + closeAgent -> done, watchPr later lifts it back to working", async (store) => {
+		const db = boardDb(store, true);
+		let cardId;
+		try {
+			cardId = upsertAutoCard(db, "alfred", {
+				sourceKey: threadKey("c1b", "r1b"),
+				eventKey: "r1b",
+				title: "Bound closing thread",
+				kind: "work",
+				status: "open",
+				owner: "alfred",
+			}).id;
+		} finally {
+			db.close();
+		}
+
+		await addAgent(store, { name: "n", mux: "tern", pane: "1", card: cardId }, async () => aliveProbe(T0));
+		strictEqual(agentCard(store, "n")?.status, "working");
+		await closeAgent(store, "n", { ack: "none", note: "done" }, async () => aliveProbe(T0, { waiting: true }));
+		strictEqual(agentCard(store, "n")?.id, cardId);
+		strictEqual(agentCard(store, "n")?.status, "done");
+
+		watchPr(store, REPO, 10, "n");
+		const afterWatch = agentCard(store, "n");
+		strictEqual(afterWatch?.id, cardId);
+		strictEqual(afterWatch?.status, "working", "watchPr on closing bound card lifts done -> working");
+	});
+
 	await check("E: agentCardFor fallback picks newest non-dismissed card (newer done beats older live)", async (store) => {
 		const db = boardDb(store, true);
 		let olderLiveId;
@@ -710,13 +738,10 @@ try {
 		strictEqual(commentsOf(store, olderLiveId).length, 0, "older live card gets no PR comment");
 	});
 
-	// R2-1: a bound card's source_event_key never holds `since`, so the old `since !== card.sourceEventKey`
-	// reopened a card the user closed by hand during the live session on every settle. A live-watch upsert
-	// reopens a done bound card only when the card went done before the session started.
-	await check("R2-1: a done bound card closed during the live session stays done across putAgentWatch, watchPr+merge, markGone and reconcile", async (store) => {
+	// R3-1: addAgent rewrites `since` on every call, so a live-watch upsert must never reopen a `done`
+	// non-agent-keyed bound card (only explicit `--card`/`board update --agent` rebinding or keptCardStatus lifts it).
+	await check("R3-1: a done bound card closed during the live session stays done across re-addAgent, watchPr+merge, markGone and reconcile", async (store) => {
 		writeFileSync(store.file("rules.yaml"), "github:\n  o/r:\n    - action: ignore\n");
-		const since = "2026-12-11 09:00:00";
-		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since });
 		const db = boardDb(store, true);
 		let cardId;
 		try {
@@ -728,40 +753,41 @@ try {
 				status: "open",
 				owner: "alfred",
 			}).id;
-			inImmediate(db, () => bindCardToAgent(db, "alfred", cardId, "alfred", "n", { activate: true }));
 		} finally {
 			db.close();
 		}
+		await addAgent(store, { name: "n", mux: "tern", pane: "1", card: cardId }, async () => aliveProbe(T0));
 		strictEqual(agentCard(store, "n").status, "working");
 
-		// The user closes the card by hand during the live session (updatedAt is now, after the session started).
+		// The user closes the card by hand while the session runs (updated_at strictly before the next addAgent's since).
 		const doneDb = boardDb(store, true);
 		try {
-			setAgentCardStatus(doneDb, "alfred", cardId, "done");
+			setAgentCardStatus(doneDb, "alfred", cardId, "done", new Date(Date.now() - 5000).toISOString());
 		} finally {
 			doneDb.close();
 		}
 		strictEqual(agentCard(store, "n").status, "done");
 
-		// Re-registering the same live session must not reopen it.
-		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since });
-		strictEqual(agentCard(store, "n").status, "done", "putAgentWatch must not reopen a card closed during the live session");
+		// Calling addAgent again for the same live session stamps a newer `since`, and must NOT reopen the card.
+		await addAgent(store, { name: "n", mux: "tern", pane: "1", goal: "Thread" }, async () => aliveProbe(T0 + 60));
+		strictEqual(agentCard(store, "n").status, "done", "second addAgent for the same session must not reopen a done bound card");
 
-		// Watching a PR and merging it must not reopen it either.
+		// Watching a PR and merging it must not reopen it while live either.
 		watchPr(store, REPO, 21, "n");
-		strictEqual(agentCard(store, "n").status, "done", "watchPr must not reopen a card closed during the live session");
+		strictEqual(agentCard(store, "n").status, "done", "watchPr on live watch must not reopen a done bound card");
 		syncPrSnapshots(store, REPO, [{ number: 21, prState: "MERGED" }]);
-		strictEqual(agentCard(store, "n").status, "done", "the merge settle must not reopen a card closed during the live session");
+		strictEqual(agentCard(store, "n").status, "done", "the merge settle must not reopen a done bound card");
 
-		// The gone guard keeps a done card done with no open PRs.
-		deepStrictEqual(watches.markGone(store, "n", since, ""), { status: "done" });
-		strictEqual(agentCard(store, "n").status, "done", "markGone must not reopen a card closed during the live session");
-
+		// Reconcile and markGone keep the done bound card done.
 		reconcileAutoCards(store.root, { dryRun: false });
-		strictEqual(agentCard(store, "n").status, "done", "reconcile must not reopen a card closed during the live session");
+		strictEqual(agentCard(store, "n").status, "done", "reconcile must not reopen a done bound card");
+
+		const currentSince = listAgentWatches(store).find((a) => a.name === "n")?.since;
+		deepStrictEqual(watches.markGone(store, "n", currentSince, ""), { status: "done" });
+		strictEqual(agentCard(store, "n").status, "done", "markGone must not reopen a done bound card");
 	});
 
-	await check("R2-1: a done bound card closed before a new session reopens; an unparseable or missing since never reopens", async (store) => {
+	await check("R3-1: a new session reusing the name leaves the done bound card done; explicit --card and open->working still lift", async (store) => {
 		writeFileSync(store.file("rules.yaml"), "github:\n  o/r:\n    - action: ignore\n");
 		const db = boardDb(store, true);
 		let cardId;
@@ -774,36 +800,48 @@ try {
 				status: "open",
 				owner: "alfred",
 			}).id;
-			inImmediate(db, () => bindCardToAgent(db, "alfred", cardId, "alfred", "n", { activate: false }));
+			inImmediate(db, () => bindCardToAgent(db, "alfred", cardId, "alfred", "n"));
 		} finally {
 			db.close();
 		}
-		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since: "2026-12-01 09:00:00" });
+		await addAgent(store, { name: "n", mux: "tern", pane: "1", goal: "First session" }, async () => aliveProbe(T0, { agent_pid: 4242, session: "/s1.jsonl" }));
 		strictEqual(agentCard(store, "n").status, "working");
 
-		// The card went done on 2026-12-10; a session that starts on 2026-12-11 reopens it.
+		// Close the bound card, then start a brand-new session reusing the same name "n".
 		const doneDb = boardDb(store, true);
 		try {
 			setAgentCardStatus(doneDb, "alfred", cardId, "done", "2026-12-10T01:00:00.000Z");
 		} finally {
 			doneDb.close();
 		}
-		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since: "2026-12-11 09:00:00" });
-		strictEqual(agentCard(store, "n").status, "working", "a new session whose since is after the done time reopens the bound card");
+		await addAgent(store, { name: "n", mux: "tern", pane: "2", goal: "Second session" }, async () => aliveProbe(T0 + 120, { agent_pid: 9999, session: "/s2.jsonl" }));
+		strictEqual(agentCard(store, "n").status, "done", "a new session reusing the name must leave the done bound card done");
 
-		// An unparseable `since` never reopens.
-		const done2Db = boardDb(store, true);
+		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "2", since: "2026-12-11 09:00:00" });
+		strictEqual(agentCard(store, "n").status, "done", "putAgentWatch with newer since must leave the done bound card done");
+
+		// Explicit --card rebinding lifts a done bound card to working.
+		await addAgent(store, { name: "n", mux: "tern", pane: "2", card: cardId }, async () => aliveProbe(T0 + 180, { agent_pid: 9999, session: "/s2.jsonl" }));
+		strictEqual(agentCard(store, "n").status, "working", "explicit --card rebinding lifts a done bound card to working");
+
+		// An `open` bound card still lifts to `working` on a live-watch upsert.
+		const openDb = boardDb(store, true);
+		let openCardId;
 		try {
-			setAgentCardStatus(done2Db, "alfred", cardId, "done", "2026-12-10T01:00:00.000Z");
+			openCardId = upsertAutoCard(openDb, "alfred", {
+				sourceKey: threadKey("c9", "r9"),
+				eventKey: "r9",
+				title: "Open bound thread",
+				kind: "work",
+				status: "open",
+				owner: "alfred",
+			}).id;
+			inImmediate(openDb, () => bindAgentCard(openDb, "alfred", openCardId, "alfred", "m", { activate: false }));
 		} finally {
-			done2Db.close();
+			openDb.close();
 		}
-		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since: "not-a-stamp" });
-		strictEqual(agentCard(store, "n").status, "done", "an unparseable since never reopens a done bound card");
-
-		// A missing `since` never reopens.
-		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1" });
-		strictEqual(agentCard(store, "n").status, "done", "a missing since never reopens a done bound card");
+		await addAgent(store, { name: "m", mux: "tern", pane: "3", goal: "Open bound" }, async () => aliveProbe(T0 + 240));
+		strictEqual(agentCard(store, "m").status, "working", "open bound card lifts to working on addAgent");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
