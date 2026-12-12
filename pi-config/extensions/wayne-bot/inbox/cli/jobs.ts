@@ -516,8 +516,8 @@ function digestOutcome(store: InboxStore, stdout: string, since: string, until: 
 /** Run the digest agent in JSON mode (without bash) and check what it did, not what it says. */
 async function runDigest(store: InboxStore, job: Job, text: string, at: Date, o: RunOptions): Promise<Outcome> {
 	const { since, until } = digestWindow(job, at);
-	if (job.action.kind !== "digest" || !text.includes("{{receipt}}")) throw digestFailure(`the ${DIGEST} job is not a receipt-checked digest: run \`inbox rules-migrate\``, since, [{ chat: "all chats", reason: "the prompt asks for no receipt; run inbox rules-migrate" }]);
-	if (jobTools(job.tools).legacy.length) throw digestFailure(`the ${DIGEST} job still lists inbox_*/board_* tools: drop them and return findings in the receipt's records (see inbox/templates/rules.yaml)`, since, [{ chat: "all chats", reason: "the job still lists inbox_*/board_* tools; drop them" }]);
+	if (job.action.kind !== "digest" || !text.includes("{{receipt}}")) throw digestFailure(`the ${DIGEST} job is not a receipt-checked digest: run \`wb inbox rules-migrate\``, since, [{ chat: "all chats", reason: "the prompt asks for no receipt; run inbox rules-migrate" }]);
+	if (jobTools(job.tools).legacy.length) throw digestFailure(`the ${DIGEST} job still lists inbox_*/board_* tools: drop them and return findings in the receipt's records (see inbox/templates/rules.yaml); run \`wb inbox rules-migrate\``, since, [{ chat: "all chats", reason: "the job still lists inbox_*/board_* tools; drop them; run inbox rules-migrate" }]);
 	const prompt = text.replaceAll("{{since}}", since).replaceAll("{{until}}", until).replaceAll("{{receipt}}", receiptInstructions());
 	const stripped = job.tools?.filter((t) => t !== "bash");
 	const digestTools = stripped?.length ? stripped : ["read", "teams_read", "teams_chats"];
@@ -565,7 +565,7 @@ async function execute(store: InboxStore, job: Job, o: RunOptions, at: Date): Pr
 
 function recordGaps(store: InboxStore, out: Outcome): void {
 	for (const gap of out.gaps ?? [])
-		recordDirect(store, "ask-wayne", "do", `digest-gap:${out.since}:${gap.chat}`, `Teams digest could not fully read ${gap.chat} since ${out.since}`, DIGEST, `${gap.reason}; the next run keeps the old boundary`, "", "coordinator");
+		recordDirect(store, "ask-wayne", "do", `digest-gap:${out.since}:${gap.chatId ?? gap.chat}`, `Teams digest could not fully read ${gap.chat} since ${out.since}`, DIGEST, `${gap.reason}; the next run keeps the old boundary`, "", "coordinator");
 }
 
 /** One ledger row for this fire; recordDirect dedups by key, so the same fire writes one row. A quiet job's success writes none. */

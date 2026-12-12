@@ -95,7 +95,7 @@ schedule:
         - who owes an action: `op: "fact", kind: "owed"`
         - any other durable fact: `op: "fact", kind: "info"`
         KEY: short, stable, lowercase words joined by `-` (matching `^[a-z0-9][a-z0-9._-]*$`), naming the subject, not the time; the same subject seen again gets the same key.
-        TEXT: one plain sentence in English; keep short quotes verbatim. NOTE: `CHAT, WHO, MM-DD HH:MM`: the chat name first, then who and when. CHAT: exact chat name.
+        TEXT: one plain sentence in English; keep short quotes verbatim. NOTE: `CHAT, WHO, MM-DD HH:MM`: the chat name first, then who and when. CHAT: the chat's display name. CHATID: the `id` from `teams_chats` (`48:notes` for the self-chat, which that list does not show).
         Facts only, each from a message you read. Drop chit-chat, progress reports, and anything already resolved within the window. Never copy passwords, tokens or secrets. Do not post to Teams and write no file.
         Before the receipt, write one line: `teams digest: N findings from {{since}} to {{until}}`.
         {{receipt}}

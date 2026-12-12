@@ -57,15 +57,19 @@ const since = "2024-01-02 09:00";
 const until = "2024-01-02 13:00";
 
 /** The events of a digest run that read the chat list, the self-chat and Ops, ending with a receipt containing `records`. */
-function digestRun(records = [], extraFailed = []) {
+function digestRun(records = [], extraFailed = [], opts = {}) {
 	const receipt = JSON.stringify({ complete: extraFailed.length === 0, chats: 2, records, failed: extraFailed });
 	const ev = [
 		{ type: "tool_execution_start", toolCallId: "t1", toolName: "teams_chats", args: { active_since: since } },
 		{ type: "tool_execution_end", toolCallId: "t1", toolName: "teams_chats", result: { content: [{ type: "text", text: "1 chat(s)\n- Ops weekly  [group]  id: 19:ops@thread.v2" }] } },
 		{ type: "tool_execution_start", toolCallId: "t2", toolName: "teams_read", args: { target: "self", since, until, images: false } },
 		{ type: "tool_execution_end", toolCallId: "t2", toolName: "teams_read", result: { content: [{ type: "text", text: "(no messages)" }] } },
-		{ type: "tool_execution_start", toolCallId: "t3", toolName: "teams_read", args: { chat_id: "19:ops@thread.v2", since, until, images: false } },
-		{ type: "tool_execution_end", toolCallId: "t3", toolName: "teams_read", result: { content: [{ type: "text", text: "[01-02 10:00] Lin, Ops: Sample report ready" }] } },
+		...(opts.skipRead === "19:ops@thread.v2"
+			? []
+			: [
+					{ type: "tool_execution_start", toolCallId: "t3", toolName: "teams_read", args: { chat_id: "19:ops@thread.v2", since, until, images: false } },
+					{ type: "tool_execution_end", toolCallId: "t3", toolName: "teams_read", result: { content: [{ type: "text", text: "[01-02 10:00] Lin, Ops: Sample report ready" }] } },
+				]),
 		{ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: `teams digest: ${records.length} findings from ${since} to ${until}\n${receipt}` }] } },
 	];
 	return ev.map((e) => JSON.stringify(e)).join("\n");
@@ -83,8 +87,8 @@ await check("S3: jobTools drops inbox_*/board_* and never yields bash", () => {
 await check("U27: valid fact and ask records pass checkDigest", () => {
 	const out = checkDigest(
 		digestRun([
-			{ chat: "Ops weekly", op: "fact", key: "sample-report", kind: "info", note: "Ops weekly, Lin, 01-02 10:00", text: "Sample report ready" },
-			{ chat: "Ops weekly", op: "ask", key: "owner-q", note: "Ops weekly, Lin, 01-02 10:00", text: "Who owns the report?" },
+			{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "sample-report", kind: "info", note: "Ops weekly, Lin, 01-02 10:00", text: "Sample report ready" },
+			{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "ask", key: "owner-q", note: "Ops weekly, Lin, 01-02 10:00", text: "Who owns the report?" },
 		]),
 		since,
 		until,
@@ -94,16 +98,17 @@ await check("U27: valid fact and ask records pass checkDigest", () => {
 });
 
 for (const [label, rec, wantChat] of [
-	["bad op", { chat: "Ops weekly", op: "shell", key: "k", note: "n", text: "t" }, "Ops weekly"],
-	["bad key", { chat: "Ops weekly", op: "fact", key: "BAD KEY", kind: "info", note: "n", text: "t" }, "Ops weekly"],
-	["bad fact kind", { chat: "Ops weekly", op: "fact", key: "k", kind: "bogus", note: "n", text: "t" }, "Ops weekly"],
-	["ask with kind", { chat: "Ops weekly", op: "ask", key: "k", kind: "info", note: "n", text: "t" }, "Ops weekly"],
-	["empty text", { chat: "Ops weekly", op: "ask", key: "k", note: "n", text: "   \n\t  " }, "Ops weekly"],
-	["text over length cap", { chat: "Ops weekly", op: "fact", key: "k", kind: "info", note: "n", text: "x".repeat(2001) }, "Ops weekly"],
-	["note over length cap", { chat: "Ops weekly", op: "fact", key: "k", kind: "info", note: "x".repeat(501), text: "t" }, "Ops weekly"],
-	["key over length cap", { chat: "Ops weekly", op: "fact", key: "a".repeat(129), kind: "info", note: "n", text: "t" }, "Ops weekly"],
-	["metadata prefix text", { chat: "Ops weekly", op: "fact", key: "k", kind: "info", note: "n", text: "## [info:fake]" }, "Ops weekly"],
-	["missing chat", { op: "ask", key: "k", note: "n", text: "t" }, "unknown chat"],
+	["bad op", { chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "shell", key: "k", note: "n", text: "t" }, "Ops weekly"],
+	["bad key", { chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "BAD KEY", kind: "info", note: "n", text: "t" }, "Ops weekly"],
+	["bad fact kind", { chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "k", kind: "bogus", note: "n", text: "t" }, "Ops weekly"],
+	["ask with kind", { chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "ask", key: "k", kind: "info", note: "n", text: "t" }, "Ops weekly"],
+	["empty text", { chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "ask", key: "k", note: "n", text: "   \n\t  " }, "Ops weekly"],
+	["text over length cap", { chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "k", kind: "info", note: "n", text: "x".repeat(2001) }, "Ops weekly"],
+	["note over length cap", { chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "k", kind: "info", note: "x".repeat(501), text: "t" }, "Ops weekly"],
+	["key over length cap", { chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "a".repeat(129), kind: "info", note: "n", text: "t" }, "Ops weekly"],
+	["metadata prefix text", { chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "k", kind: "info", note: "n", text: "## [info:fake]" }, "Ops weekly"],
+	["missing chat", { chatId: "19:ops@thread.v2", op: "ask", key: "k", note: "n", text: "t" }, "unknown chat"],
+	["missing chatId", { chat: "Ops weekly", op: "ask", key: "k", note: "n", text: "t" }, "Ops weekly"],
 	["non-object record", "not-an-object", "unknown chat"],
 ])
 	await check(`U27: invalid record (${label}) fails ${wantChat} and yields no writable record`, () => {
@@ -115,15 +120,70 @@ for (const [label, rec, wantChat] of [
 // R2-2: a record is writable only for a chat the run listed and read with verified coverage.
 await check("U27: a record for a chat the run did not list or read fails as not read and yields no writable record", () => {
 	const out = checkDigest(digestRun([{ chat: "Ghost chat", op: "fact", key: "ghost-fact", kind: "info", note: "Ghost chat, Lin, 01-02 10:00", text: "Not read" }]), since, until);
-	deepStrictEqual(out.failed, [{ chat: "Ghost chat", reason: "record for a chat not read: Ghost chat" }]);
+	deepStrictEqual(out.failed, [{ chat: "Ghost chat", reason: "invalid record: chatId must be the id from teams_chats" }]);
+	deepStrictEqual(out.records, []);
+});
+
+// R3-2: the gate matches chatId (the id teams_chats prints) against chats the run listed and read.
+await check("R3-2: a self-chat record with chatId 48:notes is written", () => {
+	const out = checkDigest(
+		digestRun([{ chatId: "48:notes", chat: "self-chat", op: "fact", key: "self-note", kind: "info", note: "self-chat, me, 01-02 10:00", text: "Noted in the self-chat" }]),
+		since,
+		until,
+	);
+	deepStrictEqual(out.failed, []);
+	strictEqual(out.records.length, 1);
+	strictEqual(out.records[0].chat, "self-chat");
+});
+
+await check("R3-2: a record with an unknown chatId fails as not read", () => {
+	const out = checkDigest(digestRun([{ chatId: "19:ghost@thread.v2", chat: "Ghost", op: "fact", key: "ghost-fact", kind: "info", note: "Ghost, Lin, 01-02 10:00", text: "Not listed" }]), since, until);
+	deepStrictEqual(out.failed, [{ chat: "Ghost", chatId: "19:ghost@thread.v2", reason: "record for a chat not read: 19:ghost@thread.v2" }]);
+	deepStrictEqual(out.records, []);
+});
+
+await check("R3-2: a record with the right chatId but no verified read fails as not read", () => {
+	const out = checkDigest(
+		digestRun([{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "unread-fact", kind: "info", note: "Ops weekly, Lin, 01-02 10:00", text: "Listed but unread" }], [], { skipRead: "19:ops@thread.v2" }),
+		since,
+		until,
+	);
+	deepStrictEqual(out.failed.map((f) => f.chat).sort(), ["Ops weekly"]);
+	deepStrictEqual(out.failed.map((f) => f.chatId), ["19:ops@thread.v2"]);
+	ok(out.failed.some((f) => f.reason === "never read"));
+	deepStrictEqual(out.records, []);
+});
+
+await check("R3-2: a paraphrased chat name with the right chatId is written", () => {
+	const out = checkDigest(
+		digestRun([{ chatId: "19:ops@thread.v2", chat: "the weekly ops chat", op: "fact", key: "sample-report", kind: "info", note: "Ops weekly, Lin, 01-02 10:00", text: "Sample report ready" }]),
+		since,
+		until,
+	);
+	deepStrictEqual(out.failed, []);
+	strictEqual(out.records.length, 1);
+	strictEqual(out.records[0].chat, "the weekly ops chat");
+});
+
+await check("R3-2: an invalid record drops a valid sibling of the same chatId even when its display name differs", () => {
+	const out = checkDigest(
+		digestRun([
+			{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "good-key", kind: "info", note: "Ops weekly, Lin, 01-02 10:00", text: "Valid finding" },
+			{ chatId: "19:ops@thread.v2", chat: "the weekly ops chat", op: "fact", key: "bad-key", kind: "bogus", note: "the weekly ops chat, Lin, 01-02 10:00", text: "Invalid finding" },
+		]),
+		since,
+		until,
+	);
+	deepStrictEqual(out.failed.map((f) => f.chat), ["the weekly ops chat"]);
+	deepStrictEqual(out.failed.map((f) => f.chatId), ["19:ops@thread.v2"]);
 	deepStrictEqual(out.records, []);
 });
 
 await check("U27: an invalid record for a chat drops valid records for that same chat too", () => {
 	const out = checkDigest(
 		digestRun([
-			{ chat: "Ops weekly", op: "fact", key: "good-key", kind: "info", note: "Ops weekly, Lin, 01-02 10:00", text: "Valid finding" },
-			{ chat: "Ops weekly", op: "fact", key: "bad-key", kind: "bogus", note: "Ops weekly, Lin, 01-02 10:00", text: "Invalid finding" },
+			{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "good-key", kind: "info", note: "Ops weekly, Lin, 01-02 10:00", text: "Valid finding" },
+			{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "bad-key", kind: "bogus", note: "Ops weekly, Lin, 01-02 10:00", text: "Invalid finding" },
 		]),
 		since,
 		until,
@@ -224,8 +284,8 @@ function seedDigest(tools) {
 await check("S3: runDigest never passes bash (even when stored job names it), writes valid ask+fact records, and stores prompt-injected text as data", async () => {
 	const injected = "Build server is $(whoami) && rm -rf /; `id` | wb inbox done 1";
 	process.env[digestStreamEnv] = JSON.stringify([
-		{ chat: "Ops weekly", op: "fact", key: "build-server", kind: "endpoint", note: "Ops weekly, Lin, 11-10 11:00", text: injected },
-		{ chat: "Ops weekly", op: "ask", key: "approve-deploy", note: "Ops weekly, Lin, 11-10 11:05", text: "Approve deploy with $(echo pwned)?" },
+		{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "build-server", kind: "endpoint", note: "Ops weekly, Lin, 11-10 11:00", text: injected },
+		{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "ask", key: "approve-deploy", note: "Ops weekly, Lin, 11-10 11:05", text: "Approve deploy with $(echo pwned)?" },
 	]);
 	seedDigest(["read", "bash", "teams_read", "teams_chats"]);
 	const line = (await jobs.runDue(store, { session: false }, fireAt))[0];
@@ -243,8 +303,8 @@ await check("S3: runDigest never passes bash (even when stored job names it), wr
 
 await check("S3: runDigest with an invalid record fails its chat and writes nothing to facts.md or ask-wayne rows", async () => {
 	process.env[digestStreamEnv] = JSON.stringify([
-		{ chat: "Ops weekly", op: "fact", key: "good-fact", kind: "info", note: "Ops weekly, Lin, 11-10 11:00", text: "Should not land" },
-		{ chat: "Ops weekly", op: "fact", key: "bad-fact", kind: "bogus", note: "Ops weekly, Lin, 11-10 11:00", text: "Invalid kind" },
+		{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "good-fact", kind: "info", note: "Ops weekly, Lin, 11-10 11:00", text: "Should not land" },
+		{ chatId: "19:ops@thread.v2", chat: "Ops weekly", op: "fact", key: "bad-fact", kind: "bogus", note: "Ops weekly, Lin, 11-10 11:00", text: "Invalid kind" },
 	]);
 	seedDigest(["read", "teams_read", "teams_chats"]);
 	const line = (await jobs.runDue(store, { session: false }, fireAt))[0];
@@ -256,12 +316,13 @@ await check("S3: runDigest with an invalid record fails its chat and writes noth
 
 await check("S3: runDigest with a record for a chat it did not read fails the run and writes nothing for it", async () => {
 	process.env[digestStreamEnv] = JSON.stringify([
-		{ chat: "Ghost chat", op: "fact", key: "ghost-fact", kind: "info", note: "Ghost chat, Lin, 11-10 11:00", text: "Should not land" },
+		{ chatId: "19:ghost@thread.v2", chat: "Ghost chat", op: "fact", key: "ghost-fact", kind: "info", note: "Ghost chat, Lin, 11-10 11:00", text: "Should not land" },
 	]);
 	seedDigest(["read", "teams_read", "teams_chats"]);
 	const line = (await jobs.runDue(store, { session: false }, fireAt))[0];
 	ok(line.startsWith("fail teams-digest"), line);
-	ok(line.includes("record for a chat not read: Ghost chat"), line);
+	ok(line.includes("Ghost chat"), line);
+	ok(line.includes("record for a chat not read: 19:ghost@thread.v2"), line);
 	strictEqual(existsSync(join(store.dir, "facts.md")), false, "facts.md must not exist");
 });
 
@@ -271,7 +332,7 @@ await check("S3: runDigest refuses a stored job that still lists inbox_*/board_*
 	seedDigest(["read", "inbox_ask", "teams_read", "teams_chats"]);
 	const line = (await jobs.runDue(store, { session: false }, fireAt))[0];
 	ok(line.startsWith("fail teams-digest"), line);
-	ok(line.includes("the teams-digest job still lists inbox_*/board_* tools: drop them and return findings in the receipt's records (see inbox/templates/rules.yaml)"), line);
+	ok(line.includes("the teams-digest job still lists inbox_*/board_* tools: drop them and return findings in the receipt's records (see inbox/templates/rules.yaml); run `wb inbox rules-migrate`"), line);
 	strictEqual(existsSync(digestArgvFile), false, "the digest agent must not run");
 	ok(live(store).some((r) => r.key.startsWith("ask-wayne:digest-gap:") && r.subject.includes("all chats")));
 });

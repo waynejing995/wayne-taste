@@ -68,14 +68,17 @@ if (since) {
 	} else if (mode !== "lie") call("teams_read", { chat_id: "19:ops@thread.v2", ...window, images: false }, "[11-10 11:00] lin: build server is build.example.com");
 	call("teams_read", { chat_id: "19:lin@unq.gbl.spaces", ...window, images: false }, "(no messages)");
 
-	const baseFact = { chat: "Ops", op: "fact", key: "build-server", kind: "endpoint", note: "Ops, lin, 11-10 11:00", text: "The build server is build.example.com." };
+	const baseFact = { chatId: "19:ops@thread.v2", chat: "Ops", op: "fact", key: "build-server", kind: "endpoint", note: "Ops, lin, 11-10 11:00", text: "The build server is build.example.com." };
 	if (mode === "factfail") records.push({ ...baseFact, kind: "bogus" });
-	else if (mode === "badop") records.push({ chat: "Ops", op: "shell", key: "build-server", note: "Ops, lin, 11-10 11:00", text: "t" });
+	else if (mode === "badop") records.push({ chatId: "19:ops@thread.v2", chat: "Ops", op: "shell", key: "build-server", note: "Ops, lin, 11-10 11:00", text: "t" });
 	else if (mode === "badkey") records.push({ ...baseFact, key: "BAD KEY" });
-	else if (mode === "emptytext") records.push({ chat: "Ops", op: "ask", key: "build-owner", note: "Ops, lin, 11-10 11:00", text: "   " });
+	else if (mode === "emptytext") records.push({ chatId: "19:ops@thread.v2", chat: "Ops", op: "ask", key: "build-owner", note: "Ops, lin, 11-10 11:00", text: "   " });
 	else if (mode === "toolong") records.push({ ...baseFact, text: "x".repeat(2001) });
-	else if (mode === "ask") records.push({ chat: "Ops", op: "ask", key: "build-owner", note: "Ops, lin, 11-10 11:00", text: "Who owns the build server?" });
+	else if (mode === "ask") records.push({ chatId: "19:ops@thread.v2", chat: "Ops", op: "ask", key: "build-owner", note: "Ops, lin, 11-10 11:00", text: "Who owns the build server?" });
 	else if (mode === "injected") records.push({ ...baseFact, text: "Server is $(whoami) && rm -rf /; `id` | wb inbox done 1" });
+	else if (mode === "paraphrase") records.push({ ...baseFact, chat: "the weekly ops chat", note: "the weekly ops chat, lin, 11-10 11:00" });
+	else if (mode === "selfid") records.push({ chatId: "48:notes", chat: "self-chat", op: "fact", key: "self-note", kind: "info", note: "self-chat, me, 11-10 11:00", text: "Noted in the self-chat." });
+	else if (mode === "unknownid") records.push({ ...baseFact, chatId: "19:ghost@thread.v2", chat: "Ghost" });
 	else records.push(baseFact);
 }
 const example = /for example (\{.*\})/.exec(prompt)?.[1];

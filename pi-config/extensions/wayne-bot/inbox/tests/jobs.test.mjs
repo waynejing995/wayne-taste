@@ -236,7 +236,7 @@ await check("a digest read whose middle omp elided passes once the agent reads t
 	}
 });
 
-for (const mode of ["listelided", "rawafter", "wholeread", "ask", "injected"])
+for (const mode of ["listelided", "rawafter", "wholeread", "ask", "injected", "paraphrase", "selfid"])
 	await check(`a digest run in mode ${mode} is complete and moves the boundary`, async () => {
 		try {
 			digestJob("2026-11-10 12:00", {}, mode);
@@ -245,6 +245,8 @@ for (const mode of ["listelided", "rawafter", "wholeread", "ask", "injected"])
 			strictEqual(digest().last_ok, "2026-11-10 12:00");
 			if (mode === "ask") ok(rows().some((r) => r.key === "ask-wayne:build-owner" && r.subject === "Who owns the build server?"));
 			if (mode === "injected") ok(readFileSync(join(home, "facts.md"), "utf8").includes("$(whoami) && rm -rf /"));
+			if (mode === "selfid") ok(readFileSync(join(home, "facts.md"), "utf8").includes("[info:self-note]"));
+			if (mode === "paraphrase") ok(readFileSync(join(home, "facts.md"), "utf8").includes("source: teams-digest the weekly ops chat, lin, 11-10 11:00"));
 		} finally {
 			restoreAgent();
 		}
@@ -253,6 +255,7 @@ for (const mode of ["listelided", "rawafter", "wholeread", "ask", "injected"])
 for (const [mode, chat, reason] of [
 	["readfail", "Ops", /teams_read failed/],
 	["lie", "Ops", /never read/],
+	["unknownid", "Ghost", /record for a chat not read: 19:ghost@thread.v2/],
 	["factfail", "Ops", /invalid record: fact kind/],
 	["badop", "Ops", /invalid record: op must be ask or fact/],
 	["badkey", "Ops", /invalid record: key must match/],
