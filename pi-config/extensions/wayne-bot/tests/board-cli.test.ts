@@ -50,5 +50,6 @@ describe("inbox teams-board CLI", () => {
 		const legacyMissing = inbox(["board", "list"]);
 		expect(legacyMissing.status).toBe(1);
 		expect(legacyMissing.stderr).toContain("No personal channel with a board config found");
-	});
+		// Six CLI processes at ~0.8 s each overrun bun's 5 s default under load.
+	}, 20_000);
 });
