@@ -69,6 +69,18 @@ export async function mergePr(exec: GhExec, repo: string, number: number, headSh
 	if (r.code !== 0) throw new InboxError(redact(`gh pr merge failed (exit ${r.code}): ${r.stderr.trim()}`));
 }
 
+/** The state, title and URL of a PR after a merge attempt: a merge queue can exit `gh pr merge` 0 without merging, and the merged row names the title and URL. */
+export interface PrView {
+	state: string;
+	title: string;
+	url: string;
+}
+
+/** Read PR `number` of `repo`'s state, title and URL: `gh pr view --json state,title,url`. Only a MERGED view settles. */
+export async function viewPr(exec: GhExec, repo: string, number: number): Promise<PrView> {
+	return ghJson<PrView>(exec, ["pr", "view", String(number), "-R", repo, "--json", "state,title,url"]);
+}
+
 /** Execute `gh` via `exec` and parse JSON stdout; redact any nonzero exit or non-JSON error. */
 export async function ghJson<T>(exec: GhExec, args: string[], timeoutMs: number = GH_TIMEOUT_MS): Promise<T> {
 	const r = await exec(args, { timeoutMs });

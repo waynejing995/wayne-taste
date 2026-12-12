@@ -22,8 +22,8 @@ import { addThen, checkThens, guardDone, openThenLines, thenDone } from "./thens
 import { sweep } from "./sweep.ts";
 import { dispatch } from "./dispatch.ts";
 import { latestAutoReview } from "./github/auto-review.ts";
-import { mergePr, realGh } from "./github/gh.ts";
-import { pollGithub, REPO_KEY_RE } from "./github/poll.ts";
+import { mergePr, realGh, viewPr } from "./github/gh.ts";
+import { mergedEvent, pollGithub, REPO_KEY_RE } from "./github/poll.ts";
 import type * as BoardModule from "pi-ext-m365/board";
 import type { BoardClient, BoardStatus } from "pi-ext-m365/board";
 
@@ -575,7 +575,16 @@ const COMMANDS: Record<string, Command> = {
 			const head = p.opts["match-head"]!;
 			// gh refuses a moved head or a non-mergeable PR: the throw leaves the watch and cards untouched.
 			await mergePr(realGh, repo, number, head);
-			const settled = settleMergedPr(store, repo, number);
+			// The merge is done on GitHub from here: a failed state check keeps the watch open for the poll, and exits nonzero.
+			let view;
+			try {
+				view = await viewPr(realGh, repo, number);
+			} catch (e) {
+				throw new InboxError(`merged by gh, but the state check failed: ${e instanceof Error ? e.message : String(e)}; the github-prs poll settles the watch`);
+			}
+			// A merge queue can exit 0 without merging: only a MERGED view settles, a queued one waits for the poll.
+			if (view.state !== "MERGED") return `queued ${repo}#${number}: watch stays open; the github-prs poll settles the merge`;
+			const settled = settleMergedPr(store, repo, number, mergedEvent(repo, number, view.title, view.url));
 			const lines = [`merged ${repo}#${number} @${head.slice(0, 7)}`, settled.closed ? "watch closed" : "no open watch"];
 			if (settled.owner !== undefined && settled.status !== undefined) lines.push(`agent ${settled.owner} card: ${settled.status}`);
 			return lines.join("\n");

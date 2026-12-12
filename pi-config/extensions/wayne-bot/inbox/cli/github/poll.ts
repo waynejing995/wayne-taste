@@ -287,18 +287,21 @@ function prAllEvents(repo: string, since: string, prs: PrListItem[]): GhEvent[] 
 			});
 		}
 
-		if (pr.mergedAt && tsGte(pr.mergedAt, since)) {
-			out.push({
-				key: `github:${repo}#${n}:merged`,
-				place: repo,
-				subject: subj,
-				note: `merged: ${title}`,
-				link: url,
-				fields: [`number=${n}`, "event=merged", "state=MERGED"],
-			});
-		}
+		if (pr.mergedAt && tsGte(pr.mergedAt, since)) out.push(mergedEvent(repo, n, pr.title ?? "", url));
 	}
 	return out;
+}
+
+/** The merged event of PR `n`: the one row the poller and `wb pr merge` both record, so one key dedups both. */
+export function mergedEvent(repo: string, n: number, title: string, url: string): GhEvent {
+	return {
+		key: `github:${repo}#${n}:merged`,
+		place: repo,
+		subject: `${repoShort(repo)}#${n}`,
+		note: `merged: ${redact(title)}`,
+		link: url,
+		fields: [`number=${n}`, "event=merged", "state=MERGED"],
+	};
 }
 
 const FAIL_CONCLUSIONS: Record<string, true> = {

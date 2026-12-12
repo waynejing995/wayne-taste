@@ -6,9 +6,10 @@
 import { existsSync } from "node:fs";
 import { YAMLMap, YAMLSeq } from "yaml";
 import type { AgentEntry } from "../inbox/cli/agents.ts";
-import { clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from "../inbox/cli/ledger.ts";
+import { addEvent, clean, InboxError, loadRules, readRulesFile, stamp, type Rule } from "../inbox/cli/ledger.ts";
 import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
+import type { GhEvent } from "../inbox/cli/github/poll.ts";
 import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
 import { absorbPrAlerts, agentCardAction, agentCardSpec, agentKey, alertOwners, keptCardStatus, prAlertAction, prKey, type AgentCardAction } from "./auto-cards.ts";
 import { addSystemComment, agentCardFor, bindAgentCard, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type Card, type CardStatus } from "./board.ts";
@@ -495,15 +496,18 @@ export function closePrWatch(db: SqliteDb, store: InboxStore, repo: string, numb
 	return true;
 }
 
-/** `wb pr merge` settle: closes the open watch of `(repo, number)` as merged in one write; returns whether it closed one, and its owner's agent card status. */
-export function settleMergedPr(store: InboxStore, repo: string, number: number): { closed: boolean; owner?: string; status?: CardStatus } {
-	return withBotWrite(store, (db) => {
-		// The owner is read before the close: a closed watch no longer matches the open-row query.
-		const owner = openWatchOwner(db, store.slug, repo, number);
-		const closed = closePrWatch(db, store, repo, number, "merged");
-		if (owner === undefined) return { closed };
-		return { closed, owner, status: agentCardFor(db, store.slug, owner)?.status };
-	});
+/**
+ * `wb pr merge` settle, after gh confirms the PR is MERGED: records the poller's own merged event (`mergedEvent`, built by the caller) through
+ * `addEvent`, so the row and the watch close commit in one transaction, a `then pr-merged:` fires, and a later poll of the
+ * same merge dedups on the key. Returns whether the watch closed, and its owner's agent card status after the settle.
+ */
+export function settleMergedPr(store: InboxStore, repo: string, number: number, ev: GhEvent): { closed: boolean; owner?: string; status?: CardStatus } {
+	// The open watch is read before the event: it decides whether this merge closes a watch, and who owns the card to report.
+	const watch = openPrWatch(store, repo, number);
+	addEvent(store, { source: "github", place: ev.place, key: ev.key, subject: ev.subject, fields: ev.fields, note: ev.note, link: ev.link });
+	if (watch === undefined) return { closed: false };
+	const status = withRead(store.root, undefined, (db) => agentCardFor(db, store.slug, watch.owner)?.status, { busyTimeoutMs: store.busyTimeoutMs });
+	return { closed: true, owner: watch.owner, status };
 }
 
 /** Snapshot fields fetched by `github-prs` poll; `undefined` preserves the stored column, `null` overwrites it with NULL. */

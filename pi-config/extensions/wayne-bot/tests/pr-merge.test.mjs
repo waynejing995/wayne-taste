@@ -18,12 +18,15 @@ const PKG = resolve(HERE, "..");
 const BIN_WB = join(PKG, "bin", "wb");
 const REPO = "o/r";
 const RULES = "github:\n  o/r:\n    - action: ignore\n";
+/** The place rules a live install carries: a merge records even with no open watch, so a later poll's event must dedup on the key. */
+const RULES_RECORD_MERGED = "github:\n  o/r:\n    - when: { event: merged }\n      tag: pr-merged\n      action: log\n    - action: ignore\n";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { pollGithub } = await jiti.import("../inbox/cli/github/poll.ts");
 const { agentCardFor, createCard, openBoard } = await jiti.import("../state/board.ts");
 const { openState, withBotWrite, withRead } = await jiti.import("../state/db.ts");
+const { keysExist, readLive, rowsWithKeyPrefix } = await jiti.import("../state/rows.ts");
 const { bindCardToAgent, putAgentWatch, syncPrSnapshots, watchPr } = await jiti.import("../state/watches.ts");
 
 const STUB = `#!/bin/sh
@@ -37,6 +40,9 @@ case "$1 $2" in
       *"--state all"*) cat "$STUB_DIR/all.json" ;;
       *) cat "$STUB_DIR/open.json" ;;
     esac ;;
+  "pr view")
+    if [ -f "$STUB_DIR/view.fail" ]; then echo "GraphQL: could not resolve" >&2; exit 1; fi
+    cat "$STUB_DIR/view.json" ;;
   *) echo "stub gh: unexpected call: $*" >&2; exit 2 ;;
 esac
 `;
@@ -81,6 +87,10 @@ function snapshot(botsDir) {
 
 const mergedComments = (botsDir) => snapshot(botsDir).comments.filter((c) => c.body === `PR ${REPO}#1 merged`).length;
 
+/** The `github:o/r#1:merged` ledger row(s): the key the poller uses, so a merge recorded twice must still be one row. */
+const MERGED_KEY = `github:${REPO}#1:merged`;
+const mergedRows = (store) => rowsWithKeyPrefix(store, MERGED_KEY).filter((r) => r.key === MERGED_KEY);
+
 function cardStatus(botsDir, name) {
 	const db = openBoard({ root: botsDir, busyTimeoutMs: 5000, create: false });
 	if (!db) return undefined;
@@ -91,7 +101,7 @@ function cardStatus(botsDir, name) {
 	}
 }
 
-async function check(label, fn) {
+async function check(label, fn, rules = RULES) {
 	const dir = mkdtempSync(join(tmp, "case-"));
 	const botsDir = join(dir, "bots");
 	const inboxDir = join(dir, "inbox");
@@ -100,7 +110,9 @@ async function check(label, fn) {
 	for (const d of [inboxDir, binDir, stubDir]) mkdirSync(d, { recursive: true });
 	writeFileSync(join(binDir, "gh"), STUB);
 	chmodSync(join(binDir, "gh"), 0o755);
-	writeFileSync(join(inboxDir, "rules.yaml"), RULES);
+	writeFileSync(join(inboxDir, "rules.yaml"), rules);
+	// The default `gh pr view` answer: a plain merge. A merge-queue case overwrites it.
+	writeFileSync(join(stubDir, "view.json"), JSON.stringify({ state: "MERGED", title: "PR 1", url: `https://github.com/${REPO}/pull/1` }));
 	makeBot(botsDir, "alpha", { inbox: inboxDir });
 
 	const env = {
@@ -145,7 +157,10 @@ await check("U40: wb pr merge on PR 1 of 3 merges pinned to the head, closes tha
 	const r = ctx.wb(["pr", "merge", "o/r#1", "--match-head", "abc1234"]);
 	strictEqual(r.status, 0, r.stderr);
 	deepStrictEqual(r.stdout.trim().split("\n"), ["merged o/r#1 @abc1234", "watch closed", "agent n card: working"]);
-	deepStrictEqual(ctx.calls(), ["pr merge 1 -R o/r --merge --match-head-commit abc1234"]);
+	deepStrictEqual(ctx.calls(), [
+		"pr merge 1 -R o/r --merge --match-head-commit abc1234",
+		"pr view 1 -R o/r --json state,title,url",
+	]);
 	for (const argv of ctx.calls()) ok(!/--squash|--rebase/.test(argv), `merge argv ${argv}`);
 	const s = snapshot(ctx.botsDir);
 	const pr1 = s.prs.find((p) => p.number === 1);
@@ -153,6 +168,11 @@ await check("U40: wb pr merge on PR 1 of 3 merges pinned to the head, closes tha
 	strictEqual(pr1.close_reason, "merged");
 	strictEqual(s.prs.filter((p) => p.closed_at === null).length, 2, "PRs 2 and 3 stay open");
 	strictEqual(mergedComments(ctx.botsDir), 1);
+	const [row] = mergedRows(ctx.store);
+	ok(row, "wb pr merge recorded no merged row");
+	strictEqual(row.tag, "pr-merged");
+	strictEqual(row.action, "log");
+	strictEqual(row.source, "github");
 	strictEqual(cardStatus(ctx.botsDir, "n"), "working");
 });
 
@@ -209,7 +229,10 @@ await check("U40: merging a PR with no open watch merges it and reports no open 
 	const r = ctx.wb(["pr", "merge", "o/r#9", "--match-head", "abc1234"]);
 	strictEqual(r.status, 0, r.stderr);
 	deepStrictEqual(r.stdout.trim().split("\n"), ["merged o/r#9 @abc1234", "no open watch"]);
-	deepStrictEqual(ctx.calls(), ["pr merge 9 -R o/r --merge --match-head-commit abc1234"]);
+	deepStrictEqual(ctx.calls(), [
+		"pr merge 9 -R o/r --merge --match-head-commit abc1234",
+		"pr view 9 -R o/r --json state,title,url",
+	]);
 });
 
 await check("U40: wb pr --help lists merge", (ctx) => {
@@ -217,6 +240,96 @@ await check("U40: wb pr --help lists merge", (ctx) => {
 	strictEqual(r.status, 0, r.stderr);
 	ok(/^\s+merge\s/m.test(r.stdout), r.stdout);
 });
+
+await check("U40 S2: a merged row from wb pr merge equals the row the poller writes for the same PR", async (ctx) => {
+	ctx.liveAgent([1]);
+	const r = ctx.wb(["pr", "merge", "o/r#1", "--match-head", "abc1234"]);
+	strictEqual(r.status, 0, r.stderr);
+	const fromMerge = mergedRows(ctx.store)[0];
+	ok(fromMerge, "wb pr merge recorded no merged row");
+	// The poller's row for the same PR, from a fresh store: the key dedups, so it must be the same row content.
+	const pollerDir = mkdtempSync(join(tmp, "poller-"));
+	const pollerBots = join(pollerDir, "bots");
+	const pollerInbox = join(pollerDir, "inbox");
+	mkdirSync(pollerInbox, { recursive: true });
+	writeFileSync(join(pollerInbox, "rules.yaml"), RULES_RECORD_MERGED);
+	makeBot(pollerBots, "alpha", { inbox: pollerInbox });
+	const pollerStore = openStore(pollerInbox, "alpha", pollerBots);
+	writeFileSync(join(ctx.stubDir, "all.json"), JSON.stringify([prJson(1, "MERGED")]));
+	writeFileSync(join(ctx.stubDir, "open.json"), JSON.stringify([]));
+	const saved = process.env.WAYNE_BOTS_DIR;
+	process.env.WAYNE_BOTS_DIR = pollerBots;
+	try {
+		await pollGithub(pollerStore, { repos: [REPO] });
+	} finally {
+		if (saved === undefined) delete process.env.WAYNE_BOTS_DIR;
+		else process.env.WAYNE_BOTS_DIR = saved;
+	}
+	const fromPoll = mergedRows(pollerStore)[0];
+	ok(fromPoll, "the poller recorded no merged row");
+	for (const col of ["key", "subject", "source", "tag", "action", "owner", "note", "link"])
+		strictEqual(fromMerge[col], fromPoll[col], `merged row ${col} differs: merge=${fromMerge[col]} poll=${fromPoll[col]}`);
+	rmSync(pollerDir, { recursive: true, force: true });
+}, RULES_RECORD_MERGED);
+
+await check("U40 S2: a merged PR whose state check fails exits 1 with a message, and the watch stays open", (ctx) => {
+	ctx.liveAgent([1]);
+	writeFileSync(join(ctx.stubDir, "view.fail"), "");
+	const r = ctx.wb(["pr", "merge", "o/r#1", "--match-head", "abc1234"]);
+	strictEqual(r.status, 1, r.stdout);
+	ok(r.stderr.includes("merged by gh, but the state check failed:"), r.stderr);
+	ok(r.stderr.includes("; the github-prs poll settles the watch"), r.stderr);
+	strictEqual(snapshot(ctx.botsDir).prs.find((p) => p.number === 1).closed_at, null, "the watch closed without a confirmed MERGED view");
+});
+
+await check("U40 S2: a merge-queue exit 0 with an OPEN view leaves the watch open and writes nothing", (ctx) => {
+	ctx.liveAgent([1]);
+	const before = snapshot(ctx.botsDir);
+	writeFileSync(join(ctx.stubDir, "view.json"), JSON.stringify({ state: "OPEN", title: "PR 1", url: `https://github.com/${REPO}/pull/1` }));
+	const r = ctx.wb(["pr", "merge", "o/r#1", "--match-head", "abc1234"]);
+	strictEqual(r.status, 0, r.stderr);
+	strictEqual(r.stdout.trim(), `queued ${REPO}#1: watch stays open; the github-prs poll settles the merge`);
+	deepStrictEqual(ctx.calls(), [
+		"pr merge 1 -R o/r --merge --match-head-commit abc1234",
+		"pr view 1 -R o/r --json state,title,url",
+	]);
+	deepStrictEqual(snapshot(ctx.botsDir), before);
+	strictEqual(keysExist(ctx.store, [MERGED_KEY]).size, 0, "the queued merge wrote a merged row");
+});
+
+await check("U40 S2: a then pr-merged: on a live row fires once wb pr merge records the merged row", (ctx) => {
+	ctx.liveAgent([1]);
+	const asked = ctx.wb(["inbox", "ask", "deploy after the merge", "--key", "deploy"]);
+	strictEqual(asked.status, 0, asked.stderr);
+	const id = asked.stdout.trim().split(" ")[1];
+	const armed = ctx.wb(["inbox", "then", id, "--when", `pr-merged:${REPO}#1`, "--", "deploy", "app", "to", "staging"]);
+	strictEqual(armed.status, 0, armed.stderr);
+	strictEqual(armed.stdout.trim(), `then ${id}.1 waits for pr-merged:${REPO}#1`);
+	const r = ctx.wb(["pr", "merge", "o/r#1", "--match-head", "abc1234"]);
+	strictEqual(r.status, 0, r.stderr);
+	const fired = ctx.wb(["inbox", "then", "check"]);
+	strictEqual(fired.status, 0, fired.stderr);
+	ok(fired.stdout.includes(`fired ${id}.1: do`), fired.stdout);
+	const card = readLive(ctx.store).find((row) => row.key === `then:${id}.1:fired`);
+	ok(card, "no then card row");
+	ok(card.note.startsWith(`Trigger pr-merged:${REPO}#1 happened; you owe: deploy app to staging`), card.note);
+});
+
+await check(
+	"U40 S2: a later MERGED poll dedups on the key instead of writing a second merged row",
+	async (ctx) => {
+		ctx.liveAgent([1]);
+		const r = ctx.wb(["pr", "merge", "o/r#1", "--match-head", "abc1234"]);
+		strictEqual(r.status, 0, r.stderr);
+		strictEqual(mergedRows(ctx.store).length, 1);
+		writeFileSync(join(ctx.stubDir, "all.json"), JSON.stringify([prJson(1, "MERGED")]));
+		writeFileSync(join(ctx.stubDir, "open.json"), JSON.stringify([]));
+		await pollGithub(ctx.store, { repos: [REPO] });
+		strictEqual(mergedRows(ctx.store).length, 1, "the poll wrote a second merged row");
+		strictEqual(mergedComments(ctx.botsDir), 1, "the poll repeated the merged comment");
+	},
+	RULES_RECORD_MERGED,
+);
 
 /**
  * Owner `n` gets the keyed agent card A, bound and open (not live). The PR 1 watch row is seeded directly — through
