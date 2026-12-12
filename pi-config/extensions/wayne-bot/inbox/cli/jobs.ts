@@ -517,8 +517,9 @@ function digestOutcome(store: InboxStore, stdout: string, since: string, until: 
 async function runDigest(store: InboxStore, job: Job, text: string, at: Date, o: RunOptions): Promise<Outcome> {
 	const { since, until } = digestWindow(job, at);
 	if (job.action.kind !== "digest" || !text.includes("{{receipt}}")) throw digestFailure(`the ${DIGEST} job is not a receipt-checked digest: run \`inbox rules-migrate\``, since, [{ chat: "all chats", reason: "the prompt asks for no receipt; run inbox rules-migrate" }]);
+	if (jobTools(job.tools).legacy.length) throw digestFailure(`the ${DIGEST} job still lists inbox_*/board_* tools: drop them and return findings in the receipt's records (see inbox/templates/rules.yaml)`, since, [{ chat: "all chats", reason: "the job still lists inbox_*/board_* tools; drop them" }]);
 	const prompt = text.replaceAll("{{since}}", since).replaceAll("{{until}}", until).replaceAll("{{receipt}}", receiptInstructions());
-	const stripped = jobTools(job.tools).tools?.filter((t) => t !== "bash");
+	const stripped = job.tools?.filter((t) => t !== "bash");
 	const digestTools = stripped?.length ? stripped : ["read", "teams_read", "teams_chats"];
 	const argv = agentArgv(o.agent, prompt, digestTools);
 	argv.splice(1, 0, "--mode", "json");
@@ -542,19 +543,16 @@ async function runPromptProcess(store: InboxStore, job: Job, argv: string[], tim
 	}
 }
 
-/** The legacy-tools line on a digest outcome's text, when the job still names inbox/board tools. */
-function withLegacyLine(out: Outcome, line: string | undefined): Outcome {
-	return line ? { ...out, text: `${line}\n${out.text}` } : out;
-}
-
 async function execute(store: InboxStore, job: Job, o: RunOptions, at: Date): Promise<Outcome> {
 	const a = job.action;
 	let output: string;
 	const { tools, legacy } = jobTools(job.tools);
 	const legacyLine = legacy.length ? `legacy tools in job ${job.name}: ${legacy.join(", ")} (dropped)` : undefined;
 	if (a.kind === "shell") output = await runProcess(store, a.argv, timeoutSec(job), "shell");
-	else if (a.kind === "digest" || (a.kind === "prompt" && job.name === DIGEST)) return withLegacyLine(await runDigest(store, job, a.text, at, o), legacyLine);
+	else if (a.kind === "digest" || (a.kind === "prompt" && job.name === DIGEST)) return runDigest(store, job, a.text, at, o);
 	else if (a.kind === "prompt") {
+		// An explicit list with nothing left would run the agent with no --tools: every tool, bash included.
+		if (job.tools && !tools?.length) throw new InboxError(`prompt job ${job.name} would run with every tool: its tools list ${legacy.length ? `has only inbox/board tools (${legacy.join(", ")}), which are dropped` : "is empty"}; name the tools it may use`);
 		output = await runPromptProcess(store, job, agentArgv(o.agent, a.text.replaceAll("{{since}}", boundary(job)), tools), timeoutSec(job), store.dir);
 	} else throw new InboxError(`unknown action ${JSON.stringify(a)}`);
 	if (legacyLine) output = `${legacyLine}\n${output}`;

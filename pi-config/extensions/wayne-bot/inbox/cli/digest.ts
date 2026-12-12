@@ -7,7 +7,8 @@
  * self-chat, needs a successful `teams_read` with `since` at or before the window's start and `until` (if given) at or
  * after its end. Every finding returned in `receipt.records` is validated at this trust boundary and written
  * in-process via `recordDirect` (`ask`) or `upsertFact` (`fact`). A chat the stream does not show as read, or whose
- * record fails validation/write, is a failed chat, whatever `receipt.complete` says.
+ * record fails validation/write, is a failed chat, whatever `receipt.complete` says. A record naming a chat the run
+ * did not list and read fails its chat the same way.
  */
 import { FACT_KINDS, upsertFact } from "./facts.ts";
 import { clean, InboxError, recordDirect, stamp } from "./ledger.ts";
@@ -251,11 +252,14 @@ export function checkDigest(stdout: string, since: string, until: string): Diges
 	}
 	const text = finalText(evs);
 	const receipt = parseReceipt(text);
+	const verified = new Set([...wanted.values()].filter((name) => !failed.has(name)));
 	const validated: DigestRecord[] = [];
 	for (const item of receipt.records) {
 		const res = validateRecord(item);
 		if (!res.ok) {
 			if (!failed.has(res.chat)) failed.set(res.chat, res.reason);
+		} else if (!verified.has(res.record.chat)) {
+			if (!failed.has(res.record.chat)) failed.set(res.record.chat, `record for a chat not read: ${res.record.chat}`);
 		} else {
 			validated.push(res.record);
 		}

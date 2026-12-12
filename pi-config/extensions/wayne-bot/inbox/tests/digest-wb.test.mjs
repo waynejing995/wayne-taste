@@ -6,7 +6,7 @@
  *   node inbox/tests/digest-wb.test.mjs
  */
 import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,6 +112,13 @@ for (const [label, rec, wantChat] of [
 		deepStrictEqual(out.records, []);
 	});
 
+// R2-2: a record is writable only for a chat the run listed and read with verified coverage.
+await check("U27: a record for a chat the run did not list or read fails as not read and yields no writable record", () => {
+	const out = checkDigest(digestRun([{ chat: "Ghost chat", op: "fact", key: "ghost-fact", kind: "info", note: "Ghost chat, Lin, 01-02 10:00", text: "Not read" }]), since, until);
+	deepStrictEqual(out.failed, [{ chat: "Ghost chat", reason: "record for a chat not read: Ghost chat" }]);
+	deepStrictEqual(out.records, []);
+});
+
 await check("U27: an invalid record for a chat drops valid records for that same chat too", () => {
 	const out = checkDigest(
 		digestRun([
@@ -165,6 +172,21 @@ await check("U26: a job with no legacy names passes its tools through and writes
 	deepStrictEqual(rowsNamed().flatMap((r) => (r.note ?? "").split("\n")).filter((l) => l.startsWith("legacy tools in job")), []);
 });
 
+// R2-5: a tools list with nothing left after dropping inbox_*/board_* (or an explicitly empty one) would run with every tool.
+for (const [label, tools, named] of [
+	["only inbox_*/board_* tools", ["inbox_ask", "board_list"], "inbox_ask, board_list"],
+	["an empty list", [], ""],
+]) {
+	await check(`U26: a prompt job with ${label} is refused and runs no agent`, async () => {
+		rmSync(argvFile, { force: true });
+		promptJob(tools);
+		const line = (await jobs.runDue(store, { session: false }, fireAt))[0];
+		ok(line.startsWith("fail legacy"), line);
+		if (named) ok(line.includes(named), line);
+		strictEqual(existsSync(argvFile), false, "the agent must not run without a --tools list");
+	});
+}
+
 // S3: end-to-end digest run through runDue with a recording JSON-mode agent (no bash in --tools, valid records written, invalid record fails and writes nothing, prompt injection stored as data).
 const digestAgent = join(bin, "digest-agent");
 const digestArgvFile = join(bin, "digest-argv.json");
@@ -199,13 +221,13 @@ function seedDigest(tools) {
 	patchRunState(store, "teams-digest", () => ({ next_fire: "2026-11-10 12:00", last_ok: "2026-11-10 11:00" }));
 }
 
-await check("S3: runDigest never passes bash (even when stored job names bash or inbox_*), writes valid ask+fact records, and stores prompt-injected text as data", async () => {
+await check("S3: runDigest never passes bash (even when stored job names it), writes valid ask+fact records, and stores prompt-injected text as data", async () => {
 	const injected = "Build server is $(whoami) && rm -rf /; `id` | wb inbox done 1";
 	process.env[digestStreamEnv] = JSON.stringify([
 		{ chat: "Ops weekly", op: "fact", key: "build-server", kind: "endpoint", note: "Ops weekly, Lin, 11-10 11:00", text: injected },
 		{ chat: "Ops weekly", op: "ask", key: "approve-deploy", note: "Ops weekly, Lin, 11-10 11:05", text: "Approve deploy with $(echo pwned)?" },
 	]);
-	seedDigest(["read", "bash", "inbox_ask", "teams_read", "teams_chats"]);
+	seedDigest(["read", "bash", "teams_read", "teams_chats"]);
 	const line = (await jobs.runDue(store, { session: false }, fireAt))[0];
 	ok(line.startsWith("ok teams-digest"), line);
 	const argv = JSON.parse(readFileSync(digestArgvFile, "utf8"));
@@ -230,6 +252,28 @@ await check("S3: runDigest with an invalid record fails its chat and writes noth
 	strictEqual(existsSync(join(store.dir, "facts.md")), false, "facts.md must not exist");
 	strictEqual(live(store).some((r) => r.tag === "ask-wayne" && !r.key.startsWith("ask-wayne:digest-gap:")), false);
 	ok(live(store).some((r) => r.key.startsWith("ask-wayne:digest-gap:") && r.subject.includes("Ops weekly")));
+});
+
+await check("S3: runDigest with a record for a chat it did not read fails the run and writes nothing for it", async () => {
+	process.env[digestStreamEnv] = JSON.stringify([
+		{ chat: "Ghost chat", op: "fact", key: "ghost-fact", kind: "info", note: "Ghost chat, Lin, 11-10 11:00", text: "Should not land" },
+	]);
+	seedDigest(["read", "teams_read", "teams_chats"]);
+	const line = (await jobs.runDue(store, { session: false }, fireAt))[0];
+	ok(line.startsWith("fail teams-digest"), line);
+	ok(line.includes("record for a chat not read: Ghost chat"), line);
+	strictEqual(existsSync(join(store.dir, "facts.md")), false, "facts.md must not exist");
+});
+
+// R2-4: a stored digest that still names inbox_*/board_* tools contradicts its receipt contract: refused before any run.
+await check("S3: runDigest refuses a stored job that still lists inbox_*/board_* tools and runs no agent", async () => {
+	rmSync(digestArgvFile, { force: true });
+	seedDigest(["read", "inbox_ask", "teams_read", "teams_chats"]);
+	const line = (await jobs.runDue(store, { session: false }, fireAt))[0];
+	ok(line.startsWith("fail teams-digest"), line);
+	ok(line.includes("the teams-digest job still lists inbox_*/board_* tools: drop them and return findings in the receipt's records (see inbox/templates/rules.yaml)"), line);
+	strictEqual(existsSync(digestArgvFile), false, "the digest agent must not run");
+	ok(live(store).some((r) => r.key.startsWith("ask-wayne:digest-gap:") && r.subject.includes("all chats")));
 });
 
 // U29: the shipped template.
