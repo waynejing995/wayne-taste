@@ -673,6 +673,42 @@ try {
 		syncPrSnapshots(store, REPO, [{ number: 9, prState: "MERGED", ciState: "SUCCESS", reviewVerdict: "clean", headSha: "h1" }]);
 		ok(commentsOf(store, cardId).some((c) => c.body === "PR o/r#9 merged"), "merge comment landed on done bound card");
 	});
+
+	await check("E: agentCardFor fallback picks newest non-dismissed card (newer done beats older live)", async (store) => {
+		const db = boardDb(store, true);
+		let olderLiveId;
+		let newerDoneId;
+		try {
+			olderLiveId = upsertAutoCard(db, "alfred", {
+				sourceKey: threadKey("c1", "old"),
+				eventKey: "old",
+				title: "Older live",
+				kind: "work",
+				status: "working",
+				owner: "alfred",
+				agentName: "n",
+			}).id;
+			newerDoneId = upsertAutoCard(db, "alfred", {
+				sourceKey: threadKey("c1", "new"),
+				eventKey: "new",
+				title: "Newer done",
+				kind: "work",
+				status: "open",
+				owner: "alfred",
+				agentName: "n",
+			}).id;
+			db.prepare("UPDATE board_cards SET updated_at = '2026-12-10T01:00:00.000Z' WHERE id = ?").run(olderLiveId);
+			db.prepare("UPDATE board_cards SET status = 'done', updated_at = '2026-12-10T02:00:00.000Z' WHERE id = ?").run(newerDoneId);
+			strictEqual(agentCardFor(db, "alfred", "n")?.id, newerDoneId, "newer done card must beat older live card");
+		} finally {
+			db.close();
+		}
+
+		watchPr(store, REPO, 12, "n");
+		syncPrSnapshots(store, REPO, [{ number: 12, prState: "MERGED", ciState: "SUCCESS", reviewVerdict: "clean", headSha: "h1" }]);
+		ok(commentsOf(store, newerDoneId).some((c) => c.body === "PR o/r#12 merged"), "PR merge comment lands on newer card");
+		strictEqual(commentsOf(store, olderLiveId).length, 0, "older live card gets no PR comment");
+	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

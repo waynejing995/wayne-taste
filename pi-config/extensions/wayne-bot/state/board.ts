@@ -448,13 +448,13 @@ function cardById(db: TxDb, id: number): Card {
 /** A `pr:` alert carries the PR owner's name; it is not the card that tracks the agent. */
 const NOT_PR_ALERT = "(source_key IS NULL OR source_key NOT LIKE 'pr:%')";
 
-/** The card tracking `(bot, name)`: `source_key = agent:<bot>:<name>`, else the newest non-dismissed card with `owner = bot AND agent_name = name`, never a `pr:` alert (live cards first, then done). */
+/** The card tracking `(bot, name)`: `source_key = agent:<bot>:<name>`, else the newest non-dismissed card with `owner = bot AND agent_name = name`, never a `pr:` alert. */
 export function agentCardFor(db: TxDb, bot: string, name: string): Card | undefined {
 	const byKey = cardBySource(db, `agent:${bot}:${name}`);
 	if (byKey) return byKey;
 	const row = db
 		.prepare(
-			`SELECT ${CARD_COLUMNS} FROM board_cards WHERE owner = ? AND agent_name = ? AND status != 'dismissed' AND ${NOT_PR_ALERT} ORDER BY status IN ('open', 'working', 'waiting') DESC, updated_at DESC, id DESC LIMIT 1`,
+			`SELECT ${CARD_COLUMNS} FROM board_cards WHERE owner = ? AND agent_name = ? AND status != 'dismissed' AND ${NOT_PR_ALERT} ORDER BY updated_at DESC, id DESC LIMIT 1`,
 		)
 		.get(bot, name) as Row | undefined | null;
 	return row ? rowToCard(row) : undefined;
