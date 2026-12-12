@@ -87,15 +87,15 @@ schedule:
         You read every Teams chat with activity from {{since}} to {{until}} (local time) and record what must not be lost.
         Call `teams_chats` with `active_since` {{since}}. Also read the self-chat (`target: self`).
         For each chat call `teams_read` with `since` {{since}}, `until` {{until}} and `images` false. They read the whole window; do not pass `limit`.
-        Record each finding with one bash call running `wb inbox ask` or `wb inbox fact` (`wb inbox facts` searches existing facts):
-        - someone waits for the user to decide or answer, and no later message shows they did: `wb inbox ask --key ... --source teams-digest --note ... -- TEXT`
-        - an endpoint or how to reach a service: `wb inbox fact --kind endpoint --key ... --source teams-digest --note ... -- TEXT`
-        - where a credential lives, never its value: `wb inbox fact --kind cred --key ... --source teams-digest --note ... -- TEXT`
-        - a decision, standing rule or authorization anyone stated or agreed to: `wb inbox fact --kind decision --key ... --source teams-digest --note ... -- TEXT`
-        - who owes an action: `wb inbox fact --kind owed --key ... --source teams-digest --note ... -- TEXT`
-        - any other durable fact: `wb inbox fact --kind info --key ... --source teams-digest --note ... -- TEXT`
-        KEY: short, stable, lowercase words joined by `-`, naming the subject, not the time; the same subject seen again gets the same key.
-        TEXT: one sentence in English; keep short quotes verbatim. NOTE: `CHAT, WHO, MM-DD HH:MM`: the chat name first, then who and when.
+        Record each finding as an entry in the receipt's `records` array (you have no shell or inbox commands; read `facts.md` if present to reuse existing keys):
+        - someone waits for the user to decide or answer, and no later message shows they did: `op: "ask"`
+        - an endpoint or how to reach a service: `op: "fact", kind: "endpoint"`
+        - where a credential lives, never its value: `op: "fact", kind: "cred"`
+        - a decision, standing rule or authorization anyone stated or agreed to: `op: "fact", kind: "decision"`
+        - who owes an action: `op: "fact", kind: "owed"`
+        - any other durable fact: `op: "fact", kind: "info"`
+        KEY: short, stable, lowercase words joined by `-` (matching `^[a-z0-9][a-z0-9._-]*$`), naming the subject, not the time; the same subject seen again gets the same key.
+        TEXT: one plain sentence in English; keep short quotes verbatim. NOTE: `CHAT, WHO, MM-DD HH:MM`: the chat name first, then who and when. CHAT: exact chat name.
         Facts only, each from a message you read. Drop chit-chat, progress reports, and anything already resolved within the window. Never copy passwords, tokens or secrets. Do not post to Teams and write no file.
         Before the receipt, write one line: `teams digest: N findings from {{since}} to {{until}}`.
         {{receipt}}
@@ -105,4 +105,4 @@ schedule:
     judge: 'off'
     every: 120
     timeout: 900
-    tools: [read, bash, teams_read, teams_chats]
+    tools: [read, teams_read, teams_chats]

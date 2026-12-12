@@ -15,7 +15,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
+import { applyDigestRecords, checkDigest, receiptInstructions, type FailedChat } from "./digest.ts";
 import { BOARD_CARD, scheduleBoard } from "../../state/auto-cards.ts";
 import { assertNoStrayRuntime } from "../../state/legacy-import.ts";
 import { readLive, withRows } from "../../state/rows.ts";
@@ -428,15 +428,14 @@ export function onPath(...names: string[]): string | undefined {
 
 /**
  * A job's tool list as the headless agent gets it. Inbox and board tools (`inbox_*`, `board_*`) are gone from the
- * agent's tool set; they are dropped here, and `bash` (which runs `wb inbox ...`) is added once in their place. The
- * stored `rules.yaml` is never rewritten, so this runs at read time.
+ * agent's tool set; they are dropped here and `bash` is never added. The stored `rules.yaml` is never rewritten, so
+ * this runs at read time.
  */
 export function jobTools(tools?: string[]): { tools?: string[]; legacy: string[] } {
 	if (!tools) return { tools, legacy: [] };
 	const legacy = tools.filter((t) => /^(inbox|board)_/.test(t));
 	if (!legacy.length) return { tools, legacy };
-	const kept = tools.filter((t) => !/^(inbox|board)_/.test(t));
-	return { tools: kept.includes("bash") ? kept : [...kept, "bash"], legacy };
+	return { tools: tools.filter((t) => !/^(inbox|board)_/.test(t)), legacy };
 }
 
 /** The headless agent command for a prompt: omp or pi in print mode, no session file, optionally only `tools`. */
@@ -500,8 +499,8 @@ function digestWindow(job: Job, at: Date): { since: string; until: string } {
 	return { since, until: stamp(new Date(Math.min(parseStamp(since).getTime() + DIGEST_WINDOW_MS, minute(at).getTime()))) };
 }
 
-/** Check a digest run's `--mode json` stream; the verified outcome, or a failure naming every chat not read. */
-function digestOutcome(stdout: string, since: string, until: string): Outcome {
+/** Check a digest run's `--mode json` stream, validate and write receipt records in-process; return verified outcome or throw naming every failed chat. */
+function digestOutcome(store: InboxStore, stdout: string, since: string, until: string): Outcome {
 	let check;
 	try {
 		check = checkDigest(stdout, since, until);
@@ -509,19 +508,22 @@ function digestOutcome(stdout: string, since: string, until: string): Outcome {
 		const reason = e instanceof Error ? e.message : String(e);
 		throw digestFailure(`teams digest failed: ${reason}`, since, [{ chat: "all chats", reason }]);
 	}
-	if (check.failed.length) throw digestFailure(`teams digest incomplete: ${check.failed.map((f) => f.chat).join(", ")}`, since, check.failed);
+	const failed = applyDigestRecords(store, check);
+	if (failed.length) throw digestFailure(`teams digest incomplete: ${failed.map((f) => f.chat).join(", ")}`, since, failed);
 	return { action: "notify", status: "ok", detail: check.summary.slice(0, 200), text: check.summary, since, until, verified: true };
 }
 
-/** Run the digest agent in JSON mode and check what it did, not what it says. */
+/** Run the digest agent in JSON mode (without bash) and check what it did, not what it says. */
 async function runDigest(store: InboxStore, job: Job, text: string, at: Date, o: RunOptions): Promise<Outcome> {
 	const { since, until } = digestWindow(job, at);
 	if (job.action.kind !== "digest" || !text.includes("{{receipt}}")) throw digestFailure(`the ${DIGEST} job is not a receipt-checked digest: run \`inbox rules-migrate\``, since, [{ chat: "all chats", reason: "the prompt asks for no receipt; run inbox rules-migrate" }]);
 	const prompt = text.replaceAll("{{since}}", since).replaceAll("{{until}}", until).replaceAll("{{receipt}}", receiptInstructions());
-	const argv = agentArgv(o.agent, prompt, jobTools(job.tools).tools);
+	const stripped = jobTools(job.tools).tools?.filter((t) => t !== "bash");
+	const digestTools = stripped?.length ? stripped : ["read", "teams_read", "teams_chats"];
+	const argv = agentArgv(o.agent, prompt, digestTools);
 	argv.splice(1, 0, "--mode", "json");
 	try {
-		return digestOutcome(await runPromptProcess(store, job, argv, timeoutSec(job), store.dir), since, until);
+		return digestOutcome(store, await runPromptProcess(store, job, argv, timeoutSec(job), store.dir), since, until);
 	} catch (e) {
 		if (e instanceof InboxError && "gaps" in e) throw e;
 		const reason = e instanceof Error ? e.message : String(e);
@@ -549,7 +551,7 @@ async function execute(store: InboxStore, job: Job, o: RunOptions, at: Date): Pr
 	const a = job.action;
 	let output: string;
 	const { tools, legacy } = jobTools(job.tools);
-	const legacyLine = legacy.length ? `legacy tools in job ${job.name}: ${legacy.join(", ")} -> bash` : undefined;
+	const legacyLine = legacy.length ? `legacy tools in job ${job.name}: ${legacy.join(", ")} (dropped)` : undefined;
 	if (a.kind === "shell") output = await runProcess(store, a.argv, timeoutSec(job), "shell");
 	else if (a.kind === "digest" || (a.kind === "prompt" && job.name === DIGEST)) return withLegacyLine(await runDigest(store, job, a.text, at, o), legacyLine);
 	else if (a.kind === "prompt") {
@@ -824,7 +826,7 @@ export function finishFire(store: InboxStore, name: string, f: { output: string;
 		// The output must be the run's `--mode json` stream for this fire's window, checked like the runner's own run.
 		const { since, until } = digestWindow(job, at);
 		try {
-			out = digestOutcome(f.output, since, until);
+			out = digestOutcome(store, f.output, since, until);
 		} catch (e) {
 			out = failed(e);
 		}

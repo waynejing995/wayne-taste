@@ -5,34 +5,61 @@
  * runner parses come from RECEIPT_FIELDS here and nowhere else. The receipt is only the agent's claim, so the
  * runner also checks the agent's `--mode json` event stream: every chat `teams_chats active_since` listed, plus the
  * self-chat, needs a successful `teams_read` with `since` at or before the window's start and `until` (if given) at or
- * after its end, and every `inbox` write must have succeeded. A chat the stream does not show as read is a failed
- * chat, whatever the receipt says.
+ * after its end. Every finding returned in `receipt.records` is validated at this trust boundary and written
+ * in-process via `recordDirect` (`ask`) or `upsertFact` (`fact`). A chat the stream does not show as read, or whose
+ * record fails validation/write, is a failed chat, whatever `receipt.complete` says.
  */
-import { FACT_KINDS } from "./facts.ts";
-import { InboxError } from "./ledger.ts";
+import { FACT_KINDS, upsertFact } from "./facts.ts";
+import { clean, InboxError, recordDirect, stamp } from "./ledger.ts";
+import type { InboxStore } from "./store.ts";
 
 const SELF = { id: "48:notes", name: "self-chat" };
 
+const KEY_RE = /^[a-z0-9][a-z0-9._-]*$/;
+const META_RE = /^(?:## |(?:source|since|superseded|updated|expires): )/;
+const MAX_CHAT_LEN = 200;
+const MAX_KEY_LEN = 128;
+const MAX_NOTE_LEN = 500;
+const MAX_TEXT_LEN = 2000;
+
 /** The receipt's fields, in the order the prompt shows them. */
 const RECEIPT_FIELDS = {
-	complete: "true only when every chat was read and every inbox command succeeded",
+	complete: "true only when every chat was read",
 	chats: "how many chats you read",
-	findings: "how many wb inbox ask and wb inbox fact commands you ran",
-	failed: 'one {"chat": "<chat name>", "reason": "<what failed>"} per chat you could not fully read or record; [] when none',
+	records:
+		'array of findings to record; each {"chat": "<chat name>", "op": "ask" | "fact", "key": "<lowercase-key>", "kind": "<endpoint|cred|decision|owed|info; fact only>", "note": "<CHAT, WHO, MM-DD HH:MM>", "text": "<one sentence>"}; [] when none',
+	failed: 'one {"chat": "<chat name>", "reason": "<what failed>"} per chat you could not fully read; [] when none',
 };
 
 export type FailedChat = { chat: string; reason: string };
-export type DigestCheck = { summary: string; failed: FailedChat[] };
+export type DigestRecord =
+	| { chat: string; op: "ask"; key: string; note: string; text: string }
+	| { chat: string; op: "fact"; key: string; kind: string; note: string; text: string };
+export type DigestCheck = { summary: string; records: DigestRecord[]; failed: FailedChat[] };
 
 /** The text that replaces `{{receipt}}` in the digest prompt. */
 export function receiptInstructions(): string {
-	const example = JSON.stringify({ complete: true, chats: 3, findings: 2, failed: [] });
+	const example = JSON.stringify({
+		complete: true,
+		chats: 3,
+		records: [
+			{
+				chat: "Ops",
+				op: "fact",
+				key: "build-server",
+				kind: "endpoint",
+				note: "Ops, lin, 11-10 11:00",
+				text: "The build server is build.example.com.",
+			},
+		],
+		failed: [],
+	});
 	const fields = Object.entries(RECEIPT_FIELDS).map(([name, meaning]) => `\`${name}\`: ${meaning}`).join("; ");
 	return [
 		`End your reply with the receipt: one line of JSON, nothing after it, for example ${example}`,
-		`Fields: ${fields}. If a teams_read or inbox tool/command fails, retry it once; if it still fails, set "complete" to false and name the chat in "failed".`,
-		"When omp elides the middle of a teams_read result (`Showing lines 1-H and T-N of N; ... elided. Read artifact://N for full output`), read every elided line before you go on, with the `read` tool: `read artifact://N:A-B` (as many reads as it takes, from H+1 to T-1). Reading the artifact through bash (sed, grep, cat) does not count: the run is checked against `read` calls only. The same holds when omp elides the middle of the teams_chats list.",
-		"Record each finding with one plain `wb inbox ask|fact` command per bash call (no `;`, `&&`, `|`, `$(...)` or newline), so each result can be checked. Never record secret values (passwords, tokens, keys); record where they live instead.",
+		`Fields: ${fields}. If a teams_read call fails, retry it once; if it still fails, set "complete" to false and name the chat in "failed".`,
+		"When omp elides the middle of a teams_read result (`Showing lines 1-H and T-N of N; ... elided. Read artifact://N for full output`), read every elided line before you go on, with the `read` tool: `read artifact://N:A-B` (as many reads as it takes, from H+1 to T-1). Reading outside the `read` tool does not count: the run is checked against `read` calls only. The same holds when omp elides the middle of the teams_chats list.",
+		'Return every finding inside `records` (`op: "ask"` needs `chat`, `key`, `note`, `text`; `op: "fact"` also needs `kind` from `endpoint|cred|decision|owed|info`; `key` matches `^[a-z0-9][a-z0-9._-]*$`). Never record secret values (passwords, tokens, keys); record where they live instead.',
 	].join("\n");
 }
 
@@ -72,7 +99,7 @@ function finalText(evs: Event[]): string {
 }
 
 /** The receipt: the last line of the final text, checked against RECEIPT_FIELDS. */
-export function parseReceipt(text: string): { complete: boolean; failed: FailedChat[] } {
+export function parseReceipt(text: string): { complete: boolean; records: unknown[]; failed: FailedChat[] } {
 	const last = text.trim().split("\n").at(-1)?.trim() ?? "";
 	let r: Record<string, unknown>;
 	try {
@@ -81,14 +108,14 @@ export function parseReceipt(text: string): { complete: boolean; failed: FailedC
 		throw new InboxError("teams digest has no completion receipt");
 	}
 	const keys = Object.keys(RECEIPT_FIELDS);
-	if (!r || typeof r !== "object" || keys.some((k) => !(k in r)) || typeof r.complete !== "boolean" || !Array.isArray(r.failed))
+	if (!r || typeof r !== "object" || Array.isArray(r) || keys.some((k) => !(k in r)) || typeof r.complete !== "boolean" || !Array.isArray(r.records) || !Array.isArray(r.failed))
 		throw new InboxError(`teams digest receipt needs ${keys.join(", ")}: ${last.slice(0, 200)}`);
 	const failed = (r.failed as unknown[]).map((f) => {
 		const item = (f && typeof f === "object" ? f : { chat: String(f) }) as Record<string, unknown>;
 		return { chat: String(item.chat ?? "unknown chat"), reason: String(item.reason ?? "reported by the agent") };
 	});
 	if (!r.complete && !failed.length) failed.push({ chat: "unknown chat", reason: "the receipt says incomplete and names no chat" });
-	return { complete: r.complete, failed };
+	return { complete: r.complete, records: r.records, failed };
 }
 
 /** True when `value` is a time (local `YYYY-MM-DD HH:MM` or ISO-8601, as the Teams tools take it) at or before `boundary`. */
@@ -152,177 +179,44 @@ function artifactText(call: Call, all: Call[]): string {
 	return all.filter((c) => c.name === "read" && c.ok && path.test(String(c.args.path ?? ""))).map((c) => c.text).join("\n");
 }
 
-/** One inbox write a bash call ran: the operation, its fact kind (empty for ask), key and the chat its --note names. */
-type Write = { op: string; kind: string; key: string; chat: string };
-
-/**
- * Shell words of a plain command, or undefined when it is anything else: a separator, pipe, redirect, substitution or
- * newline outside quotes means more than one command could run, so one exit status would not say how each went.
- */
-function plainWords(command: string): string[] | undefined {
-	const words: string[] = [];
-	let word: string | undefined;
-	for (let i = 0; i < command.length; i++) {
-		const ch = command[i];
-		if (ch === "'") {
-			const end = command.indexOf("'", i + 1);
-			if (end < 0) return undefined;
-			word = (word ?? "") + command.slice(i + 1, end);
-			i = end;
-		} else if (ch === '"') {
-			const end = command.indexOf('"', i + 1);
-			if (end < 0) return undefined;
-			const inner = command.slice(i + 1, end);
-			if (/[$`\\]/.test(inner)) return undefined;
-			word = (word ?? "") + inner;
-			i = end;
-		} else if (ch === " " || ch === "\t") {
-			if (word !== undefined) words.push(word);
-			word = undefined;
-		} else if (/[;&|<>`$\\\n(){}]/.test(ch)) return undefined;
-		else word = (word ?? "") + ch;
+/** Validate one untrusted receipt record before writing it in-process. */
+function validateRecord(raw: unknown): { ok: true; record: DigestRecord } | { ok: false; chat: string; reason: string } {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, chat: "unknown chat", reason: "invalid record: expected object" };
+	const rec = raw as Record<string, unknown>;
+	const rawChat = typeof rec.chat === "string" ? clean(rec.chat) : "";
+	const chat = rawChat.slice(0, 80) || "unknown chat";
+	if (typeof rec.chat !== "string" || !rawChat || rec.chat.length > MAX_CHAT_LEN) {
+		return { ok: false, chat, reason: `invalid record: chat must be 1..${MAX_CHAT_LEN} chars` };
 	}
-	if (word !== undefined) words.push(word);
-	return words;
-}
-
-/** The simple commands of a bash line as words with quotes removed, split at ; & | and newlines outside quotes. */
-function commandsOf(command: string): string[][] {
-	const out: string[][] = [];
-	let words: string[] = [];
-	let word: string | undefined;
-	let quote = "";
-	const end = () => {
-		if (word !== undefined) words.push(word);
-		word = undefined;
-	};
-	for (const ch of command) {
-		if (quote) {
-			if (ch === quote) quote = "";
-			else word = (word ?? "") + ch;
-		} else if (ch === "'" || ch === '"') {
-			quote = ch;
-			word ??= "";
-		} else if (/[;&|\n]/.test(ch)) {
-			end();
-			if (words.length) out.push(words);
-			words = [];
-		} else if (/\s/.test(ch)) end();
-		else word = (word ?? "") + ch;
+	if (rec.op !== "ask" && rec.op !== "fact") {
+		return { ok: false, chat: rawChat, reason: "invalid record: op must be ask or fact" };
 	}
-	end();
-	if (words.length) out.push(words);
-	return out;
-}
-
-/**
- * The inbox command a simple command runs, in either form: `wb [--bot <slug>|--bot=<slug>] inbox SUB ...` or the
- * legacy `inbox SUB ...`. Returns the subcommand and the words after it, or undefined when it is not an inbox command.
- */
-function inboxCommand(words: string[]): { sub: string | undefined; rest: string[] } | undefined {
-	let at = 0;
-	if (words[0] === "wb") {
-		at = 1;
-		if (words[at] === "--bot") at += 2;
-		else if (words[at]?.startsWith("--bot=")) at += 1;
+	if (typeof rec.key !== "string" || rec.key.length > MAX_KEY_LEN || !KEY_RE.test(rec.key)) {
+		return { ok: false, chat: rawChat, reason: `invalid record: key must match ${KEY_RE.source} (max ${MAX_KEY_LEN} chars)` };
 	}
-	if (words[at] !== "inbox") return undefined;
-	return { sub: words[at + 1], rest: words.slice(at + 2) };
-}
-
-/** Parse a plain `inbox ask|fact` command's words into a Write, or undefined if not ask/fact. */
-function parsePlainWrite(words: string[]): Write | undefined {
-	const cmd = inboxCommand(words);
-	if (cmd?.sub !== "ask" && cmd?.sub !== "fact") return undefined;
-	const sub = cmd.sub;
-	const rest = cmd.rest;
-	const end = rest.indexOf("--");
-	const opts = end < 0 ? rest : rest.slice(0, end);
-	const opt = (name: string) => {
-		for (let i = 0; i < opts.length; i++) {
-			if (opts[i] === `--${name}`) return opts[i + 1] ?? "";
-			if (opts[i].startsWith(`--${name}=`)) return opts[i].slice(name.length + 3);
+	if (rec.op === "fact") {
+		if (typeof rec.kind !== "string" || !FACT_KINDS.includes(rec.kind)) {
+			return { ok: false, chat: rawChat, reason: `invalid record: fact kind must be one of ${FACT_KINDS.join(", ")}` };
 		}
-		return "";
-	};
-	return { op: sub, kind: opt("kind"), key: opt("key"), chat: opt("note").split(",")[0].trim() || "unknown chat" };
-}
-
-/**
- * Split a bash call into plain simple-command word lists at `;`, `&&`, `||`, `|` and `\n` outside quotes.
- * Returns undefined if any command contains redirects, substitutions, subshells, escapes, comments, or syntax errors.
- */
-function plainChain(command: string): string[][] | undefined {
-	const out: string[][] = [];
-	let words: string[] = [];
-	let word: string | undefined;
-	const pushWord = () => {
-		if (word !== undefined) words.push(word);
-		word = undefined;
-	};
-	for (let i = 0; i < command.length; i++) {
-		const ch = command[i];
-		if (ch === "'") {
-			const end = command.indexOf("'", i + 1);
-			if (end < 0) return undefined;
-			word = (word ?? "") + command.slice(i + 1, end);
-			i = end;
-		} else if (ch === '"') {
-			const end = command.indexOf('"', i + 1);
-			if (end < 0) return undefined;
-			const inner = command.slice(i + 1, end);
-			if (/[$`\\]/.test(inner)) return undefined;
-			word = (word ?? "") + inner;
-			i = end;
-		} else if (ch === " " || ch === "\t") {
-			pushWord();
-		} else if (ch === ";" || ch === "\n" || ch === "|" || (ch === "&" && command[i + 1] === "&")) {
-			pushWord();
-			if (words.length === 0 && ch !== "\n") return undefined;
-			if (words.length) out.push(words);
-			words = [];
-			if (ch === "&" || (ch === "|" && command[i + 1] === "|")) i++;
-		} else if (ch === "#" && word === undefined) {
-			return undefined;
-		} else if (/[&<>`$\\\r(){}]/.test(ch)) {
-			return undefined;
-		} else {
-			word = (word ?? "") + ch;
-		}
+	} else if (rec.kind !== undefined && rec.kind !== null && rec.kind !== "") {
+		return { ok: false, chat: rawChat, reason: "invalid record: kind is only for fact" };
 	}
-	pushWord();
-	if (words.length) out.push(words);
-	return out;
-}
-
-/** The write a bash call made: a Write, "mixed" when an inbox ask/fact is not the call's one plain command, or undefined for no write. */
-function inboxWrite(command: string, ok: boolean, text = ""): Write | "mixed" | undefined {
-	// Judge the shell words, never the raw text: `inbox f'a'ct` and `i''nbox fact` run a write, while `which inbox` or
-	// `grep 'fact|inbox' facts.md` do not. A call writes when a command runs inbox (by path too) with ask/fact as its
-	// subcommand, or a word holds an inbox ask/fact line for a nested shell (`bash -c "inbox fact ..."`).
-	const commands = commandsOf(command);
-	const runsWrite = (words: string[]) => words.some((w, i) => (/(?:^|\/)inbox$/.test(w) && /^(?:ask|fact)$/.test(words[i + 1] ?? "")) || /(?:^|[\s/;&|])inbox\s+["']?(?:ask|fact)\b/.test(w));
-	if (!commands.some(runsWrite)) return undefined;
-	// Reading the usage writes nothing, whatever else the call runs (`inbox facts | head; inbox fact --help | head`).
-	// Only the commands that run inbox ask/fact (by path, or inside a quoted `bash -c "inbox ..."`) are judged: each
-	// must be exactly `inbox ask|fact --help` (a redirect like 2>&1 aside). Read commands (`inbox facts`, `which inbox`)
-	// write nothing. Anything unproven stays a write.
-	const uses = commands.filter(runsWrite);
-	const isHelp = (w: string[]) => {
-		const cmd = inboxCommand(w.filter((x) => !/^\d*>&?\d*$/.test(x)));
-		return !!cmd && (cmd.sub === "ask" || cmd.sub === "fact") && cmd.rest.length === 1 && cmd.rest[0] === "--help";
-	};
-	if (uses.every(isHelp)) return undefined;
-	const words = plainWords(command);
-	if (!words) {
-		// A line with a stray quote ("Wayne's") that bash refused as a syntax error ran nothing at all, whatever `;`
-		// sits inside its text, so it is one failed write a corrected retry can clear. Anything else stays "mixed".
-		const plain = /^(?:wb (?:--bot[= ]\S+ )?)?inbox (ask|fact) /.exec(command);
-		if (ok || !plain || !/syntax error|unexpected EOF while looking for matching/.test(text)) return "mixed";
-		const opt = (name: string) => new RegExp(`--${name}\\s+'?([^'\\s,]+)`).exec(command)?.[1] ?? "";
-		return { op: plain[1], kind: opt("kind"), key: opt("key"), chat: (/--note\s+'([^,']*)/.exec(command)?.[1] ?? "").trim() || "unknown chat" };
+	if (typeof rec.text !== "string" || rec.text.length > MAX_TEXT_LEN) {
+		return { ok: false, chat: rawChat, reason: `invalid record: text must be a string of at most ${MAX_TEXT_LEN} chars` };
 	}
-	return parsePlainWrite(words) ?? (inboxCommand(words) ? undefined : "mixed");
+	const text = clean(rec.text);
+	if (!text) return { ok: false, chat: rawChat, reason: "invalid record: text must be non-empty" };
+	if (META_RE.test(text)) return { ok: false, chat: rawChat, reason: "invalid record: text cannot start with facts.md metadata prefix" };
+	if (rec.note !== undefined && rec.note !== null && typeof rec.note !== "string") {
+		return { ok: false, chat: rawChat, reason: "invalid record: note must be a string" };
+	}
+	const rawNote = typeof rec.note === "string" ? rec.note : "";
+	if (rawNote.length > MAX_NOTE_LEN) {
+		return { ok: false, chat: rawChat, reason: `invalid record: note must be at most ${MAX_NOTE_LEN} chars` };
+	}
+	const note = clean(rawNote);
+	if (rec.op === "ask") return { ok: true, record: { chat: rawChat, op: "ask", key: rec.key, note, text } };
+	return { ok: true, record: { chat: rawChat, op: "fact", key: rec.key, kind: rec.kind as string, note, text } };
 }
 
 const CHAT_LINE = /^- (.*)  \[[^\]]*\]  id: (\S+)$/;
@@ -355,61 +249,39 @@ export function checkDigest(stdout: string, since: string, until: string): Diges
 		const err = mine.find((c) => !c.ok);
 		failed.set(name, gaps[0] ?? (err ? `teams_read failed: ${err.text.slice(0, 120)}` : mine.length ? `teams_read did not read since ${since} until ${until}` : "never read"));
 	}
-	// Each inbox write must be its bash call's one plain command, so its status is that write's result. A failed or
-	// mixed write counts unless later single-command calls ran every write it contained successfully (op, kind, key).
-	// Native inbox_* tools are not writes here: the agent's tool set no longer carries them (jobTools).
-	const writes = all.flatMap((c) => (c.name === "bash" ? [{ c, ok: c.ok, w: inboxWrite(String(c.args.command ?? ""), c.ok, c.text) }] : []));
-	const sameWrite = (w: Write, x: Write | "mixed" | undefined) => {
-		if (typeof x !== "object") return false;
-		const kindOk = w.op !== "fact" || x.kind === w.kind || !FACT_KINDS.includes(w.kind);
-		return x.op === w.op && x.key === w.key && kindOk;
-	};
-	const mixedParts = (command: string): Write[] | undefined => {
-		const chain = plainChain(command);
-		if (!chain || !chain.length) return undefined;
-		const parts: Write[] = [];
-		for (const words of chain) {
-			const cmd = inboxCommand(words);
-			if (cmd && (cmd.sub === "ask" || cmd.sub === "fact") && cmd.rest.length === 1 && cmd.rest[0] === "--help") continue;
-			const w = parsePlainWrite(words);
-			if (w) {
-				if (!w.key) return undefined;
-				parts.push(w);
-				continue;
-			}
-			// Only an explicit read-only `inbox` command (`inbox facts`, `inbox ls`, ...) or non-inbox command may sit
-			// alongside plain writes in a recoverable chain; any other `inbox` mention (wrapper, path, nested call) stays unrecoverable.
-			if (cmd && cmd.sub !== "ask" && cmd.sub !== "fact") continue;
-			if (words.some((tok) => /(?:^|\/)inbox$/.test(tok) || /\binbox\b/.test(tok))) return undefined;
-		}
-		return parts.length ? parts : undefined;
-	};
-	writes.forEach(({ c, ok, w }, i) => {
-		if (w === undefined) return;
-		if (w === "mixed") {
-			const parts = mixedParts(String(c.args.command ?? ""));
-			const unrecovered = parts?.filter((p) => !writes.slice(i + 1).some((later) => later.ok && sameWrite(p, later.w)));
-			if (parts && unrecovered && unrecovered.length === 0) return;
-			const reason = "an inbox write was not its bash call's one plain command; run one plain `inbox ask|fact` per bash call so each result can be checked";
-			const chats = [...new Set((unrecovered ?? []).map((p) => p.chat).filter((n) => n !== "unknown chat"))];
-			if (chats.length) {
-				for (const name of chats) failed.set(name, failed.get(name) ?? reason);
-			} else {
-				const chat = /--note\s+(?:"([^",]*)|'([^',]*)|([^\s,]+))/.exec(String(c.args.command ?? ""));
-				const name = (chat?.[1] ?? chat?.[2] ?? chat?.[3] ?? "").trim() || "unknown chat";
-				failed.set(name, failed.get(name) ?? reason);
-			}
-			return;
-		}
-		if (ok) return;
-		// The same write is the same op and key, and for a fact the same kind; a fact the CLI refused for a kind it does
-		// not know had no kind, so a corrected retry under a real kind counts.
-		if (w.key && writes.slice(i + 1).some((later) => later.ok && sameWrite(w, later.w))) return;
-		failed.set(w.chat, failed.get(w.chat) ?? `inbox write failed: ${c.text.slice(0, 120)}`);
-	});
 	const text = finalText(evs);
 	const receipt = parseReceipt(text);
+	const validated: DigestRecord[] = [];
+	for (const item of receipt.records) {
+		const res = validateRecord(item);
+		if (!res.ok) {
+			if (!failed.has(res.chat)) failed.set(res.chat, res.reason);
+		} else {
+			validated.push(res.record);
+		}
+	}
 	for (const f of receipt.failed) if (!failed.has(f.chat)) failed.set(f.chat, f.reason);
+	const records = validated.filter((r) => !failed.has(r.chat));
 	const summary = text.split("\n").slice(0, -1).join("\n").trim() || `read ${wanted.size} chat(s)`;
-	return { summary, failed: [...failed].map(([chat, reason]) => ({ chat, reason })) };
+	return { summary, records, failed: [...failed].map(([chat, reason]) => ({ chat, reason })) };
+}
+
+/** Write validated digest records in-process via `recordDirect` (`ask`) and `upsertFact` (`fact`); any error marks its chat failed. */
+export function applyDigestRecords(store: InboxStore, check: DigestCheck): FailedChat[] {
+	const failed = new Map(check.failed.map((f) => [f.chat, f.reason]));
+	const at = stamp();
+	for (const rec of check.records) {
+		if (failed.has(rec.chat)) continue;
+		try {
+			if (rec.op === "ask") {
+				recordDirect(store, "ask-wayne", "notify", rec.key, rec.text, "teams-digest", rec.note, "");
+			} else {
+				upsertFact(store, rec.kind, rec.key, rec.text, ["teams-digest", rec.note].filter(Boolean).join(" "), at);
+			}
+		} catch (e) {
+			const reason = e instanceof Error ? e.message : String(e);
+			failed.set(rec.chat, `inbox write failed: ${reason.slice(0, 120)}`);
+		}
+	}
+	return [...failed].map(([chat, reason]) => ({ chat, reason }));
 }
