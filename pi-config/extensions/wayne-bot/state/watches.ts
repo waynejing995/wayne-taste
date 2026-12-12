@@ -11,7 +11,7 @@ import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
 import { absorbPrAlerts, agentCardAction, agentCardSpec, agentKey, alertOwners, keptCardStatus, prAlertAction, prKey, type AgentCardAction } from "./auto-cards.ts";
-import { addSystemComment, agentCardFor, bindAgentCard, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type Card, type CardStatus } from "./board.ts";
+import { addSystemComment, agentCardFor, bindAgentCard, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type Card, type CardStatus } from "./board.ts";
 import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
 function readLegacyAgents(store: InboxStore): AgentEntry[] {
@@ -66,47 +66,47 @@ function openPrRefs(db: SqliteDb, bot: string, owner: string): string[] {
 }
 
 /** The agent card's rule inputs for `(bot, name)` as they stand now, and the action they decide. */
-interface AgentPlan {
+export interface AgentPlan {
 	stored: AgentEntry | undefined;
 	card: Card | undefined;
 	openPrs: number;
 	action: AgentCardAction;
 }
 
-function planAgentCard(db: SqliteDb, bot: string, name: string, entry?: AgentEntry | null): AgentPlan {
+export function planAgentCard(db: SqliteDb, bot: string, name: string, entry?: AgentEntry | null): AgentPlan {
 	const stored = entry !== undefined ? entry ?? undefined : readAgentEntry(db, bot, name);
 	const card = agentCardFor(db, bot, name);
 	const openPrs = openPrCount(db, bot, name);
 	return { stored, card, openPrs, action: agentCardAction(bot, stored, openPrs, card?.status) };
 }
 
-/** Writes the planned action to the card inside the caller's transaction; returns the card id it settled. A throw propagates. */
-function applyAgentAction(db: SqliteDb, bot: string, name: string, plan: AgentPlan): number | undefined {
+/** Writes the planned action to the card inside the caller's transaction; returns the upsert outcome or whether a close/lift changed status. A throw propagates. */
+export function applyAgentAction(db: SqliteDb, bot: string, name: string, plan: AgentPlan): { id: number; outcome: AutoCardOutcome } | boolean {
 	const { action, card, stored, openPrs } = plan;
 	if ("upsert" in action) {
-		if (!card) return upsertAutoCard(db, bot, action.upsert).id;
+		if (!card) return upsertAutoCard(db, bot, action.upsert);
 		if (card.sourceKey === agentKey(bot, name)) {
 			// A bound card already tracks this agent: the upsert must not open a second card under the agent key.
 			const holder = db.prepare("SELECT id FROM board_cards WHERE owner = ? AND agent_name = ? AND id != ? AND status IN ('open', 'working', 'waiting') AND (source_key IS NULL OR source_key NOT LIKE 'pr:%')").get(bot, name, card.id);
-			if (holder) return card.id;
-			return upsertAutoCard(db, bot, action.upsert).id;
+			if (holder) return { id: card.id, outcome: "kept" };
+			return upsertAutoCard(db, bot, action.upsert);
 		}
 		const since = stored?.since;
 		if ((card.status === "open" && action.upsert.status === "working") || (card.status === "done" && since !== undefined && since !== card.sourceEventKey)) {
-			setAgentCardStatus(db, bot, card.id, "working");
+			return { id: card.id, outcome: setAgentCardStatus(db, bot, card.id, "working") ? "reopened" : "kept" };
 		}
-		return card.id;
+		return { id: card.id, outcome: "kept" };
 	}
 	if ("close" in action && card) {
-		if (card.sourceKey === agentKey(bot, name) || card.sourceKey?.startsWith("agent:")) closeAutoCard(db, bot, card.sourceKey);
-		else setAgentCardStatus(db, bot, card.id, "done");
+		if (card.sourceKey === agentKey(bot, name) || card.sourceKey?.startsWith("agent:")) return closeAutoCard(db, bot, card.sourceKey);
+		return setAgentCardStatus(db, bot, card.id, "done");
 	} else if (card) {
 		// The kept/reopened rule in one place: an open PR holds the card at working (done or open alike — a PR watched
 		// after the gone guard reverted the card re-opens the done gate); a reopen reverts the working card to open [I12].
 		const lift = keptCardStatus(action, openPrs, card.status);
-		if (lift !== undefined && lift !== card.status) setAgentCardStatus(db, bot, card.id, lift);
+		if (lift !== undefined && lift !== card.status) return setAgentCardStatus(db, bot, card.id, lift);
 	}
-	return card?.id;
+	return false;
 }
 
 /**
@@ -133,7 +133,7 @@ export function settleAgentCard(db: SqliteDb, bot: string, name: string, opts: {
 	}
 	const after = agentCardFor(db, bot, name);
 	if (after) return { cardId: after.id, status: after.status };
-	return applied !== undefined ? { cardId: applied } : {};
+	return typeof applied === "object" ? { cardId: applied.id } : {};
 }
 
 function readAgentEntry(db: SqliteDb, bot: string, name: string): AgentEntry | undefined {
@@ -440,6 +440,7 @@ export function watchPr(store: InboxStore, repo: string, number: number, owner: 
 	if (!Object.keys(loadRules(store).github ?? {}).includes(repo)) throw new InboxError(`${repo} is not a github place in rules.yaml; add it there first`);
 	inboxErrors(() =>
 		withBotWrite(store, (db) => {
+			const prevOwner = openWatchOwner(db, store.slug, repo, number);
 			db.prepare(
 				`INSERT INTO pr_watches (bot_slug, repo, number, owner, note, added_at) VALUES (?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(bot_slug, repo, number) DO UPDATE SET owner = excluded.owner, note = excluded.note, added_at = excluded.added_at, closed_at = NULL, close_reason = NULL`,
@@ -447,6 +448,7 @@ export function watchPr(store: InboxStore, repo: string, number: number, owner: 
 			withCardSavepoint(db, "pr-watch", () => addSystemComment(db, store.slug, agentCardFor(db, store.slug, who)?.sourceKey ?? agentKey(store.slug, who), `watching PR ${repo}#${number}`));
 			// A PR watched after the agent closed re-opens the done gate: the card stays while this PR is open.
 			settleAgentCard(db, store.slug, who, {});
+			if (prevOwner !== undefined && prevOwner !== who) settleAgentCard(db, store.slug, prevOwner, {});
 		}),
 	);
 }
@@ -536,6 +538,11 @@ export function liveAlertOwners(db: SqliteDb, repo: string, n: number): Array<{ 
 	});
 }
 
+/** Whether any bot still has an open watch for `(repo, number)`. */
+export function hasOpenPrWatch(db: SqliteDb, repo: string, number: number): boolean {
+	return db.prepare("SELECT 1 FROM pr_watches WHERE repo = ? AND number = ? AND closed_at IS NULL LIMIT 1").get(repo, number) !== undefined;
+}
+
 /**
  * Cache fetched PR snapshot fields onto existing `pr_watches` rows (open or closed). Never inserts. Each snapshot
  * that matched a watch then applies the PR card rule to the PR's shown row — the row `prSnapshotFor` selects
@@ -567,6 +574,7 @@ export function syncPrSnapshots(store: InboxStore, repo: string, snaps: PrSnapsh
 						alertOwners(db, repo, s.number),
 					);
 					if ("close" in action) closeAutoCard(db, shown.botSlug, prKey(repo, s.number), undefined, action.close);
+					else if (!hasOpenPrWatch(db, repo, s.number)) return;
 					else if ("absorb" in action) absorbPrAlerts(db, action.absorb);
 					else upsertAutoCard(db, shown.botSlug, action.upsert);
 				});

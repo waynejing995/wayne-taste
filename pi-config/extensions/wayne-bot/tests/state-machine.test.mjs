@@ -34,9 +34,9 @@ const { readObserved } = await jiti.import("../inbox/cli/observed.ts");
 const { probeAgents } = await jiti.import("../inbox/cli/probe.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { agentCardAction, reconcileAutoCards, threadKey } = await jiti.import("../state/auto-cards.ts");
-const { agentCardFor, createCard, inImmediate, openBoard, pendingWakes, showCard, upsertAutoCard } = await jiti.import("../state/board.ts");
+const { agentCardFor, bindAgentCard, createCard, inImmediate, openBoard, pendingWakes, showCard, upsertAutoCard } = await jiti.import("../state/board.ts");
 const watches = await jiti.import("../state/watches.ts");
-const { bindCardToAgent, listAgentWatches, putAgentWatch, syncPrSnapshots, unwatchPr, watchPr } = watches;
+const { bindCardToAgent, listAgentWatches, putAgentWatch, removeAgentWatch, syncPrSnapshots, unwatchPr, watchPr } = watches;
 
 const REPO = "o/r";
 const RULES = [
@@ -614,6 +614,64 @@ try {
 				}
 			}
 		}
+	});
+
+	await check("D: watchPr changing owner of an existing watch settles both the previous and new owner", async (store) => {
+		await addAgent(store, { name: "a", mux: "tern", pane: "1", goal: "Old owner" }, async () => aliveProbe(T0));
+		watchPr(store, REPO, 1, "a");
+		await closeAgent(store, "a", { ack: "none", note: "closing" }, async () => aliveProbe(T0, { waiting: true }));
+		strictEqual(agentCard(store, "a").status, "working", "open PR keeps closing owner a working");
+
+		await addAgent(store, { name: "b", mux: "tern", pane: "2", goal: "New owner" }, async () => aliveProbe(T0));
+		const probeAt = T0 + 60;
+		await probeAgents(store, { stallMin: 30, digestMin: 30, noDigest: true, now: () => probeAt * 1000, probe: async () => deadProbe(probeAt, { rstatus: "" }) });
+		strictEqual(agentCard(store, "b").status, "open", "gone owner b with 0 PRs is open");
+
+		// Transfer PR 1 from a to b: a loses its last PR -> done; b gains an open PR -> working.
+		watchPr(store, REPO, 1, "b");
+		strictEqual(agentCard(store, "a").status, "done", "previous owner a settled to done");
+		strictEqual(agentCard(store, "b").status, "working", "new owner b lifted to working");
+	});
+
+	await check("E: bound card that went done keeps its agent: watchPr lifts it and merge comment lands on it", async (store) => {
+		const db = boardDb(store, true);
+		let cardId;
+		try {
+			cardId = upsertAutoCard(db, "alfred", {
+				sourceKey: threadKey("c1", "r1"),
+				eventKey: "r1",
+				title: "Bound thread",
+				kind: "work",
+				status: "open",
+				owner: "alfred",
+			}).id;
+			inImmediate(db, () => bindAgentCard(db, "alfred", cardId, "alfred", "n", { activate: false }));
+		} finally {
+			db.close();
+		}
+
+		await addAgent(store, { name: "n", mux: "tern", pane: "1", goal: "Bound thread" }, async () => aliveProbe(T0));
+		strictEqual(agentCard(store, "n")?.status, "working");
+		strictEqual(removeAgentWatch(store, "n"), true);
+		strictEqual(agentCard(store, "n")?.id, cardId, "agentCardFor still resolves the done bound card");
+		strictEqual(agentCard(store, "n")?.status, "done");
+
+		watchPr(store, REPO, 9, "n");
+		const afterWatch = agentCard(store, "n");
+		strictEqual(afterWatch?.id, cardId);
+		strictEqual(afterWatch?.status, "working", "watchPr lifts done bound card back to working");
+		ok(commentsOf(store, cardId).some((c) => c.body === "watching PR o/r#9"), "watching PR comment landed on bound card");
+
+		// Even if the bound card is done when the PR merges, the merge comment still lands on it.
+		removeAgentWatch(store, "n");
+		const db2 = boardDb(store, true);
+		try {
+			db2.prepare("UPDATE board_cards SET status = 'done' WHERE id = ?").run(cardId);
+		} finally {
+			db2.close();
+		}
+		syncPrSnapshots(store, REPO, [{ number: 9, prState: "MERGED", ciState: "SUCCESS", reviewVerdict: "clean", headSha: "h1" }]);
+		ok(commentsOf(store, cardId).some((c) => c.body === "PR o/r#9 merged"), "merge comment landed on done bound card");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

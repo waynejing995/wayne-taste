@@ -448,13 +448,13 @@ function cardById(db: TxDb, id: number): Card {
 /** A `pr:` alert carries the PR owner's name; it is not the card that tracks the agent. */
 const NOT_PR_ALERT = "(source_key IS NULL OR source_key NOT LIKE 'pr:%')";
 
-/** The card tracking `(bot, name)`: `source_key = agent:<bot>:<name>`, else the newest live card with `owner = bot AND agent_name = name`, never a `pr:` alert. */
+/** The card tracking `(bot, name)`: `source_key = agent:<bot>:<name>`, else the newest non-dismissed card with `owner = bot AND agent_name = name`, never a `pr:` alert (live cards first, then done). */
 export function agentCardFor(db: TxDb, bot: string, name: string): Card | undefined {
 	const byKey = cardBySource(db, `agent:${bot}:${name}`);
 	if (byKey) return byKey;
 	const row = db
 		.prepare(
-			`SELECT ${CARD_COLUMNS} FROM board_cards WHERE owner = ? AND agent_name = ? AND status IN ('open', 'working', 'waiting') AND ${NOT_PR_ALERT} ORDER BY updated_at DESC, id DESC LIMIT 1`,
+			`SELECT ${CARD_COLUMNS} FROM board_cards WHERE owner = ? AND agent_name = ? AND status != 'dismissed' AND ${NOT_PR_ALERT} ORDER BY status IN ('open', 'working', 'waiting') DESC, updated_at DESC, id DESC LIMIT 1`,
 		)
 		.get(bot, name) as Row | undefined | null;
 	return row ? rowToCard(row) : undefined;
@@ -463,9 +463,21 @@ export function agentCardFor(db: TxDb, bot: string, name: string): Card | undefi
 function requireBindableCard(db: TxDb, cardId: number, bot: string, name: string): Card {
 	const card = cardById(db, cardId);
 	if (card.status === "dismissed") throw new BoardError(`card #${cardId} is dismissed`);
+	if (card.sourceKey !== null && card.sourceKey.startsWith("pr:")) {
+		throw new BoardError(`card #${cardId} is a PR alert (${card.sourceKey})`);
+	}
 	const key = `agent:${bot}:${name}`;
 	if (card.sourceKey !== null && card.sourceKey.startsWith("agent:") && card.sourceKey !== key) {
 		throw new BoardError(`card #${cardId} already tracks ${card.sourceKey}`);
+	}
+	if (card.owner !== null && card.agentName !== null && (card.owner !== bot || card.agentName !== name)) {
+		const watch = db.prepare("SELECT body FROM agent_watches WHERE bot_slug = ? AND name = ?").get(card.owner, card.agentName) as Row | undefined | null;
+		if (watch) {
+			const entry = JSON.parse(String(watch.body)) as { closing?: unknown; gone?: unknown };
+			if (!entry.closing && !entry.gone) {
+				throw new BoardError(`card #${cardId} is bound to live agent ${card.owner}:${card.agentName}`);
+			}
+		}
 	}
 	return card;
 }

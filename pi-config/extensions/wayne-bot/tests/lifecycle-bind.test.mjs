@@ -34,8 +34,9 @@ const { InboxError } = await jiti.import("../inbox/cli/ledger.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { board } = await jiti.import("../board/cli.ts");
 const { readLive } = await jiti.import("../state/rows.ts");
-const { openBoard, createCard, updateCard, bindAgentCard, showCard, agentCardFor, listCards } = await jiti.import("../state/board.ts");
-const { putAgentWatch, watchPr, syncPrSnapshots } = await jiti.import("../state/watches.ts");
+const { openBoard, createCard, updateCard, bindAgentCard, checkBindable, showCard, agentCardFor, listCards, upsertAutoCard, inImmediate, BoardError } = await jiti.import("../state/board.ts");
+const { prKey, threadKey } = await jiti.import("../state/auto-cards.ts");
+const { putAgentWatch, removeAgentWatch, watchPr, syncPrSnapshots } = await jiti.import("../state/watches.ts");
 
 const BOTS = new Set(["alfred", "other"]);
 
@@ -379,6 +380,94 @@ try {
 		const r = spawnSync(join(pkg, "bin", "board"), ["wait", "99"], { encoding: "utf8", env: process.env });
 		strictEqual(r.status, 1, r.stdout);
 		ok(r.stderr.startsWith("Error: no card #99"), r.stderr);
+	});
+
+	await check("H: requireBindableCard/checkBindable refuses pr: cards", async (store, dir) => {
+		const prCardId = withBoard(store, (db) =>
+			upsertAutoCard(db, "alfred", { sourceKey: prKey("o/r", 1), eventKey: "failing@h1", title: "o/r#1: CI failing", kind: "alert", status: "open", owner: "alfred", prRef: "o/r#1" }).id,
+		);
+		withBoard(store, (db) => {
+			let err;
+			try {
+				checkBindable(db, prCardId, "alfred", "n");
+			} catch (e) {
+				err = e;
+			}
+			ok(err instanceof BoardError, `expected BoardError, got ${err}`);
+		});
+		const { calls, deps } = fakeDeps(store);
+		await rejects(dispatch(store, opts(dir, { name: "n", card: prCardId }), deps), (e) => e instanceof InboxError);
+		strictEqual(calls.exec.length, 0);
+		await rejects(board(["update", String(prCardId), "--agent", "n", "--author", "alfred"]), BoardError);
+		strictEqual(cardRow(store, prCardId).agentName, null);
+	});
+
+	await check("I: checkBindable refuses taking a card bound to another live watch; allowed when closing, gone, or absent", async (store) => {
+		const threadId = withBoard(store, (db) => {
+			const id = upsertAutoCard(db, "alfred", { sourceKey: threadKey("c1", "r1"), eventKey: "r1", title: "Thread", kind: "work", status: "open", owner: "alfred" }).id;
+			inImmediate(db, () => bindAgentCard(db, "alfred", id, "alfred", "a", { activate: false }));
+			return id;
+		});
+		putAgentWatch(store, { name: "a", mux: "tern", host: "local", pane: "1", since: "2026-12-11 09:00:00" });
+
+		await rejects(board(["update", String(threadId), "--agent", "b", "--author", "alfred"]), BoardError);
+		withBoard(store, (db) => {
+			let err;
+			try {
+				checkBindable(db, threadId, "alfred", "b");
+			} catch (e) {
+				err = e;
+			}
+			ok(err instanceof BoardError, `live owner refuses rebind, got ${err}`);
+		});
+		strictEqual(cardRow(store, threadId).agentName, "a");
+
+		// Gone watch allows re-dispatch to b.
+		putAgentWatch(store, { name: "a", mux: "tern", host: "local", pane: "1", since: "2026-12-11 09:00:00", gone: { at: "2026-12-11 09:05:00" } });
+		withBoard(store, (db) => checkBindable(db, threadId, "alfred", "b"));
+
+		// Closing watch allows re-dispatch to b.
+		putAgentWatch(store, { name: "a", mux: "tern", host: "local", pane: "1", since: "2026-12-11 09:00:00", closing: { at: "t", ack: "none", note: "k" } });
+		withBoard(store, (db) => checkBindable(db, threadId, "alfred", "b"));
+		await board(["update", String(threadId), "--agent", "b", "--author", "alfred"]);
+		strictEqual(cardRow(store, threadId).agentName, "b");
+
+		// Absent watch allows re-dispatch to c.
+		await board(["update", String(threadId), "--agent", "c", "--author", "alfred"]);
+		strictEqual(cardRow(store, threadId).agentName, "c");
+	});
+
+	await check("J: board update --agent supersedes a prior bound teams-thread holder", async (store) => {
+		const threadId = withBoard(store, (db) => {
+			const id = upsertAutoCard(db, "alfred", { sourceKey: threadKey("c2", "r2"), eventKey: "r2", title: "Thread", kind: "work", status: "open", owner: "alfred" }).id;
+			inImmediate(db, () => bindAgentCard(db, "alfred", id, "alfred", "n", { activate: true }));
+			return id;
+		});
+		const manual = addCard(store, "Replacement");
+		const out = await board(["update", String(manual.id), "--agent", "n", "--author", "alfred"]);
+		ok(out.includes(`superseded #${threadId}`), out);
+		strictEqual(cardRow(store, threadId).status, "dismissed");
+		strictEqual(cardRow(store, manual.id).agentName, "n");
+	});
+
+	await check("K: board show lists prs block for non-agent-keyed bound cards using owner + agentName, never for pr: cards", async (store) => {
+		writeFileSync(store.file("rules.yaml"), "github:\n  o/r:\n    - when: { event: merged }\n      action: log\n      tag: pr-merged\n");
+		const threadId = withBoard(store, (db) => {
+			const id = upsertAutoCard(db, "alfred", { sourceKey: threadKey("c3", "r3"), eventKey: "r3", title: "Thread PRs", kind: "work", status: "open", owner: "alfred" }).id;
+			inImmediate(db, () => bindAgentCard(db, "alfred", id, "alfred", "n", { activate: true }));
+			return id;
+		});
+		watchPr(store, "o/r", 11, "n");
+		const lines = (await board(["show", String(threadId)])).split("\n");
+		const at = lines.indexOf("prs:");
+		ok(at >= 0, lines.join("\n"));
+		strictEqual(lines[at + 1], "  o/r#11 open -");
+
+		const prAlertId = withBoard(store, (db) =>
+			upsertAutoCard(db, "alfred", { sourceKey: prKey("o/r", 11), eventKey: "failing@h1", title: "o/r#11: CI failing", kind: "alert", status: "open", owner: "alfred", agentName: "n", prRef: "o/r#11" }).id,
+		);
+		const prOut = await board(["show", String(prAlertId)]);
+		ok(!prOut.includes("prs:"), `pr: card must not show agent prs block:\n${prOut}`);
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

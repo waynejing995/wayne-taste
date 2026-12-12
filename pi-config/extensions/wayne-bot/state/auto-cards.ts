@@ -8,9 +8,9 @@ import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { InboxError, type Row } from "../inbox/cli/ledger.ts";
 import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
-import { addSystemComment, agentCardFor, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
+import { addSystemComment, agentCardFor, closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
 import { SCHEMA_VERSION, withRead, withWrite, type SqliteDb } from "./db.ts";
-import { liveAlertOwners, openPrCount } from "./watches.ts";
+import { applyAgentAction, hasOpenPrWatch, liveAlertOwners, openPrCount, planAgentCard } from "./watches.ts";
 import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 
 /** One inbox row's card: `inbox-row:<bot>:<id>`, live and archived rows alike. */
@@ -297,16 +297,16 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			const entry = JSON.parse(String(row.body)) as AgentEntry;
 			const key = agentKey(bot, name);
 			watched.add(key);
-			const openPrs = openPrCount(db, bot, name);
-			// The card every agent-card write resolves — `agentCardFor`, so a bound card follows the same rule as the keyed one.
-			const card = agentCardFor(db, bot, name);
-			const action = agentCardAction(bot, entry, openPrs, card?.status);
-			if ("upsert" in action) plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, bot, action.upsert) });
-			else if ("close" in action) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
+			const plan = planAgentCard(db, bot, name, entry);
+			const cardKey = plan.card?.sourceKey ?? key;
+			if ("upsert" in plan.action) plans.push({ op: "upsert", key: cardKey, apply: (tx) => applyAgentAction(tx as SqliteDb, bot, name, plan) });
+			else if ("close" in plan.action) plans.push({ op: "close", key: cardKey, apply: (tx) => applyAgentAction(tx as SqliteDb, bot, name, plan) });
 			else {
 				// The same kept/reopened rule the watch writes apply [I12]: a gone or closing/absent watch's open PR holds the card at working.
-				const lift = keptCardStatus(action, openPrs, card?.status);
-				if (card && lift !== undefined && lift !== card.status) plans.push({ op: "lift", key, apply: (tx) => setAgentCardStatus(tx, bot, card.id, lift) });
+				const lift = keptCardStatus(plan.action, plan.openPrs, plan.card?.status);
+				if (plan.card && lift !== undefined && lift !== plan.card.status) {
+					plans.push({ op: "lift", key: cardKey, apply: (tx) => applyAgentAction(tx as SqliteDb, bot, name, plan) });
+				}
 			}
 		}
 		// A pre-v3 file has no `source_key` column and no keyed cards, so no card is stale and no owner's card can be live [F1].
@@ -337,6 +337,7 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			);
 			const key = prKey(repo, number);
 			if ("close" in action) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, snap.botSlug, key, undefined, action.close) });
+			else if (!hasOpenPrWatch(db, repo, number)) continue;
 			else if ("absorb" in action) plans.push({ op: "upsert", key, apply: (tx) => absorbPrAlerts(tx, action.absorb) });
 			else plans.push({ op: "upsert", key, apply: (tx) => upsertAutoCard(tx, snap.botSlug, action.upsert) });
 		}

@@ -27,7 +27,7 @@ delete process.env.WAYNE_BOT_INBOX;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { applyInbound, drainInbound, reconcileAutoCards, threadKey } = await jiti.import("../state/auto-cards.ts");
-const { openBoard, listCards, upsertAutoCard, closeAutoCard, createCard, updateCard } = await jiti.import("../state/board.ts");
+const { openBoard, listCards, upsertAutoCard, closeAutoCard, createCard, updateCard, bindAgentCard } = await jiti.import("../state/board.ts");
 const { MIGRATE_V2, SCHEMA_V1, openState, stateDbPath, withWrite } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 
@@ -531,6 +531,38 @@ try {
 		strictEqual(cards.length, 1);
 		strictEqual(cards[0].sourceKey, threadKey("c1", "r1"));
 		deepStrictEqual(drainInbound(root), [], "nothing left to drain");
+	});
+
+	await check("A: reconcile with a bound teams-thread card keeps one card and stays working (no duplicate agent: card)", () => {
+		const root = join(tmp, "fix-a");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+		insertWatch(root, "alfred", { name: "n", mux: "tern", host: "local", pane: "1", goal: "Thread work", since: "2026-01-01T00:00:00Z" }, 0);
+		insertWatch(root, "alfred", { name: "m", mux: "tern", host: "local", pane: "2", goal: "Open lift", since: "2026-01-01T00:00:00Z" }, 1);
+		insertWatch(root, "alfred", { name: "c", mux: "tern", host: "local", pane: "3", goal: "Closing bound", since: "2026-01-01T00:00:00Z", closing: { at: "t", ack: "a", note: "k" } }, 2);
+
+		const db = openBoard({ root, busyTimeoutMs: 5000, create: true });
+		let idN;
+		let idM;
+		let idC;
+		try {
+			idN = upsertAutoCard(db, "alfred", { sourceKey: threadKey("c1", "r1"), eventKey: "r1", title: "Thread N", kind: "work", status: "open", owner: "alfred" }).id;
+			bindAgentCard(db, "alfred", idN, "alfred", "n", { activate: true });
+			idM = upsertAutoCard(db, "alfred", { sourceKey: threadKey("c2", "r2"), eventKey: "r2", title: "Thread M", kind: "work", status: "open", owner: "alfred" }).id;
+			bindAgentCard(db, "alfred", idM, "alfred", "m", { activate: false });
+			idC = upsertAutoCard(db, "alfred", { sourceKey: threadKey("c3", "r3"), eventKey: "r3", title: "Thread C", kind: "work", status: "open", owner: "alfred" }).id;
+			bindAgentCard(db, "alfred", idC, "alfred", "c", { activate: true });
+		} finally {
+			db.close();
+		}
+
+		const did = reconcileAutoCards(root, { dryRun: false });
+		const cards = cardsOf(root);
+		strictEqual(cards.length, 3, `expected 3 cards, got ${cards.map((x) => x.sourceKey).join(", ")} (lines: ${did.join("; ")})`);
+		strictEqual(cards.find((x) => x.id === idN)?.status, "working");
+		strictEqual(cards.find((x) => x.id === idM)?.status, "working", "bound open card with live watch lifts to working");
+		strictEqual(cards.find((x) => x.id === idC)?.status, "done", "bound working card with closing watch closes to done");
+		deepStrictEqual(reconcileAutoCards(root, { dryRun: false }), [], "second reconcile is a no-op");
 	});
 
 	await check("U36: reconcile steps keep the auto-card invariants (40 runs)", () => {

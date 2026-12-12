@@ -230,14 +230,9 @@ function list(p: Parsed): string {
 	}
 }
 
-function agentPrLines(sourceKey: string | null): string[] {
-	if (!sourceKey?.startsWith("agent:")) return [];
-	const rest = sourceKey.slice("agent:".length);
-	const sep = rest.indexOf(":");
-	if (sep <= 0 || sep === rest.length - 1) return [];
-	const bot = rest.slice(0, sep);
-	const name = rest.slice(sep + 1);
-	const watches = ownerPrWatches(storeForBot(findBot(bot)), name);
+function agentPrLines(owner: string | null, agentName: string | null, sourceKey: string | null): string[] {
+	if (sourceKey?.startsWith("pr:") || owner === null || agentName === null) return [];
+	const watches = ownerPrWatches(storeForBot(findBot(owner)), agentName);
 	return watches.length
 		? ["prs:", ...watches.map((w) => `  ${w.repo}#${w.number} ${w.closed_at === null ? "open" : (w.close_reason ?? "closed")} ${w.pr_state ?? "-"}`)]
 		: ["prs: none"];
@@ -258,7 +253,7 @@ function show(p: Parsed): string {
 			`links: ${card.links.join(", ") || "-"}`,
 			`summary: ${card.summary || "-"}`,
 			agentLine(card.agentName, agent),
-			...agentPrLines(card.sourceKey),
+			...agentPrLines(card.owner, card.agentName, card.sourceKey),
 			prLine(card.prRef, pr),
 			...(card.sourceKey === null ? [] : [`source: ${card.sourceKey}`]),
 			`created ${card.createdAt} by ${card.createdBy}`,
@@ -277,6 +272,7 @@ function show(p: Parsed): string {
 function update(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 	const id = cardId(p.args[0]);
 	const agentOpt = opt(p, "agent");
+	const bindable = agentOpt !== undefined && agentOpt !== "";
 	const input = {
 		title: opt(p, "title"),
 		status: statusOf(opt(p, "status")),
@@ -285,7 +281,7 @@ function update(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 		links: linksOf(p),
 		summary: opt(p, "summary"),
 		kind: kindOf(opt(p, "kind")),
-		agentName: agentOpt,
+		agentName: bindable ? undefined : agentOpt,
 		prRef: opt(p, "pr"),
 	};
 	return commitMulti(
@@ -295,9 +291,13 @@ function update(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 				const change = updateCardTx(db, bots, author, id, input);
 				const heads = [`updated #${change.result.id}`];
 				const owner = change.result.owner;
-				if (agentOpt !== undefined && agentOpt !== "" && owner !== null && bots.has(owner)) {
-					const bound = bindCardToAgent(db, author, id, owner, agentOpt);
-					heads.push(`bound #${id} to agent:${owner}:${agentOpt} (${bound.status})${bound.superseded !== undefined ? `, superseded #${bound.superseded}` : ""}`);
+				if (bindable) {
+					if (owner !== null && bots.has(owner)) {
+						const bound = bindCardToAgent(db, author, id, owner, agentOpt);
+						heads.push(`bound #${id} to agent:${owner}:${agentOpt} (${bound.status})${bound.superseded !== undefined ? `, superseded #${bound.superseded}` : ""}`);
+					} else {
+						updateCardTx(db, bots, author, id, { agentName: agentOpt });
+					}
 				}
 				return { heads, changes: [change] };
 			}),

@@ -23,7 +23,7 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { agentCardFor, closeAutoCard, listCards, openBoard, pendingWakes, setAgentCardStatus, showCard, updateCard } = await jiti.import("../state/board.ts");
 const { agentKey, prKey, reconcileAutoCards } = await jiti.import("../state/auto-cards.ts");
-const { putAgentWatch, syncPrSnapshots, watchPr } = await jiti.import("../state/watches.ts");
+const { putAgentWatch, syncPrSnapshots, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
 
 const REPO = "o/r";
 const BOT = "alfred";
@@ -211,6 +211,28 @@ try {
 		reconcileAutoCards(store.root, { dryRun: false });
 		strictEqual(prCard(store, 7).id, opened.id, "the live pr card row is kept");
 		deepStrictEqual(absorbed(store), [], "the live pr card takes the update, no comment");
+	});
+
+	await check("C: after unwatchPr closes the pr: card, a later failing snapshot on a new head or reconcile never reopens or absorbs it", async (store) => {
+		watchPr(store, REPO, 7, OWNER);
+		sync(store, [snap(7, { ciState: "FAILURE", headSha: "h1" })]);
+		strictEqual(prCard(store, 7)?.status, "open");
+
+		unwatchPr(store, REPO, 7);
+		strictEqual(prCard(store, 7)?.status, "done");
+
+		sync(store, [snap(7, { ciState: "FAILURE", headSha: "h2" })]);
+		strictEqual(prCard(store, 7)?.status, "done", "later failing snapshot on new head must not reopen unwatched PR card");
+
+		reconcileAutoCards(store.root, { dryRun: false });
+		strictEqual(prCard(store, 7)?.status, "done", "reconcile must not reopen unwatched PR card");
+
+		// Even with a live owner card, an unwatched PR must not absorb alerts either.
+		liveWatch(store);
+		sync(store, [snap(7, { reviewVerdict: "critical", ciState: "FAILURE", headSha: "h3" })]);
+		reconcileAutoCards(store.root, { dryRun: false });
+		strictEqual(prCard(store, 7)?.status, "done");
+		deepStrictEqual(absorbed(store), [], "unwatched PR must not absorb onto owner card");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
