@@ -68,7 +68,6 @@ function openPrRefs(db: SqliteDb, bot: string, owner: string): string[] {
 
 /** The agent card's rule inputs for `(bot, name)` as they stand now, and the action they decide. */
 export interface AgentPlan {
-	stored: AgentEntry | undefined;
 	card: Card | undefined;
 	openPrs: number;
 	action: AgentCardAction;
@@ -78,7 +77,7 @@ export function planAgentCard(db: SqliteDb, bot: string, name: string, entry?: A
 	const stored = entry !== undefined ? entry ?? undefined : readAgentEntry(db, bot, name);
 	const card = agentCardFor(db, bot, name);
 	const openPrs = openPrCount(db, bot, name);
-	return { stored, card, openPrs, action: agentCardAction(bot, stored, openPrs, card?.status) };
+	return { card, openPrs, action: agentCardAction(bot, stored, openPrs, card?.status) };
 }
 
 /** Writes the planned action to the card inside the caller's transaction; returns the upsert outcome or whether a close/lift changed status. A throw propagates. */

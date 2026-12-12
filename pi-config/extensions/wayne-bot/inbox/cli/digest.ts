@@ -291,7 +291,7 @@ export function checkDigest(stdout: string, since: string, until: string): Diges
 
 /** Write validated digest records in-process via `recordDirect` (`ask`) and `upsertFact` (`fact`); any error marks its chat failed. */
 export function applyDigestRecords(store: InboxStore, check: DigestCheck): FailedChat[] {
-	const failed = new Map(check.failed.map((f) => [f.chat, f.reason]));
+	const failed = new Map(check.failed.map((f) => [f.chat, f]));
 	const failedIds = new Set(check.failed.flatMap((f) => (f.chatId ? [f.chatId] : [])));
 	const at = stamp();
 	for (const rec of check.records) {
@@ -304,9 +304,9 @@ export function applyDigestRecords(store: InboxStore, check: DigestCheck): Faile
 			}
 		} catch (e) {
 			const reason = e instanceof Error ? e.message : String(e);
-			failed.set(rec.chat, `inbox write failed: ${reason.slice(0, 120)}`);
+			failed.set(rec.chat, { chat: rec.chat, chatId: rec.chatId, reason: `inbox write failed: ${reason.slice(0, 120)}` });
 			failedIds.add(rec.chatId);
 		}
 	}
-	return [...failed].map(([chat, reason]) => ({ chat, reason }));
+	return [...failed.values()];
 }
