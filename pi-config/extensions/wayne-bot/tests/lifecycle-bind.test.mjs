@@ -469,6 +469,28 @@ try {
 		const prOut = await board(["show", String(prAlertId)]);
 		ok(!prOut.includes("prs:"), `pr: card must not show agent prs block:\n${prOut}`);
 	});
+
+	// R2-3: board show must not resolve PRs from the card's mutable owner. An `agent:<bot>:<name>` card resolves
+	// its PRs from the key; a bound card resolves from owner + agentName only when the owner is a bot slug;
+	// otherwise there is no prs block, and a non-bot owner must not make `findBot` throw.
+	await check("R2-3: a reassigned agent:-keyed card shows the agent's PRs, not the new owner's", async (store) => {
+		writeFileSync(store.file("rules.yaml"), "github:\n  o/r:\n    - when: { event: merged }\n      action: log\n      tag: pr-merged\n");
+		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since: "2026-12-11 09:00:00" });
+		watchPr(store, "o/r", 4, "n");
+		const id = withBoard(store, (db) => agentCardFor(db, "alfred", "n").id);
+		withBoard(store, (db) => updateCard(db, BOTS, "alfred", id, { owner: "other" }));
+		const lines = (await board(["show", String(id)])).split("\n");
+		const at = lines.indexOf("prs:");
+		ok(at >= 0, lines.join("\n"));
+		strictEqual(lines[at + 1], "  o/r#4 open -");
+	});
+
+	await check("R2-3: a card whose owner is not a bot shows without a prs block and does not throw", async (store) => {
+		const plain = addCard(store, "Human owned", { agentName: "n", owner: null });
+		const out = await board(["show", String(plain.id)]);
+		ok(out.includes("owner: -"), out);
+		ok(!out.includes("prs:"), out);
+	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

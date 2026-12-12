@@ -146,6 +146,8 @@ try {
 						putAgentWatch(store, entryOf(op.name, `s${slot.since}`));
 					} else if (op.t === "watch") {
 						watchPr(store, REPO, op.pr, op.name);
+						// A PR has one owner per bot: watching it moves it from any other name, which loses its open PR.
+						for (const other of NAMES) if (other !== op.name) model[op.bot][other].prs.delete(op.pr);
 						slot.prs.add(op.pr);
 						// A PR watched after the agent closed keeps the card, so the done expectation lifts.
 						if (slot.phase !== "live") slot.open = false;
@@ -318,8 +320,9 @@ function readOf(root, bot) {
 		const watches = db.prepare(`SELECT bot_slug, name, body FROM agent_watches${where} ORDER BY bot_slug, name`).all(...(bot ? [bot] : []));
 		const prs = db.prepare(`SELECT bot_slug, owner, number, closed_at FROM pr_watches${where}`).all(...(bot ? [bot] : []));
 		const cards = db
-			.prepare(`SELECT source_key, status, owner, agent_name FROM board_cards WHERE source_key LIKE 'agent:%'${bot ? " AND owner = ?" : ""} ORDER BY source_key`)
-			.all(...(bot ? [bot] : []));
+			.prepare(`SELECT id, source_key, status, owner, agent_name FROM board_cards WHERE source_key LIKE 'agent:%'${bot ? " AND owner = ?" : ""} ORDER BY source_key`)
+			.all(...(bot ? [bot] : []))
+			.map((c) => ({ ...c, id: Number(c.id) }));
 		const comments = db.prepare("SELECT body FROM board_comments WHERE body LIKE 'PR % merged'").all();
 		const all = db.prepare("SELECT id, source_key, status, owner, agent_name FROM board_cards").all().map((c) => ({ ...c, id: Number(c.id) }));
 		const allComments = db.prepare("SELECT author, body FROM board_comments").all();
@@ -351,7 +354,8 @@ function assertInvariants(state, model, merged, op, ctx) {
 			const slot = model[bot][name];
 			const card = byKey.get(agentKey(bot, name));
 			if (!card || card.status === "dismissed") continue;
-			const expectDone = (slot.phase === "closing" || slot.phase === "absent") && slot.prs.size === 0 && !slot.open && card.status !== "open";
+			// A card `board wait` moved to waiting is not done: the rule never touches it.
+			const expectDone = (slot.phase === "closing" || slot.phase === "absent") && slot.prs.size === 0 && !slot.open && card.status !== "open" && !ctx.waitedCards.has(card.id);
 			const openForCard = state.prs.filter((p) => p.bot_slug === card.owner && p.owner === card.agent_name && p.closed_at === null);
 			if (openForCard.length > 0) ok(card.status !== "done", `${bot}/${name} is done while ${openForCard.length} PR(s) are open after ${op.t}`);
 			if (expectDone) strictEqual(card.status, "done", `${bot}/${name} should be done after ${op.t}, is ${card.status}`);

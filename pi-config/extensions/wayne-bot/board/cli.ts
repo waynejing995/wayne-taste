@@ -231,8 +231,15 @@ function list(p: Parsed): string {
 }
 
 function agentPrLines(owner: string | null, agentName: string | null, sourceKey: string | null): string[] {
-	if (sourceKey?.startsWith("pr:") || owner === null || agentName === null) return [];
-	const watches = ownerPrWatches(storeForBot(findBot(owner)), agentName);
+	if (sourceKey?.startsWith("pr:") || agentName === null) return [];
+	// An `agent:<bot>:<name>` card names its agent in the key, which survives an owner reassignment; a bound card
+	// resolves from owner + agentName, and only when the owner is a bot slug. Anything else has no prs block, and a
+	// non-bot owner must not reach `findBot`.
+	const keyed = sourceKey?.startsWith("agent:") ? sourceKey.split(":") : [];
+	const bot = keyed.length === 3 ? keyed[1] : owner;
+	const name = keyed.length === 3 ? keyed[2] : agentName;
+	if (!bot || !botSlugs().has(bot)) return [];
+	const watches = ownerPrWatches(storeForBot(findBot(bot)), name!);
 	return watches.length
 		? ["prs:", ...watches.map((w) => `  ${w.repo}#${w.number} ${w.closed_at === null ? "open" : (w.close_reason ?? "closed")} ${w.pr_state ?? "-"}`)]
 		: ["prs: none"];

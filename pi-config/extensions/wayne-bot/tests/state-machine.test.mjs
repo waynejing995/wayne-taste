@@ -34,7 +34,7 @@ const { readObserved } = await jiti.import("../inbox/cli/observed.ts");
 const { probeAgents } = await jiti.import("../inbox/cli/probe.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { agentCardAction, reconcileAutoCards, threadKey } = await jiti.import("../state/auto-cards.ts");
-const { agentCardFor, bindAgentCard, createCard, inImmediate, openBoard, pendingWakes, showCard, upsertAutoCard } = await jiti.import("../state/board.ts");
+const { agentCardFor, bindAgentCard, createCard, inImmediate, openBoard, pendingWakes, setAgentCardStatus, showCard, upsertAutoCard } = await jiti.import("../state/board.ts");
 const watches = await jiti.import("../state/watches.ts");
 const { bindCardToAgent, listAgentWatches, putAgentWatch, removeAgentWatch, syncPrSnapshots, unwatchPr, watchPr } = watches;
 
@@ -708,6 +708,102 @@ try {
 		syncPrSnapshots(store, REPO, [{ number: 12, prState: "MERGED", ciState: "SUCCESS", reviewVerdict: "clean", headSha: "h1" }]);
 		ok(commentsOf(store, newerDoneId).some((c) => c.body === "PR o/r#12 merged"), "PR merge comment lands on newer card");
 		strictEqual(commentsOf(store, olderLiveId).length, 0, "older live card gets no PR comment");
+	});
+
+	// R2-1: a bound card's source_event_key never holds `since`, so the old `since !== card.sourceEventKey`
+	// reopened a card the user closed by hand during the live session on every settle. A live-watch upsert
+	// reopens a done bound card only when the card went done before the session started.
+	await check("R2-1: a done bound card closed during the live session stays done across putAgentWatch, watchPr+merge, markGone and reconcile", async (store) => {
+		writeFileSync(store.file("rules.yaml"), "github:\n  o/r:\n    - action: ignore\n");
+		const since = "2026-12-11 09:00:00";
+		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since });
+		const db = boardDb(store, true);
+		let cardId;
+		try {
+			cardId = upsertAutoCard(db, "alfred", {
+				sourceKey: threadKey("c7", "r7"),
+				eventKey: "r7",
+				title: "Thread",
+				kind: "work",
+				status: "open",
+				owner: "alfred",
+			}).id;
+			inImmediate(db, () => bindCardToAgent(db, "alfred", cardId, "alfred", "n", { activate: true }));
+		} finally {
+			db.close();
+		}
+		strictEqual(agentCard(store, "n").status, "working");
+
+		// The user closes the card by hand during the live session (updatedAt is now, after the session started).
+		const doneDb = boardDb(store, true);
+		try {
+			setAgentCardStatus(doneDb, "alfred", cardId, "done");
+		} finally {
+			doneDb.close();
+		}
+		strictEqual(agentCard(store, "n").status, "done");
+
+		// Re-registering the same live session must not reopen it.
+		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since });
+		strictEqual(agentCard(store, "n").status, "done", "putAgentWatch must not reopen a card closed during the live session");
+
+		// Watching a PR and merging it must not reopen it either.
+		watchPr(store, REPO, 21, "n");
+		strictEqual(agentCard(store, "n").status, "done", "watchPr must not reopen a card closed during the live session");
+		syncPrSnapshots(store, REPO, [{ number: 21, prState: "MERGED" }]);
+		strictEqual(agentCard(store, "n").status, "done", "the merge settle must not reopen a card closed during the live session");
+
+		// The gone guard keeps a done card done with no open PRs.
+		deepStrictEqual(watches.markGone(store, "n", since, ""), { status: "done" });
+		strictEqual(agentCard(store, "n").status, "done", "markGone must not reopen a card closed during the live session");
+
+		reconcileAutoCards(store.root, { dryRun: false });
+		strictEqual(agentCard(store, "n").status, "done", "reconcile must not reopen a card closed during the live session");
+	});
+
+	await check("R2-1: a done bound card closed before a new session reopens; an unparseable or missing since never reopens", async (store) => {
+		writeFileSync(store.file("rules.yaml"), "github:\n  o/r:\n    - action: ignore\n");
+		const db = boardDb(store, true);
+		let cardId;
+		try {
+			cardId = upsertAutoCard(db, "alfred", {
+				sourceKey: threadKey("c8", "r8"),
+				eventKey: "r8",
+				title: "Thread",
+				kind: "work",
+				status: "open",
+				owner: "alfred",
+			}).id;
+			inImmediate(db, () => bindCardToAgent(db, "alfred", cardId, "alfred", "n", { activate: false }));
+		} finally {
+			db.close();
+		}
+		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since: "2026-12-01 09:00:00" });
+		strictEqual(agentCard(store, "n").status, "working");
+
+		// The card went done on 2026-12-10; a session that starts on 2026-12-11 reopens it.
+		const doneDb = boardDb(store, true);
+		try {
+			setAgentCardStatus(doneDb, "alfred", cardId, "done", "2026-12-10T01:00:00.000Z");
+		} finally {
+			doneDb.close();
+		}
+		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since: "2026-12-11 09:00:00" });
+		strictEqual(agentCard(store, "n").status, "working", "a new session whose since is after the done time reopens the bound card");
+
+		// An unparseable `since` never reopens.
+		const done2Db = boardDb(store, true);
+		try {
+			setAgentCardStatus(done2Db, "alfred", cardId, "done", "2026-12-10T01:00:00.000Z");
+		} finally {
+			done2Db.close();
+		}
+		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1", since: "not-a-stamp" });
+		strictEqual(agentCard(store, "n").status, "done", "an unparseable since never reopens a done bound card");
+
+		// A missing `since` never reopens.
+		putAgentWatch(store, { name: "n", mux: "tern", host: "local", pane: "1" });
+		strictEqual(agentCard(store, "n").status, "done", "a missing since never reopens a done bound card");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
