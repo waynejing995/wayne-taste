@@ -2,14 +2,13 @@
  * Scheduled jobs: definitions in `schedule` of rules.yaml, run state in `schedule_state`, fire claims in
  * `schedule_claims`.
  *
- * A fire claims `(bot_slug, job, fire)` in `schedule_claims`, so two runners (two sessions, or a session and a
- * `inbox schedule run --due` from cron) never run the same fire twice. The rules lock is held only for short
+ * A fire claims `(bot_slug, job, fire)` in `schedule_claims`, so two runners (two `wayne-botd` processes, or the
+ * daemon and an `inbox schedule run --due` from cron) never run the same fire twice. The rules lock is held only for short
  * read-modify-write steps, never while a job runs: a prompt job can run for minutes, and `agent add` must not wait on it.
  *
  * Kinds: `prompt` runs its text through a headless omp or pi; `shell` runs a JSON argv (the plugin's bin directory
  * is on PATH, so `inbox …` works); `turn` is delivered as a turn to the bot's home session (the main session
- * working in the bot folder). `judge: on` has the session's small model decide whether the output is worth a card;
- * also session only.
+ * working in the bot folder). `judge: on` has a headless `omp -p` (else `pi -p`) decide whether the output is worth a card.
  */
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -167,7 +166,7 @@ export function actionLine(action: Action): string {
 	return String((action as { kind: unknown }).kind);
 }
 
-/** The small-model judge exists only inside a live session. */
+/** A judged job needs a judge: wayne-botd supplies one; a bare `wb schedule run` does not. */
 export function needsSession(job: Job): boolean {
 	return job.judge === "on";
 }

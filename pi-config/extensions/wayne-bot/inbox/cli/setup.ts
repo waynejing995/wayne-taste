@@ -1,6 +1,6 @@
 /**
  * `inbox setup`: make an inbox directory usable, the one init path for the CLI.
- * Jobs run in any main omp session (the one holding the bot's heartbeat lease); a bot's home is the main session
+ * Jobs run in wayne-botd (`wb daemon run`), never in an omp session; a bot's home is the main session
  * working in its folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move` into it), which receives cards and turns.
  *
  * It never overwrites: a missing rules.yaml is copied from templates/rules.yaml, missing cursors are started at
@@ -97,6 +97,6 @@ export function setup(store: InboxStore): string {
 		.join(", ");
 	const lines = [made.length ? made.join("\n") : `${store.dir} is already set up`, `jobs: ${jobs || "none"}`];
 	if (missing.length) throw new InboxError(`${lines.join("\n")}\nmissing:\n${missing.map((m) => `  ${m}`).join("\n")}\nInstall them, or \`wb schedule disable <job>\`, then run setup again.`);
-	lines.push("tools: ok", "Jobs run while a main omp session is open; cards and turns go to the bot's home session: start omp in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move` into it). `/bot` shows status.");
+	lines.push("tools: ok", "Jobs run in wayne-botd (start it with `wb daemon install --now`, check with `wb daemon status`); the bot's home session only receives cards and turns: start omp in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move` into it). `/bot` shows status.");
 	return lines.join("\n");
 }

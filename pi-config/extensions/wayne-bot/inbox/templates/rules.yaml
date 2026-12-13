@@ -59,7 +59,7 @@ agents: # fields: event (result | idle | ask | ended | stalled), state, mux, hos
 # (a successful fire records no row; the job adds its own), timeout (seconds), tools (prompt only).
 # `wb schedule add|rm|enable|disable` edits the list below.
 
-# Scheduled jobs. Written by `wb schedule add|rm`; run by the bot's heartbeat in a main omp session and by `wb schedule run`.
+# Scheduled jobs. Written by `wb schedule add|rm`; run by wayne-botd and by `wb schedule run`.
 schedule:
   - name: agent-probe
     action:
