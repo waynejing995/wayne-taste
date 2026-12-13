@@ -1,0 +1,17 @@
+[Unit]
+Description=wayne-botd: wayne-bot scheduler daemon (schedules, pollers, push to bot homes)
+
+[Service]
+Type=simple
+ExecStart=%h/.omp/plugins/node_modules/pi-ext-wayne-bot/bin/wb daemon run
+Restart=always
+RestartSec=1
+RestartPreventExitStatus=3
+KillMode=mixed
+TimeoutStopSec=5
+UMask=0077
+NoNewPrivileges=yes
+EnvironmentFile=-%h/.wayne/config.env
+
+[Install]
+WantedBy=default.target

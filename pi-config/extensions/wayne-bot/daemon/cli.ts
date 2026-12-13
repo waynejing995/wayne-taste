@@ -2,13 +2,15 @@ import * as fs from "node:fs";
 import { botsRoot } from "../bots/registry.ts";
 import { callDaemon, type DaemonStatus } from "./control.ts";
 import { DaemonRunning, startDaemon } from "./run.ts";
+import { install } from "./install.ts";
 
-const USAGE = `Usage: wb daemon run|status [--json]|tick [SLUG]
+const USAGE = `Usage: wb daemon run|status [--json]|tick [SLUG]|install [--now]
 
 Commands:
   run             Run wayne-botd for the bots root
   status [--json] Print daemon and bot status
-  tick [SLUG]     Tick all hosted bots, or one bot`;
+  tick [SLUG]     Tick all hosted bots, or one bot
+  install [--now] Link the wayne-botd user unit and its PATH drop-in; --now starts or restarts it`;
 
 function realRoot(): string {
 	try {
@@ -44,6 +46,14 @@ export async function main(argv: string[]): Promise<number> {
 	const [verb, ...args] = argv;
 	if (verb === undefined || verb === "--help" || verb === "-h") {
 		process.stdout.write(`${USAGE}\n`);
+		return 0;
+	}
+	if (verb === "install") {
+		if (args.some((arg) => arg !== "--now") || args.length > 1) {
+			process.stderr.write(`${USAGE}\n`);
+			return 1;
+		}
+		process.stdout.write(`${install({ now: args.length === 1 }).join("\n")}\n`);
 		return 0;
 	}
 	const root = realRoot();
