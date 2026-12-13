@@ -114,9 +114,18 @@ export function deleteScheduleState(store: InboxStore, job: string): void {
 	);
 }
 
+function pidAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code !== "ESRCH";
+	}
+}
+
 /**
- * Claims `(job, fire)` for this process. Inserts and returns true; on primary-key conflict, takes over if the
- * existing claim is older than `staleMs` via a conditional `UPDATE … WHERE claimed_at_ms = old`.
+ * Claims `(job, fire)` for this process. Inserts and returns true; on primary-key conflict, takes over a dead
+ * holder or one older than `staleMs` via a conditional `UPDATE … WHERE claimed_at_ms = old`.
  */
 export function claimFire(store: InboxStore, job: string, fire: string, staleMs: number): boolean {
 	const now = Date.now();
@@ -127,11 +136,12 @@ export function claimFire(store: InboxStore, job: string, fire: string, staleMs:
 				.run(store.slug, job, fire, process.pid, now);
 			if (ins.changes === 1) return true;
 			const row = db
-				.prepare("SELECT claimed_at_ms FROM schedule_claims WHERE bot_slug = ? AND job = ? AND fire = ?")
+				.prepare("SELECT pid, claimed_at_ms FROM schedule_claims WHERE bot_slug = ? AND job = ? AND fire = ?")
 				.get(store.slug, job, fire);
 			if (!row) return false;
 			const old = Number(row.claimed_at_ms);
-			if (now - old <= staleMs) return false;
+			const pid = Number(row.pid);
+			if (now - old <= staleMs && (pid === process.pid || pidAlive(pid))) return false;
 			const upd = db
 				.prepare("UPDATE schedule_claims SET pid = ?, claimed_at_ms = ? WHERE bot_slug = ? AND job = ? AND fire = ? AND claimed_at_ms = ?")
 				.run(process.pid, now, store.slug, job, fire, old);

@@ -50,6 +50,7 @@ export const groups = [
 	{ label: "bot lease", script: join(root, "tests", "lease.test.mjs"), local: false, isolated: true },
 	{ label: "bot migrate inbox", script: join(root, "tests", "migrate-inbox.test.mjs"), local: false, isolated: true },
 	{ label: "package load", script: join(root, "tests", "load.test.mjs"), local: false, isolated: true },
+	{ label: "claims", script: join(root, "tests", "claims.test.mjs"), local: false, isolated: true },
 	{ label: "inbox jobs", script: join(root, "inbox", "tests", "jobs.test.mjs"), local: false },
 	{ label: "inbox digest wb", script: join(root, "inbox", "tests", "digest-wb.test.mjs"), local: false },
 	{ label: "inbox thens", script: join(root, "inbox", "tests", "thens.test.mjs"), local: false },

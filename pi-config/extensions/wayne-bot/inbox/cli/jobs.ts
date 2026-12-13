@@ -80,6 +80,16 @@ export interface RunOptions {
 	judge?: (prompt: string, output: string) => Promise<Verdict>;
 	/** The headless agent prompt jobs run in: `omp` or `pi`. Default: $INBOX_AGENT, else the first of omp, pi on PATH. */
 	agent?: string;
+	signal?: AbortSignal;
+	/** Milliseconds between SIGTERM and SIGKILL when aborting a job process group. */
+	abortGraceMs?: number;
+}
+
+export class AbortedError extends Error {
+	constructor(what: string) {
+		super(`${what} aborted`);
+		this.name = "AbortedError";
+	}
 }
 
 const NAMES = /^[a-z][a-z0-9-]{0,40}$/;
@@ -371,31 +381,59 @@ function claim(store: InboxStore, job: Job, fire: string): boolean {
 }
 
 /** Run argv with the launcher on PATH; the trimmed stdout, or an error naming the exit and stderr. */
-export function runProcess(store: InboxStore, argv: string[], timeoutS: number, what: string, cwd?: string): Promise<string> {
+export function runProcess(store: InboxStore, argv: string[], timeoutS: number, what: string, cwd?: string, signal?: AbortSignal, graceMs = 500): Promise<string> {
 	const { promise, resolve, reject } = Promise.withResolvers<string>();
 	const env = { ...process.env, ...store.env(), PATH: `${BIN_DIR}${path.delimiter}${process.env.PATH ?? ""}` };
-	const child = spawn(argv[0], argv.slice(1), { env, cwd, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(argv[0], argv.slice(1), { env, cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 	let stdout = "";
 	let stderr = "";
 	let timedOut = false;
+	let aborted = false;
+	let closed = false;
+	let abortTimer: NodeJS.Timeout | undefined;
+	const killGroup = (killSignal: NodeJS.Signals) => {
+		if (child.pid === undefined) return;
+		try {
+			process.kill(-child.pid, killSignal);
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
+		}
+	};
+	const abort = () => {
+		if (aborted || closed) return;
+		aborted = true;
+		killGroup("SIGTERM");
+		abortTimer = setTimeout(() => {
+			if (!closed) killGroup("SIGKILL");
+		}, graceMs);
+	};
 	child.stdout.on("data", (d) => (stdout += d));
 	child.stderr.on("data", (d) => (stderr += d));
 	const timer = setTimeout(() => {
 		timedOut = true;
-		child.kill("SIGKILL");
+		killGroup("SIGKILL");
 	}, timeoutS * 1000);
 	child.on("error", (e) => {
 		clearTimeout(timer);
+		clearTimeout(abortTimer);
+		signal?.removeEventListener("abort", abort);
 		reject(new InboxError(`${what} failed to start: ${e.message}`));
 	});
-	child.on("close", (code) => {
+	child.on("close", (code, closeSignal) => {
+		closed = true;
 		clearTimeout(timer);
-		if (timedOut) reject(new InboxError(`${what} timed out after ${timeoutS}s`));
+		clearTimeout(abortTimer);
+		signal?.removeEventListener("abort", abort);
+		// Once abort() ran for this child, its close is the abort's doing however it exited: a child that traps SIGTERM and
+		// exits non-zero closes with no signal, and must not settle a FAIL row or an incident.
+		if (aborted) reject(new AbortedError(what));
+		else if (timedOut) reject(new InboxError(`${what} timed out after ${timeoutS}s`));
 		else if (code !== 0) reject(new InboxError(`${what} exited ${code}: ${errorDetail(stderr, stdout)}`));
 		else resolve(stdout.trim());
 	});
+	signal?.addEventListener("abort", abort, { once: true });
+	if (signal?.aborted) abort();
 	return promise;
-
 }
 
 /** The failed process's own last lines: MCP startup warnings go, then the last 500 characters stay. */
@@ -524,22 +562,22 @@ async function runDigest(store: InboxStore, job: Job, text: string, at: Date, o:
 	const argv = agentArgv(o.agent, prompt, digestTools);
 	argv.splice(1, 0, "--mode", "json");
 	try {
-		return digestOutcome(store, await runPromptProcess(store, job, argv, timeoutSec(job), store.dir), since, until);
+		return digestOutcome(store, await runPromptProcess(store, job, argv, timeoutSec(job), store.dir, o.signal, o.abortGraceMs), since, until);
 	} catch (e) {
-		if (e instanceof InboxError && "gaps" in e) throw e;
+		if (e instanceof AbortedError || (e instanceof InboxError && "gaps" in e)) throw e;
 		const reason = e instanceof Error ? e.message : String(e);
 		throw digestFailure(`teams digest failed: ${reason}`, since, [{ chat: "all chats", reason }]);
 	}
 }
 
 /** Run one prompt process, retrying once only when that process dies on a transient provider failure. */
-async function runPromptProcess(store: InboxStore, job: Job, argv: string[], timeoutS: number, cwd?: string): Promise<string> {
+async function runPromptProcess(store: InboxStore, job: Job, argv: string[], timeoutS: number, cwd?: string, signal?: AbortSignal, graceMs = 500): Promise<string> {
 	try {
-		return await runProcess(store, argv, timeoutS, "prompt", cwd);
+		return await runProcess(store, argv, timeoutS, "prompt", cwd, signal, graceMs);
 	} catch (e) {
-		if (!transient(e)) throw e;
+		if (e instanceof AbortedError || !transient(e)) throw e;
 		console.warn(`[inbox schedule] ${job.name}: transient provider failure, retrying once: ${e instanceof Error ? e.message : String(e)}`);
-		return runProcess(store, argv, timeoutS, "prompt", cwd);
+		return runProcess(store, argv, timeoutS, "prompt", cwd, signal, graceMs);
 	}
 }
 
@@ -548,12 +586,12 @@ async function execute(store: InboxStore, job: Job, o: RunOptions, at: Date): Pr
 	let output: string;
 	const { tools, legacy } = jobTools(job.tools);
 	const legacyLine = legacy.length ? `legacy tools in job ${job.name}: ${legacy.join(", ")} (dropped)` : undefined;
-	if (a.kind === "shell") output = await runProcess(store, a.argv, timeoutSec(job), "shell");
+	if (a.kind === "shell") output = await runProcess(store, a.argv, timeoutSec(job), "shell", undefined, o.signal, o.abortGraceMs);
 	else if (a.kind === "digest" || (a.kind === "prompt" && job.name === DIGEST)) return runDigest(store, job, a.text, at, o);
 	else if (a.kind === "prompt") {
 		// An explicit list with nothing left would run the agent with no --tools: every tool, bash included.
 		if (job.tools && !tools?.length) throw new InboxError(`prompt job ${job.name} would run with every tool: its tools list ${legacy.length ? `has only inbox/board tools (${legacy.join(", ")}), which are dropped` : "is empty"}; name the tools it may use`);
-		output = await runPromptProcess(store, job, agentArgv(o.agent, a.text.replaceAll("{{since}}", boundary(job)), tools), timeoutSec(job), store.dir);
+		output = await runPromptProcess(store, job, agentArgv(o.agent, a.text.replaceAll("{{since}}", boundary(job)), tools), timeoutSec(job), store.dir, o.signal, o.abortGraceMs);
 	} else throw new InboxError(`unknown action ${JSON.stringify(a)}`);
 	if (legacyLine) output = `${legacyLine}\n${output}`;
 	if (job.judge !== "on") return { action: "notify", status: "ok", detail: output.slice(0, 200), text: output };
@@ -759,6 +797,7 @@ async function one(store: InboxStore, choice: DueChoice, at: Date, o: RunOptions
 		try {
 			out = await execute(store, pinned, o, at);
 		} catch (e) {
+			if (e instanceof AbortedError) return `abort ${job.name} ${fire}`;
 			out = failed(e);
 		}
 		const line = settle(store, job.name, fire, at, out);
@@ -777,6 +816,7 @@ const running = new Set<string>();
  * minute tick) keeps starting the short jobs; the fire claim stops another process from running it twice.
  */
 export async function runDue(store: InboxStore, o: RunOptions, at: Date = new Date()): Promise<string[]> {
+	if (o.signal?.aborted) return [];
 	const now = minute(at);
 	const keyFor = (name: string) => `${store.dir}\0${name}`;
 	const due = dueJobs(readJobs(store), at).filter((d) => !running.has(keyFor(d.job.name)));
