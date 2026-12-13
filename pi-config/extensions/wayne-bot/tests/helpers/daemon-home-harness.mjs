@@ -23,7 +23,7 @@ const ctx = {
 
 configureHome({
 	send: (m) => {
-		process.stdout.write(`${JSON.stringify({ customType: m.customType, details: m.details })}\n`);
+		process.stdout.write(`${JSON.stringify({ customType: m.customType, content: m.content, details: m.details })}\n`);
 	},
 	status: () => {},
 });

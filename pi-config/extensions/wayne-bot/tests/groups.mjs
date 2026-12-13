@@ -111,6 +111,8 @@ export const groups = [
 	{ label: "daemon", script: join(root, "tests", "daemon.test.mjs"), local: false, isolated: true },
 	{ label: "daemon control", script: join(root, "tests", "daemon-control.test.mjs"), local: false, isolated: true },
 	{ label: "daemon install", script: join(root, "tests", "daemon-install.test.mjs"), local: false },
+	{ label: "daemon push", script: join(root, "tests", "daemon-push.test.mjs"), local: false, isolated: true },
+	{ label: "daemon delivery prop", script: join(root, "tests", "daemon-delivery.prop.test.mjs"), local: false, isolated: true },
 ];
 
 export function runGroup({ script, isolated, runtime = process.versions.bun ? "node" : process.execPath, args, cwd }) {
