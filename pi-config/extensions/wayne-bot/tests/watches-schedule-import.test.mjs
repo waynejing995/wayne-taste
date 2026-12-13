@@ -120,14 +120,19 @@ try {
 		const workerUrl = new URL("../state/schedule.ts", import.meta.url).href;
 		const storeUrl = new URL("../inbox/cli/store.ts", import.meta.url).href;
 		const hook = new URL("../bin/strip-types.mjs", import.meta.url).href;
+		// Each claimer stays alive until both have claimed: a claim whose holder has exited is taken over by design.
 		const script = `
-			import { existsSync } from "node:fs";
+			import { existsSync, readdirSync, writeFileSync } from "node:fs";
+			import { basename, dirname } from "node:path";
 			const { claimFire } = await import(${JSON.stringify(workerUrl)});
 			const { openStore } = await import(${JSON.stringify(storeUrl)});
 			const [dir, slug, root, job, fire, staleMs, gate] = process.argv.slice(1);
 			const store = openStore(dir, slug, root);
 			while (!existsSync(gate)) await new Promise((r) => setTimeout(r, 10));
 			const won = claimFire(store, job, fire, Number(staleMs));
+			writeFileSync(gate + "." + process.pid, "");
+			const done = () => readdirSync(dirname(gate)).filter((f) => f.startsWith(basename(gate) + ".")).length >= 2;
+			while (!done()) await new Promise((r) => setTimeout(r, 10));
 			console.log(JSON.stringify({ pid: process.pid, won }));
 		`;
 		const spawnClaimer = (job, fire, staleMs, gate) =>
@@ -194,7 +199,7 @@ try {
 				store.slug,
 				"longjob",
 				"2026-12-10T1200",
-				888888,
+				process.ppid,
 				Date.now() - 16 * 60_000,
 			);
 		});

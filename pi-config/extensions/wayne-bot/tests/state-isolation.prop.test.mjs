@@ -224,7 +224,7 @@ function applyOp(store, model, op) {
 }
 
 /** Every read of one bot's partition, compared against its model. */
-function verifyBot(store, model, term) {
+function verifyBot(store, model, term, holdersExited = false) {
 	deepStrictEqual(readLive(store), model.live, "readLive");
 	deepStrictEqual(readArchive(store), model.archive, "readArchive");
 	deepStrictEqual(listThens(store), model.thens, "listThens");
@@ -232,12 +232,16 @@ function verifyBot(store, model, term) {
 	deepStrictEqual(listAgentWatches(store), model.agents, "listAgentWatches");
 	const runs = runStates(store);
 	for (const job of model.runs.keys()) deepStrictEqual(runs.get(job), model.runs.get(job), `run state ${job}`);
-	// A held claim is not winnable again; a fresh one is.
+	// A claim held by a live process is not winnable again; one whose holder exited is taken over; a fresh one is won.
 	const probeFire = "zz-probe-fire";
 	strictEqual(claimFire(store, "zz-probe-job", probeFire, STALE_MS), true, "a fresh probe fire was not claimed");
 	for (const key of model.claims) {
 		const [job, fire] = key.split("\u0000");
-		strictEqual(claimFire(store, job, fire, STALE_MS), false, `held claim ${job}/${fire} was won twice`);
+		strictEqual(
+			claimFire(store, job, fire, STALE_MS),
+			holdersExited,
+			holdersExited ? `claim ${job}/${fire} of an exited holder was not taken over` : `held claim ${job}/${fire} was won twice`,
+		);
 	}
 	releaseFire(store, "zz-probe-job", probeFire);
 	const hintRows = listHints(store, { all: true });
@@ -406,7 +410,8 @@ await check("U32: the sequence split across two child processes on one root land
 				strictEqual(b.status, 0, `child B: ${b.err}`);
 				// The model is built from the same ops, database side skipped: the children did that work.
 				for (const op of tagged) applyOp(null, models.get(op.slug), op);
-				for (const slug of slugs) verifyBot(openStore(join(root, slug, "inbox"), slug, root), models.get(slug), term);
+				// The children have exited, so every claim they hold belongs to a dead process.
+				for (const slug of slugs) verifyBot(openStore(join(root, slug, "inbox"), slug, root), models.get(slug), term, true);
 			} finally {
 				rmSync(runDir, { recursive: true, force: true });
 			}
