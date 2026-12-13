@@ -107,6 +107,7 @@ export const groups = [
 	{ label: "remote board", script: join(root, "tests", "remote-board.test.mjs"), local: false, isolated: true },
 	{ label: "bridge cli", script: join(root, "tests", "bridge-cli.test.mjs"), local: false, isolated: true },
 	{ label: "bridge smoke", script: join(root, "tests", "bridge-smoke.test.mjs"), local: false, isolated: true },
+	{ label: "daemon control", script: join(root, "tests", "daemon-control.test.mjs"), local: false, isolated: true },
 ];
 
 export function runGroup({ script, isolated, runtime = process.versions.bun ? "node" : process.execPath, args, cwd }) {
