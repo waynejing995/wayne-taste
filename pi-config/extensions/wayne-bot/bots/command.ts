@@ -143,9 +143,9 @@ async function runJob(jobName: string, home: HomeCommandSeam | undefined, ctx: E
 		return;
 	}
 	const view = await daemonView();
-	const owner = "status" in view ? view.status.bots.find((b) => b.slug === target.slug)?.owner : undefined;
-	if ("status" in view && view.status.bots.some((b) => b.slug === target.slug && b.state === "standby")) {
-		ctx.ui.notify(`${target.slug} is standby (held by ${owner ?? "another host"}): ${jobName} runs once wayne-botd hosts it`, "warning");
+	const status = "status" in view ? view.status.bots.find((b) => b.slug === target.slug) : undefined;
+	if (status?.state === "standby") {
+		ctx.ui.notify(`${target.slug} is standby (held by ${status.owner ?? "another host"}): ${jobName} runs once wayne-botd hosts it`, "warning");
 		return;
 	}
 	ctx.ui.notify(`Bot: ${reply.error}`, "error");

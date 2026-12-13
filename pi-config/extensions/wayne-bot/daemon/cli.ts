@@ -1,6 +1,5 @@
-import * as fs from "node:fs";
 import { botsRoot } from "../bots/registry.ts";
-import { callDaemon, type DaemonStatus } from "./control.ts";
+import { callDaemon, resolveRoot, type DaemonStatus } from "./control.ts";
 import { DaemonRunning, startDaemon } from "./run.ts";
 import { install } from "./install.ts";
 
@@ -11,15 +10,6 @@ Commands:
   status [--json] Print daemon and bot status
   tick [SLUG]     Tick all hosted bots, or one bot
   install [--now] Link the wayne-botd user unit and its PATH drop-in; --now starts or restarts it`;
-
-function realRoot(): string {
-	try {
-		return fs.realpathSync(botsRoot());
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code === "ENOENT") return botsRoot();
-		throw e;
-	}
-}
 
 function notRunning(root: string, json: boolean): number {
 	process.stdout.write(json ? `${JSON.stringify({ running: false, root })}\n` : `wayne-botd not running for ${root} (start: systemctl --user start wayne-botd)\n`);
@@ -56,7 +46,7 @@ export async function main(argv: string[]): Promise<number> {
 		process.stdout.write(`${install({ now: args.length === 1 }).join("\n")}\n`);
 		return 0;
 	}
-	const root = realRoot();
+	const root = resolveRoot(botsRoot());
 	if (verb === "run") {
 		if (args.length) {
 			process.stderr.write(`${USAGE}\n`);

@@ -51,7 +51,8 @@ function requireLinux(): void {
 	}
 }
 
-function resolveRoot(root: string): string {
+/** The root's real path; a root that does not exist yet resolves to its absolute path. */
+export function resolveRoot(root: string): string {
 	try {
 		return fs.realpathSync(root);
 	} catch (e) {
@@ -100,20 +101,19 @@ export function listenControl(
 		let buf = Buffer.alloc(0);
 		let handled = false;
 		c.on("error", () => c.destroy());
-		const timer = setTimeout(() => {
-			if (!handled) {
-				handled = true;
-				c.destroy();
-			}
-		}, CONNECTION_TIMEOUT_MS);
+		const drop = (): void => {
+			if (handled) return;
+			handled = true;
+			clearTimeout(timer);
+			c.destroy();
+		};
+		const timer = setTimeout(drop, CONNECTION_TIMEOUT_MS);
 		c.on("data", (chunk: Buffer) => {
 			if (handled) return;
 			buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
 			const nl = buf.indexOf(0x0a);
 			if ((nl === -1 && buf.length > MAX_REQUEST_BYTES) || nl > MAX_REQUEST_BYTES) {
-				handled = true;
-				clearTimeout(timer);
-				c.destroy();
+				drop();
 				return;
 			}
 			if (nl === -1) return;
@@ -132,13 +132,7 @@ export function listenControl(
 			}
 			c.end(`${JSON.stringify(reply)}\n`);
 		});
-		c.on("end", () => {
-			if (!handled) {
-				handled = true;
-				clearTimeout(timer);
-				c.destroy();
-			}
-		});
+		c.on("end", drop);
 		c.on("close", () => clearTimeout(timer));
 	});
 	const onError = (e: NodeJS.ErrnoException) => {
@@ -188,65 +182,40 @@ export function callDaemon(
 	const { promise, resolve, reject } = Promise.withResolvers<ControlReply | { offline: true }>();
 	let settled = false;
 	const chunks: Buffer[] = [];
-	let totalLen = 0;
 
 	const sock = net.connect(name, () => {
 		sock.write(`${JSON.stringify(req)}\n`);
 	});
 
-	const finishResolve = (value: ControlReply | { offline: true }) => {
+	const finish = (value: ControlReply | { offline: true } | Error): void => {
 		if (settled) return;
 		settled = true;
 		clearTimeout(timer);
 		sock.destroy();
-		resolve(value);
+		if (value instanceof Error) reject(value);
+		else resolve(value);
+	};
+	const finishWith = (raw: string): void => {
+		const parsed = parseReply(raw);
+		finish(typeof parsed === "string" ? new Error(`bad reply from wayne-botd: ${parsed}`) : parsed);
 	};
 
-	const finishReject = (err: Error) => {
-		if (settled) return;
-		settled = true;
-		clearTimeout(timer);
-		sock.destroy();
-		reject(err);
-	};
-
-	const timer = setTimeout(() => {
-		finishReject(new Error(`wayne-botd did not answer within ${timeoutMs} ms`));
-	}, timeoutMs);
+	const timer = setTimeout(() => finish(new Error(`wayne-botd did not answer within ${timeoutMs} ms`)), timeoutMs);
 
 	sock.on("data", (chunk: Buffer) => {
 		if (settled) return;
 		chunks.push(chunk);
-		totalLen += chunk.length;
 		if (chunk.indexOf(0x0a) === -1) return;
-		const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalLen);
-		const nl = buf.indexOf(0x0a);
-		const parsed = parseReply(buf.subarray(0, nl).toString("utf8"));
-		if (typeof parsed === "string") {
-			finishReject(new Error(`bad reply from wayne-botd: ${parsed}`));
-		} else {
-			finishResolve(parsed);
-		}
+		const buf = Buffer.concat(chunks);
+		finishWith(buf.subarray(0, buf.indexOf(0x0a)).toString("utf8"));
 	});
 
 	sock.on("end", () => {
-		if (settled) return;
-		const buf = chunks.length === 0 ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, totalLen);
-		const parsed = parseReply(buf.toString("utf8"));
-		if (typeof parsed === "string") {
-			finishReject(new Error(`bad reply from wayne-botd: ${parsed}`));
-		} else {
-			finishResolve(parsed);
-		}
+		if (!settled) finishWith(Buffer.concat(chunks).toString("utf8"));
 	});
 
 	sock.on("error", (e: NodeJS.ErrnoException) => {
-		if (settled) return;
-		if (e.code === "ECONNREFUSED" || e.code === "ENOENT") {
-			finishResolve({ offline: true });
-		} else {
-			finishReject(e);
-		}
+		finish(e.code === "ECONNREFUSED" || e.code === "ENOENT" ? { offline: true } : e);
 	});
 
 	return promise;

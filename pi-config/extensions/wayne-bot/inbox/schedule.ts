@@ -64,9 +64,7 @@ function run(argv: string[], timeoutS: number, bin: string, signal?: AbortSignal
 			if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
 		}
 	};
-	const abort = (): void => {
-		if (aborted) return;
-		aborted = true;
+	const terminate = (): void => {
 		try {
 			signalGroup("SIGTERM");
 		} catch {}
@@ -76,18 +74,16 @@ function run(argv: string[], timeoutS: number, bin: string, signal?: AbortSignal
 			} catch {}
 		}, graceMs);
 	};
+	const abort = (): void => {
+		if (aborted) return;
+		aborted = true;
+		terminate();
+	};
 	if (signal?.aborted) abort();
 	else signal?.addEventListener("abort", abort, { once: true });
 	const timer = setTimeout(() => {
 		timedOut = true;
-		try {
-			signalGroup("SIGTERM");
-		} catch {}
-		killTimer = setTimeout(() => {
-			try {
-				signalGroup("SIGKILL");
-			} catch {}
-		}, graceMs);
+		terminate();
 	}, timeoutS * 1000);
 	child.on("error", (e) => {
 		clearTimeout(timer);

@@ -12,7 +12,7 @@ import { readJobs, type Verdict } from "../inbox/cli/jobs.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { headlessJudge } from "../inbox/schedule.ts";
 import { openBoard, pendingWakes } from "../state/board.ts";
-import { callDaemon, ControlBusy, listenControl, type BotStatus, type ControlReply, type DaemonStatus } from "./control.ts";
+import { callDaemon, ControlBusy, listenControl, type BotStatus, type ControlReply, type ControlRequest, type DaemonStatus } from "./control.ts";
 import type { ClockReading } from "../bots/clock.ts";
 import type { Server } from "node:net";
 
@@ -83,7 +83,8 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 	const hostErrorsLogged = new Map<string, string>();
 
 	const judge = o.judge ?? ((prompt: string, output: string) => headlessJudge(prompt, output, { signal: controller.signal, graceMs: 500 }));
-	const enabledBots = (): Array<BotProfile | BotConfigError> => listBots(root);
+	const allBots = (): Array<BotProfile | BotConfigError> => listBots(root);
+	const enabledBots = (): BotProfile[] => allBots().filter((entry): entry is BotProfile => !(entry instanceof BotConfigError) && entry.enabled);
 	const checkRings = async (): Promise<void> => {
 		if (ringing || controller.signal.aborted) return;
 		ringing = true;
@@ -134,9 +135,9 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 	};
 
 	heartbeat = new Heartbeat({
-		bots: enabledBots,
+		bots: allBots,
 		claim: async (id) => {
-			const bot = enabledBots().find((entry): entry is BotProfile => !(entry instanceof BotConfigError) && leaseIds(entry).heartbeat === id);
+			const bot = allBots().find((entry): entry is BotProfile => !(entry instanceof BotConfigError) && leaseIds(entry).heartbeat === id);
 			const slug = bot?.slug ?? id;
 			const result = await claim({
 				chatId: id,
@@ -171,11 +172,8 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 	const daemonStatus = (): DaemonStatus => {
 		const diagnostics = heartbeat.diagnostics();
 		const hosted = new Map(heartbeat.hostedDetails().map((entry) => [entry.bot.slug, entry]));
-		const entries = enabledBots();
 		const bots: BotStatus[] = [];
-		for (const entry of entries) {
-			if (entry instanceof BotConfigError) continue;
-			if (!entry.enabled) continue;
+		for (const entry of enabledBots()) {
 			const live = hosted.get(entry.slug);
 			if (live) bots.push({ slug: entry.slug, state: "hosted", since: live.since, error: live.host.error?.(), agents: live.host.describeAgents?.() });
 			else {
@@ -200,19 +198,16 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 		lastTick = new Date(now().wall).toISOString();
 		return heartbeat.hosted().map((entry) => entry.bot).filter((name) => slug === undefined || name === slug);
 	};
-	const handle = (req: Parameters<NonNullable<Parameters<typeof listenControl>[1]>>[0]): ControlReply => {
+	const handle = (req: ControlRequest): ControlReply => {
 		if (req.cmd === "status") return { ok: true, ...daemonStatus() };
 		if (req.slug === undefined) {
 			const diagnostics = heartbeat.diagnostics();
 			const ticked = tick();
-			const standby = enabledBots().flatMap((entry) => entry instanceof BotConfigError || !entry.enabled || !diagnostics.owners.has(entry.slug) ? [] : [entry.slug]);
+			const standby = enabledBots().flatMap((entry) => (diagnostics.owners.has(entry.slug) ? [entry.slug] : []));
 			return { ok: true, ticked, standby };
 		}
-		const entry = enabledBots().find((candidate) => !(candidate instanceof BotConfigError) && candidate.enabled && candidate.slug === req.slug);
-		if (!entry) {
-			const known = enabledBots().filter((candidate): candidate is BotProfile => !(candidate instanceof BotConfigError) && candidate.enabled).map((candidate) => candidate.slug);
-			return { ok: false, error: `unknown bot ${req.slug} (known: ${known.join(", ")})` };
-		}
+		const known = enabledBots().map((entry) => entry.slug);
+		if (!known.includes(req.slug)) return { ok: false, error: `unknown bot ${req.slug} (known: ${known.join(", ")})` };
 		const owner = heartbeat.diagnostics().owners.get(req.slug);
 		if (owner) return { ok: false, error: `${req.slug} is standby, held by ${owner}` };
 		if (!heartbeat.hosted().some((hosted) => hosted.bot === req.slug)) return { ok: false, error: `${req.slug} is claiming` };
@@ -249,9 +244,8 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 				const details = heartbeat.hostedDetails();
 				timerStop();
 				controller.abort();
-				const deadline = Date.now() + (o.drainMs ?? 1000);
 				const timeout = Promise.withResolvers<void>();
-				const timeoutHandle = setTimeout(timeout.resolve, Math.max(0, deadline - Date.now()));
+				const timeoutHandle = setTimeout(timeout.resolve, o.drainMs ?? 1000);
 				await Promise.race([Promise.allSettled(details.map((entry) => entry.host.idle?.())), timeout.promise]);
 				clearTimeout(timeoutHandle);
 				heartbeat.stop();
