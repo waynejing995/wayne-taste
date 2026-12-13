@@ -50,7 +50,6 @@ function timerDeps(overrides = {}, timers = new Map()) {
 		claim: async () => ({ close: () => {} }),
 		host: (bot) => ({ bot, tick: () => {}, close: () => {} }),
 		now: () => ({ wall: (wall += 15_000), mono: (mono += 15_000) }),
-		status: () => {},
 		setInterval(fn, ms) {
 			const handle = { id: nextId++, fn, ms };
 			timers.set(handle.id, handle);
@@ -67,7 +66,7 @@ const makeDeps = timerDeps;
 await check("U1: start arms once with 15s interval and ticks immediately", () => {
 	const timers = new Map();
 	let ticks = 0;
-	const hb = new Heartbeat(timerDeps({ status: () => { ticks++; } }, timers));
+	const hb = new Heartbeat(timerDeps({ onTick: () => { ticks++; } }, timers));
 	hb.start();
 	strictEqual(timers.size, 1);
 	strictEqual([...timers.values()][0].ms, TICK_MS);
@@ -88,7 +87,7 @@ await check("U2: Invariant 4 — one live timer through start/tick/stop sequence
 				const timers = new Map();
 				let armed = false;
 				let ticks = 0;
-				const hb = new Heartbeat(timerDeps({ status: (line) => { if (line !== undefined) ticks++; } }, timers));
+				const hb = new Heartbeat(timerDeps({ onTick: () => { ticks++; } }, timers));
 				for (const op of ops) {
 					if (op === "start") {
 						const before = ticks;

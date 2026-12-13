@@ -158,7 +158,6 @@ try {
 
 			const ticked = [];
 			const closed = [];
-			const statuses = [];
 			const hb = new Heartbeat({
 				bots: () => listBots(u6Root),
 				claim: async () => ({ close: () => {} }),
@@ -172,7 +171,6 @@ try {
 					},
 				}),
 				now: () => ({ wall: 1_700_000_000_000, mono: 10_000 }),
-				status: (line) => statuses.push(line),
 				setInterval: () => 1,
 				clearInterval: () => {},
 			});
@@ -180,7 +178,7 @@ try {
 			hb.tick("timer");
 			await new Promise((r) => setTimeout(r, 30));
 			ok(ticked.includes("wayne") && ticked.includes("two") && !ticked.includes("broken"), ticked.join(","));
-			ok(statuses.at(-1)?.includes("broken/bot.yaml"), statuses.at(-1));
+			ok(hb.diagnostics().configErrors.some((e) => e.file === brokenFile), JSON.stringify(hb.diagnostics().configErrors));
 
 			// Disable two -> tick closes two's host
 			await botCli(["disable", "two"]);

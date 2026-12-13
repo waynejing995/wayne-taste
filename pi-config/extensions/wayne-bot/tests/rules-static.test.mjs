@@ -101,7 +101,6 @@ try {
 			claim: async () => ({ close: () => {} }),
 			host: (b) => createHost(b, {}),
 			now: () => ({ wall: Date.now(), mono: Date.now() }),
-			status: () => {},
 			setInterval: () => 1,
 			clearInterval: () => {},
 		});

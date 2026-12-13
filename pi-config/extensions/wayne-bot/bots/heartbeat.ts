@@ -1,11 +1,9 @@
 /**
- * Heartbeat: one managed 15-second timer per omp process, armed once in a main interactive session,
- * surviving session_switch, claiming per-bot heartbeat leases, watching hosted inbox dirs,
- * detecting clock gaps, and publishing the shared `bot` status part.
+ * Heartbeat: the wayne-botd tick, one 15-second timer per daemon process. Each tick claims every
+ * enabled bot's heartbeat lease (a held lease is recorded as standby), hosts and ticks the bots it
+ * holds, watches each hosted inbox dir for changes, and detects clock gaps. The timer is injected.
  */
 import * as fs from "node:fs";
-import { readLive } from "../state/rows.ts";
-import { storeForBot } from "../inbox/cli/store.ts";
 import { classifyGap, DIR_DEBOUNCE_MS, GAP_MS, type ClockGap, type ClockReading } from "./clock.ts";
 import type { BotHost } from "./host.ts";
 import { BotConfigError, leaseIds, type BotProfile } from "./registry.ts";
@@ -20,7 +18,6 @@ export interface HeartbeatDeps {
 	claim(id: string): Promise<{ close(): void } | { owner: string }>;
 	host(bot: BotProfile): BotHost;
 	now(): ClockReading;
-	status(line: string | undefined): void;
 	setInterval(fn: () => void, ms: number): unknown;
 	clearInterval(handle: unknown): void;
 	/** Runs after all hosted bots tick. */
@@ -50,7 +47,6 @@ export class Heartbeat {
 	private owners = new Map<string, string>();
 	private configErrors: BotConfigError[] = [];
 	private hostErrors = new Map<string, string>();
-	private homeError: string | undefined;
 
 	constructor(deps: HeartbeatDeps) {
 		this.deps = deps;
@@ -75,14 +71,12 @@ export class Heartbeat {
 		configErrors: BotConfigError[];
 		hostErrors: Map<string, string>;
 		owners: Map<string, string>;
-		homeError: string | undefined;
 		gap: (ClockGap & { at: Date }) | undefined;
 	} {
 		return {
 			configErrors: [...this.configErrors],
 			hostErrors: new Map(this.hostErrors),
 			owners: new Map(this.owners),
-			homeError: this.homeError,
 			gap: this.lastGap ? { ...this.lastGap.gap, at: this.lastGap.at } : undefined,
 		};
 	}
@@ -165,47 +159,13 @@ export class Heartbeat {
 			if (this.deps.onTick) {
 				try {
 					this.deps.onTick(atDate);
-					this.homeError = undefined;
 				} catch (e) {
-					this.homeError = e instanceof Error ? e.message : String(e);
-					console.error("[wayne-bot] home tick failed:", e);
+					console.error("[wayne-bot] onTick failed:", e);
 				}
 			}
-
-			this.refreshStatus();
 		} finally {
 			this.ticking = false;
 		}
-	}
-
-	refreshStatus(): void {
-		const hostedParts: string[] = [];
-		const errs: string[] = this.configErrors.map((e) => e.message);
-
-		for (const [slug, rec] of this.hosts) {
-			let inc = 0;
-			try {
-				inc = readLive(storeForBot(rec.bot)).filter((r) => (r.key ?? "").startsWith("incident:")).length;
-			} catch (e) {
-				errs.push(`${slug}: ${e instanceof Error ? e.message : String(e)}`);
-			}
-			const syncErr = this.hostErrors.get(slug);
-			const asyncErr = rec.host.error?.();
-			if (syncErr) errs.push(`${slug}: ${syncErr}`);
-			if (asyncErr) errs.push(`${slug}: ${asyncErr}`);
-			hostedParts.push(`${slug}${inc > 0 ? `·${inc}⚠` : ""}${syncErr || asyncErr ? "⚠" : ""}`);
-		}
-
-		for (const [slug, err] of this.hostErrors) {
-			if (!this.hosts.has(slug)) errs.push(`${slug}: ${err}`);
-		}
-		if (this.homeError) errs.push(`home: ${this.homeError}`);
-
-		const head = hostedParts.length ? hostedParts.join(" ") : "none";
-		let line = `bot ${head}`;
-		if (this.lastGap) line += ` gap ${this.lastGap.gap.seconds}s`;
-		if (errs.length) line += ` ⚠ ${errs.join("; ")}`;
-		this.deps.status(line);
 	}
 
 	stop(): void {
@@ -220,10 +180,8 @@ export class Heartbeat {
 		this.owners.clear();
 		this.configErrors = [];
 		this.hostErrors.clear();
-		this.homeError = undefined;
 		this.lastClock = undefined;
 		this.lastGap = undefined;
-		this.deps.status(undefined);
 		this.armed = false;
 	}
 
@@ -253,14 +211,12 @@ export class Heartbeat {
 					this.mountHost(current, res);
 				} else {
 					this.owners.set(entry.slug, res.owner);
-					this.refreshStatus();
 				}
 			})
 			.catch((e) => {
 				if (this.generation !== gen) return;
 				this.hostErrors.set(entry.slug, `lease: ${e instanceof Error ? e.message : String(e)}`);
 				console.error(`[wayne-bot ${entry.slug}] lease claim failed:`, e);
-				this.refreshStatus();
 			})
 			.finally(() => {
 				this.claiming.delete(entry.slug);
@@ -277,7 +233,6 @@ export class Heartbeat {
 			} catch {}
 			this.hostErrors.set(bot.slug, e instanceof Error ? e.message : String(e));
 			console.error(`[wayne-bot ${bot.slug}] host() failed:`, e);
-			this.refreshStatus();
 			return;
 		}
 		const now = this.deps.now();
@@ -298,7 +253,6 @@ export class Heartbeat {
 			this.hostErrors.set(bot.slug, msg);
 			console.error(`[wayne-bot ${bot.slug}] initial host tick failed:`, e);
 		}
-		this.refreshStatus();
 	}
 
 	private ensureWatcher(rec: HostedEntry): void {

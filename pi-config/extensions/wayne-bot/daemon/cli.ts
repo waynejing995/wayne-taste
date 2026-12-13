@@ -26,6 +26,7 @@ function statusText(status: DaemonStatus): string {
 				return `${bot.slug.padEnd(width)}${body}${bot.error ? ` ⚠ ${bot.error}` : ""}`;
 			})
 			: ["no enabled bots"]),
+		...status.configErrors.map((message) => `config error: ${message}`),
 	];
 	if (status.gap) lines.push(`Last gap: ${status.gap.kind} ${status.gap.seconds}s at ${status.gap.at}`);
 	lines.push(status.lastTick ? `last tick ${status.lastTick}` : "last tick never");

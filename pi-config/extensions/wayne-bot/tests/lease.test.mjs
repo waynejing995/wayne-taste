@@ -63,7 +63,6 @@ if (process.argv[2] === "--worker") {
 		},
 		host: (bot) => createHost(bot, {}),
 		now: () => ({ wall: Date.now(), mono: performance.now() }),
-		status: () => {},
 		setInterval(fn, ms) {
 			if (ms !== TICK_MS) throw new Error(`expected ${TICK_MS}ms, got ${ms}`);
 			intervalHandle = setInterval(fn, 250);
@@ -137,7 +136,6 @@ await check("U8: Invariant 3 — at most one engine holds a bot lease across gen
 							};
 						},
 						now: () => ({ wall: 1_700_000_000_000, mono: 1000 }),
-						status: () => {},
 						setInterval: () => 1,
 						clearInterval: () => {},
 					});
@@ -269,10 +267,15 @@ await check("U9: two real Heartbeat processes under unshare -rn isolate sockets,
 		strictEqual(legacyOwners.length, 1);
 		strictEqual(legacyOwners[0].pid, legacyChild.pid, "legacy socket kept by legacy process");
 
+		// Each run appends `<minute it ran>:<ppid>`. A wait that crosses a minute boundary legitimately runs the every-1 job
+		// once per minute; the fault is two runs in one minute, so assert no minute repeats.
+		const fireIds = (lines) => lines.map((l) => l.slice(0, l.lastIndexOf(":")));
 		const linesA1 = readFileSync(logA, "utf8").trim().split("\n").filter(Boolean);
 		const linesB1 = readFileSync(logB, "utf8").trim().split("\n").filter(Boolean);
-		strictEqual(linesA1.length, 1, `alpha ran once, got ${linesA1.join(",")}`);
-		strictEqual(linesB1.length, 1, `beta ran once, got ${linesB1.join(",")}`);
+		ok(linesA1.length >= 1, `alpha ran, got ${linesA1.join(",")}`);
+		ok(linesB1.length >= 1, `beta ran, got ${linesB1.join(",")}`);
+		strictEqual(new Set(fireIds(linesA1)).size, linesA1.length, `alpha fired a fire twice: ${linesA1.join(",")}`);
+		strictEqual(new Set(fireIds(linesB1)).size, linesB1.length, `beta fired a fire twice: ${linesB1.join(",")}`);
 
 		// 3. SIGKILL alpha's holder, plant an overdue job + stale claim (> 15m old), and verify survivor takes over and reruns it
 		const victimPid = alphaOwners[0].pid;

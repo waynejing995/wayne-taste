@@ -1,6 +1,8 @@
 import { deepStrictEqual, match, ok, strictEqual } from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -44,8 +46,8 @@ async function check(label, fn) {
 	}
 }
 
-function command(args) {
-	const child = spawn(WB, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+function command(args, extraEnv = {}) {
+	const child = spawn(WB, args, { env: { ...env, ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
 	let stdout = "";
 	let stderr = "";
 	child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -70,6 +72,19 @@ async function stop(child, signal = "SIGTERM") {
 		new Promise((_, reject) => setTimeout(() => reject(new Error("daemon did not stop in 2s")), 2000)),
 	]);
 	return result[0];
+}
+
+/** A foreign process that holds `chatId`'s lease (the U7 holder) until it is killed. Resolves once it holds it. */
+function spawnLeaseHolder(chatId) {
+	const holder = spawn(process.execPath, ["--no-warnings", "--import", join(PKG, "bin", "strip-types.mjs"), "-e", `import('pi-ext-m365/lease').then(async m=>{const r=await m.claim({chatId:${JSON.stringify(chatId)},label:'foreign',pid:process.pid,sessionId:'foreign-session',cwd:${JSON.stringify(realpathSync(root))},since:new Date().toISOString()});if('owner'in r)process.exit(2);console.log('READY');setInterval(()=>{},1000)})`], { env, cwd: PKG, stdio: ["ignore", "pipe", "pipe"] });
+	return new Promise((resolve, reject) => {
+		let out = "";
+		holder.stdout.on("data", (c) => {
+			out += c;
+			if (out.includes("READY")) resolve(holder);
+		});
+		holder.once("close", (code) => reject(new Error(`lease holder exited ${code}`)));
+	});
 }
 
 try {
@@ -510,6 +525,81 @@ try {
 			strictEqual(wakeCount, 1, `expected 1 board_wakes row for card #${u29CardId}`);
 		} finally {
 			wakeDb.close();
+		}
+	});
+
+	await check("F2: a standby bot's bound home is still rung", async () => {
+		const storeB = storeForBot(beta);
+		const preIds = readLive(storeB).map((r) => r.id);
+		if (preIds.length) doneRows(storeB, preIds, "pre-f2 cleanup");
+		const holder = await spawnLeaseHolder(leaseIds(beta).heartbeat);
+		children.push(holder);
+		const next = command(["daemon", "run"]);
+		children.push(next.child);
+		let homeLease;
+		let bellB;
+		let rings = 0;
+		try {
+			const ready = await waitForStatus();
+			strictEqual(ready.bots.find((bot) => bot.slug === "beta")?.state, "standby");
+			// Stand-in home: this process holds beta's home lease and listens on its bell, so the only ring can come from the daemon.
+			// (A child HomeBinding would not discriminate: its own inbox watcher flushes an inbox row without any ring.)
+			const claimed = await claim({ chatId: leaseIds(beta).home, label: "f2 home", pid: process.pid, sessionId: "f2", cwd: beta.home, since: new Date().toISOString() });
+			ok("lease" in claimed, `expected home lease claim, got ${JSON.stringify(claimed)}`);
+			homeLease = claimed.lease;
+			bellB = await listenBell("beta", () => { rings++; return { state: "idle-empty", delivered: [] }; }, root);
+
+			const add = await command(["--bot", "beta", "inbox", "add", "--source", "agents", "--place", "f2", "--key", "f2-beta", "--subject", "f2 beta notify", "--field", "event=stalled"]).result;
+			strictEqual(add.code, 0, add.stderr);
+			ok(add.stdout.startsWith("notify "), add.stdout);
+			strictEqual((await command(["daemon", "tick"]).result).code, 0);
+			const deadline = Date.now() + 3000;
+			while (rings < 1 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+			ok(rings >= 1, `standby beta's bound home was not rung (rings ${rings})`);
+		} finally {
+			bellB?.close();
+			homeLease?.close();
+			await stop(next.child, "SIGTERM").catch(() => {});
+			holder.kill("SIGTERM");
+			await once(holder, "close").catch(() => {});
+			const ids = readLive(storeB).map((r) => r.id);
+			if (ids.length) doneRows(storeB, ids, "post-f2 cleanup");
+		}
+	});
+
+	await check("F4/F3: daemon status text lists config errors; a claim that cannot finish is the bot's error", async () => {
+		const root3 = join(temp, "bots3");
+		const gamma = createBot("gamma", { name: "Gamma" }, root3);
+		mkdirSync(join(root3, "broken"), { recursive: true });
+		writeFileSync(join(root3, "broken", "bot.yaml"), "id: [1]\nname: Broken\n");
+		// A process that holds gamma's watch name and never answers makes claim() wait out its ask timeout and throw.
+		const holdName = `\0pi-teams-watch:${process.getuid()}:${createHash("sha1").update(leaseIds(gamma).heartbeat).digest("hex")}`;
+		const silent = net.createServer(() => {});
+		await new Promise((resolve, reject) => {
+			silent.once("error", reject);
+			silent.listen(holdName, resolve);
+		});
+		const env3 = { WAYNE_BOTS_DIR: root3 };
+		const next = command(["daemon", "run"], env3);
+		children.push(next.child);
+		try {
+			let gammaStatus;
+			const deadline = Date.now() + 6000;
+			while (Date.now() < deadline) {
+				const reply = await callDaemon(root3, { cmd: "status" });
+				gammaStatus = "ok" in reply && reply.ok ? reply.bots.find((bot) => bot.slug === "gamma") : undefined;
+				if (gammaStatus?.error) break;
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			}
+			strictEqual(gammaStatus?.state, "claiming");
+			match(gammaStatus?.error ?? "", /did not answer within 2000 ms/);
+			const text = await command(["daemon", "status"], env3).result;
+			strictEqual(text.code, 0, text.stderr);
+			match(text.stdout, /^config error: .*broken/m);
+			match(text.stdout, /^gamma\s+claiming ⚠ lease: /m);
+		} finally {
+			await stop(next.child, "SIGTERM");
+			silent.close();
 		}
 	});
 } finally {

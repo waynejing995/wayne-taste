@@ -91,7 +91,7 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 		try {
 			const owners = await listOwners();
 			const homes = new Set(owners.map((owner) => owner.chatId));
-			for (const { bot } of heartbeat.hostedDetails()) {
+			for (const bot of enabledBots()) {
 				if (!homes.has(leaseIds(bot).home)) continue;
 				const store = storeForBot(bot);
 				const cursor = readCursor(store) ?? 0;
@@ -157,7 +157,6 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 		},
 		host: (bot) => createHost(bot, { judge, signal: controller.signal, onUpdate: reportHostUpdates }),
 		now,
-		status: () => {},
 		setInterval: (fn, ms) => {
 			heartbeatTimer = setTimer(fn, ms);
 			return heartbeatTimer;
@@ -175,10 +174,14 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 		const bots: BotStatus[] = [];
 		for (const entry of enabledBots()) {
 			const live = hosted.get(entry.slug);
-			if (live) bots.push({ slug: entry.slug, state: "hosted", since: live.since, error: live.host.error?.(), agents: live.host.describeAgents?.() });
-			else {
+			const hostError = diagnostics.hostErrors.get(entry.slug);
+			if (live) {
+				const error = live.host.error?.() ?? hostError;
+				bots.push({ slug: entry.slug, state: "hosted", since: live.since, ...(error ? { error } : {}), agents: live.host.describeAgents?.() });
+			} else {
 				const owner = diagnostics.owners.get(entry.slug);
-				bots.push(owner ? { slug: entry.slug, state: "standby", owner } : { slug: entry.slug, state: "claiming" });
+				const base: BotStatus = owner ? { slug: entry.slug, state: "standby", owner } : { slug: entry.slug, state: "claiming" };
+				bots.push(hostError ? { ...base, error: hostError } : base);
 			}
 		}
 		const gap = diagnostics.gap;
