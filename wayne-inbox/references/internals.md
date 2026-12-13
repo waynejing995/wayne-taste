@@ -2,7 +2,7 @@
 
 How the watchers, files and jobs work. Read this only to change or debug the inbox, not to handle a card.
 
-The inbox itself (bot profiles, CLI, heartbeat scheduler, PR watch, agent probe, Teams digest job, card delivery) is the `wayne-bot` plugin (`pi-config/extensions/wayne-bot/`, see its README). `m365` (`pi-config/extensions/m365/`) keeps Teams and Outlook. This skill keeps what is Wayne's: the role, his `rules.yaml`, his card note, and `trace-monitor`.
+The inbox itself (bot profiles, CLI, the `wayne-botd` scheduler, PR watch, agent probe, Teams digest job, card delivery) is the `wayne-bot` plugin (`pi-config/extensions/wayne-bot/`, see its README). `m365` (`pi-config/extensions/m365/`) keeps Teams and Outlook. This skill keeps what is Wayne's: the role, his `rules.yaml`, his card note, and `trace-monitor`.
 
 ## Runtime state (`wayne-bot.sqlite` + inbox files, never in a repo)
 
@@ -12,10 +12,10 @@ All bot runtime state lives in one WAL SQLite database, `$WAYNE_BOTS_DIR/wayne-b
 | --- | --- | --- |
 | `inbox_rows`, `inbox_rows_fts` | `wb inbox` / `wb inbox done` | live rows (`open` or `claimed`), archived rows (`state` = `done`, preserving keys so an event is never recorded twice), and trigram FTS5 index |
 | `thens` | `wb inbox then` / `wb inbox then-done`; scheduler marks `fired` / `reminded` | deferred actions: row, trigger, action, when added, newest row id at arm time (`agent-result` only counts a later RESULT row) |
-| `cursors` | `wayne-bot` extension, `wb inbox`, `wb inbox github poll` | per-bot cursors: `observed` (was `cursors/agents.json`), `agent-events` (byte offset + inode of `agent-events.jsonl`), `agent-said` (no-result output hashes), `github` (per-scope poll positions), `github-prs-seed` (legacy `github-prs.since` seed), `session-push` (highest pushed row id) |
+| `cursors` | `wayne-botd` (agents tailer), home session (`session-push`), `wb inbox`, `wb inbox github poll` | per-bot cursors: `observed` (was `cursors/agents.json`), `agent-events` (byte offset + inode of `agent-events.jsonl`), `agent-said` (no-result output hashes), `github` (per-scope poll positions), `github-prs-seed` (legacy `github-prs.since` seed), `session-push` (highest pushed row id) |
 | `agent_watches` | `wb agent add|close` / probe | watched agent sessions (`name`, `mux`, `host`, `pane`, `result`, `thread`, `goal`, `since`, `closing`) |
 | `pr_watches` | `wb pr watch|unwatch`, `addEvent` | per-PR watches (`repo`, `number`, `owner`, `note`, `added_at`, `closed_at`, `close_reason`); auto-reviews and failed checks become `do` rows for `owner`, merges log and close the watch |
-| `schedule_state`, `schedule_claims` | scheduler (`heartbeat` / `schedule run`) | per-job run state (`next_fire`, `last`, `last_ok`, `fires`, `streak`, `backoff_until`, `incident_row`, `turn_fire`, `backfill_since`) and fire claims (`pid`, `claimed_at_ms`; stale after 15 min or job timeout + 1 min) |
+| `schedule_state`, `schedule_claims` | scheduler (`wayne-botd` / `schedule run`) | per-job run state (`next_fire`, `last`, `last_ok`, `fires`, `streak`, `backoff_until`, `incident_row`, `turn_fire`, `backfill_since`) and fire claims (`pid`, `claimed_at_ms`; stale after 15 min or job timeout + 1 min) |
 | `hints` | `wb inbox hint add|done`, home context injection | timed reminders (`key`, `text`, `due_at`, `every_minutes`, `injected_at`, `done_at`) delivered into the bound home session (`wayne-bot-context`) |
 | `bot_imports`, `meta` | `state/legacy-import` (`wb db import` / first bot access) | one-time per-bot import records (`rows`, `thens`, `cursors`, `agents`, `schedule`, `prs`) and root `board_import` |
 | `board_cards`, `board_comments`, `board_events`, `board_wakes` | `wb board` / bridge / `home` drain | shared local task board across all bots |
@@ -40,12 +40,12 @@ The plugin's `inbox/templates/rules.yaml` is a mock example. Never copy real cha
 
 ```mermaid
 flowchart LR
-  T[wayne-bot heartbeat: every 15 s while a main omp session is open, one host per enabled bot] --> W[job github-prs: wb inbox github poll]
+  T[wayne-botd systemd user service: every 15 s, one host per enabled bot] --> W[job github-prs: wb inbox github poll]
   W -->|wb inbox add| L[("wayne-bot.sqlite: inbox_rows (live)")]
   T --> G[job agent-probe: wb agent probe, sessions without push]
   G -->|wb inbox add| L
   R[wayne-agent-report in each pushed omp] -->|append| E[(agent-events.jsonl, per host)]
-  E -->|local dir watch / ssh tail -F| X[wayne-bot extension: agents tailer]
+  E -->|local dir watch / ssh tail -F| X[wayne-botd: agents tailer]
   X -->|wb inbox add| L
   T --> D[job teams-digest: headless omp/pi reads teams_watch chats + self-chat]
   D -->|wb inbox ask / fact| L
@@ -110,11 +110,11 @@ In omp: start in `~/.wayne/bots/<slug>` (`omp --cwd ~/.wayne/bots/<slug>` or `/m
 
 ## Jobs
 
-The scheduler runs in the `wayne-bot` plugin heartbeat (15 s timer, not in systemd), in the first main interactive omp session that claims the bot's heartbeat lease. Nothing runs while no main omp session is open; a missed fire runs once at the next tick (subject to `--catch-up` / `--catch-up-window`). The tick does not wait for its jobs: a job still running (a 15-minute digest) is skipped by later ticks, which keep running the other due jobs and the then-actions. A shell job's argv has the plugin's `bin/` first on PATH, so `wb` resolves. A prompt job runs `omp -p` (else `pi -p`, or `INBOX_AGENT`) in the inbox directory, `{{since}}` replaced by the last successful run (24 h ago at first). A `turn` job waits for an idle bound home session (`omp --cwd ~/.wayne/bots/<slug>`) up to `--deliver-within` minutes (default 30) and injects the prompt directly into that session. A `quiet` job records no row when it succeeds (it writes its own rows); a failure always records a `notify` row. A judged job's output goes to a small model (omp: the `tiny` role; pi: the session model) that answers INJECT or SKIP.
+The scheduler runs in `wayne-botd` (`wb daemon run`, the `systemd --user` unit `wayne-botd.service`; `wb daemon install --now` links and starts it): a 15 s tick claims each enabled bot's heartbeat lease and hosts that bot. No omp session runs jobs or holds a heartbeat lease. Nothing runs while `wayne-botd` is down (`wb daemon status`, or the first line of `/bot`); a missed fire runs once at the next tick (subject to `--catch-up` / `--catch-up-window`), and `wb daemon tick [slug]` ticks now. The tick does not wait for its jobs: a job still running (a 15-minute digest) is skipped by later ticks, which keep running the other due jobs and the then-actions. A shell job's argv has the plugin's `bin/` first on PATH, so `wb` resolves. A prompt job runs `omp -p` (else `pi -p`, or `INBOX_AGENT`) in the inbox directory, `{{since}}` replaced by the last successful run (24 h ago at first). A `turn` job waits for an idle bound home session (`omp --cwd ~/.wayne/bots/<slug>`) up to `--deliver-within` minutes (default 30) and injects the prompt directly into that session. A `quiet` job records no row when it succeeds (it writes its own rows); a failure always records a `notify` row. A judged job's output goes to a headless `omp -p` (else `pi -p`, or `INBOX_AGENT`; the default model, 60 s timeout) that answers INJECT or SKIP; any other answer fails the job.
 
 ## Then-actions
 
-`wb inbox then <id> --when <trigger> -- <action>` hangs a follow-up on a live row. Triggers: `pr-merged:<owner/repo>#<n>` (the PR watch's `github:<repo>#<n>:merged` row exists), `gh-run:<owner/repo>:<run-id>` (`gh run view` says completed), `agent-result:<name>` (a RESULT row for that agent newer than the then, other than the RESULT version it was armed on), `at:<YYYY-MM-DD HH:MM>`. The hosted bot checks on every inbox change; the heartbeat tick also checks `gh-run`, `at:` and reminders. A trigger makes one `do` row (`then` tag, owner `coordinator`): "Trigger X happened; you owe: <action>". An open then has one live card: a reminder is due 10 minutes, 1 hour and 4 hours after its last card, then daily, one per check, and it archives the previous card. `inbox then-done <id> <n>` closes the then and archives its card; `inbox done` on a then card refuses and names that command. `wb inbox done <id>` refuses while a fired one is open (`--force --note` overrides). Closing a then never ends a watch. An unfired then stays armed after its row is done. `inbox ls` and `/bot` list the open ones.
+`wb inbox then <id> --when <trigger> -- <action>` hangs a follow-up on a live row. Triggers: `pr-merged:<owner/repo>#<n>` (the PR watch's `github:<repo>#<n>:merged` row exists), `gh-run:<owner/repo>:<run-id>` (`gh run view` says completed), `agent-result:<name>` (a RESULT row for that agent newer than the then, other than the RESULT version it was armed on), `at:<YYYY-MM-DD HH:MM>`. The hosted bot checks on every inbox change; each `wayne-botd` tick also checks `gh-run`, `at:` and reminders. A trigger makes one `do` row (`then` tag, owner `coordinator`): "Trigger X happened; you owe: <action>". An open then has one live card: a reminder is due 10 minutes, 1 hour and 4 hours after its last card, then daily, one per check, and it archives the previous card. `inbox then-done <id> <n>` closes the then and archives its card; `inbox done` on a then card refuses and names that command. `wb inbox done <id>` refuses while a fired one is open (`--force --note` overrides). Closing a then never ends a watch. An unfired then stays armed after its row is done. `inbox ls` and `/bot` list the open ones.
 
 ## Agent sessions
 
@@ -159,7 +159,7 @@ The default rules make `result`, `idle`, `ask` and `ended` rows `do`: the card s
 
 ## Resume after a restart
 
-1. Ensure the session starts or `/move`s into the bot folder (`omp --cwd ~/.wayne/bots/<slug>`) so `HomeBinding` attaches and resumes delivery from the `session-push` and `agent-events` database cursors in `wayne-bot.sqlite`. Check `/bot` for home binding, hosted bots, and open rows. Agent sessions need nothing more: the `agent-probe` job runs in whichever session holds the bot's heartbeat lease, the tailer resumes from the `agent-events` database cursor, and every event written while no session delivered arrives once in the first batch.
+1. Ensure the session starts or `/move`s into the bot folder (`omp --cwd ~/.wayne/bots/<slug>`) so `HomeBinding` attaches and resumes delivery from the `session-push` database cursor in `wayne-bot.sqlite`. Check `/bot` for the `wayne-botd` line, home binding, hosted bots, and open rows. Agent sessions need nothing more: the `agent-probe` job and the tailer run in `wayne-botd`, the tailer resumes from the `agent-events` database cursor, and every event written while no session delivered arrives once in the first batch. If `wb daemon status` says `wayne-botd` is not running, or the scheduler code changed, run `systemctl --user restart wayne-botd`; a scheduler upgrade needs only that restart, never an omp restart.
 2. Read the `teams_watch` section of `~/.wayne/inbox/rules.yaml`. For each chat call `teams_watch` with `action: start`, its `chat_id` and `policy`; pass `interval_sec` on the first call.
 3. Report what is watched. Do not invent chats or policies that are not in the file.
 
