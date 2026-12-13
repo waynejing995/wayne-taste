@@ -4,14 +4,12 @@
  * Owns one bot's InboxStore, AgentTailer, single-flight then-action checker, and detached
  * job execution. Never awaits jobs or throws synchronously from `tick()`.
  */
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { listOwners, type WatchOwner } from "pi-ext-m365/lease";
 import { AgentTailer } from "../inbox/agents.ts";
-import { DEFAULT_DELIVER_WITHIN, fireTime, readJobs, requeueTurnFire, runDue, settleTurnFire, type Job } from "../inbox/cli/jobs.ts";
+import { DEFAULT_DELIVER_WITHIN, fireTime, readJobs, requeueTurnFire, runDue, settleTurnFire, type Job, type Verdict } from "../inbox/cli/jobs.ts";
 import { inbox as inboxCli } from "../inbox/cli/main.ts";
 import { storeForBot, type InboxStore } from "../inbox/cli/store.ts";
 import { checkThens } from "../inbox/cli/thens.ts";
-import { judgeOutput } from "../inbox/schedule.ts";
 import type { ClockGap } from "./clock.ts";
 import { leaseIds, type BotProfile } from "./registry.ts";
 
@@ -26,7 +24,8 @@ export interface BotHost {
 }
 
 export interface HostDeps {
-	getCtx(): ExtensionContext | undefined;
+	/** Judges a judged job's output. Absent: judged jobs are skipped, as in a process with no session. */
+	judge?(prompt: string, output: string): Promise<Verdict>;
 	onUpdate?: () => void;
 	agent?: string;
 	/** Tests inject a failing query. Production reads the live lease table. */
@@ -74,7 +73,7 @@ export function createHost(bot: BotProfile, deps: HostDeps): BotHost {
 		}
 	}
 
-	/** Expire a waiting fire past its window, skip a never-delivered fire with no home, recover a dead running fire. */
+	/** Expire a waiting fire past its window, recover a dead running fire. */
 	function tendTurns(at: Date): Promise<void> {
 		return track(
 			(deps.listOwners ?? listOwners)()
@@ -101,7 +100,6 @@ export function createHost(bot: BotProfile, deps: HostDeps): BotHost {
 				settleTurnFire(store, job.name, tf.fire, "waiting", tf.attempts, { status: "skipped", detail: `skipped: not delivered within ${within} min` }, at);
 				return;
 			}
-			if (tf.attempts === 0 && !home) settleTurnFire(store, job.name, tf.fire, "waiting", 0, { status: "skipped", detail: "skipped: no home session" }, at);
 			return;
 		}
 		const live = !!home && home.pid === tf.pid && home.sessionId === tf.session && tf.pid !== undefined && alive(tf.pid);
@@ -157,15 +155,7 @@ export function createHost(bot: BotProfile, deps: HostDeps): BotHost {
 					void track(
 						runDue(
 							store,
-							{
-								session: true,
-								judge: (prompt, output) => {
-									const ctx = deps.getCtx();
-									if (!ctx) return Promise.reject(new Error("judge needs an active session"));
-									return judgeOutput(ctx, prompt, output);
-								},
-								agent: deps.agent,
-							},
+							{ session: !!deps.judge, judge: deps.judge, agent: deps.agent },
 							at,
 						)
 							.then((lines) => {

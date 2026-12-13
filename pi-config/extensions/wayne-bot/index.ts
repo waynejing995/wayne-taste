@@ -20,6 +20,7 @@ import {
 	tick as homeTick,
 } from "./bots/home.ts";
 import { createHost } from "./bots/host.ts";
+import { headlessJudge } from "./inbox/schedule.ts";
 import { BotConfigError, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./bots/registry.ts";
 import { setStatusPart } from "./core/status-row.ts";
 import { KILL_VERB, killGuard, readAgents } from "./inbox/cli/agents.ts";
@@ -62,7 +63,7 @@ function getHeartbeat(): Heartbeat {
 			},
 			host: (bot) =>
 				createHost(bot, {
-					getCtx: () => processHeartbeat?.currentCtx(),
+					judge: headlessJudge,
 					onUpdate: () => processHeartbeat?.refreshStatus(),
 				}),
 			now: () => ({ wall: Date.now(), mono: performance.now() }),

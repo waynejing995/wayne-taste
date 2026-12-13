@@ -1,5 +1,5 @@
 /**
- * U15, U16, U35, U36, U37, U41, U42: a `turn` fire lives on disk until its turn ends.
+ * U15, U16, U21, U35, U36, U37, U41, U42: a `turn` fire lives on disk until its turn ends.
  *
  * Two-process cases (U36, U41) use real abstract sockets. The runner starts this file under `unshare -rn`.
  *
@@ -335,7 +335,7 @@ try {
 		host.close();
 	});
 
-	await check("U15: 29 min stays waiting, 30 min skips, and no home skips on the first offer", async () => {
+	await check("U15: 29 min stays waiting, 30 min skips, and no home waits on the first offer", async () => {
 		const bot = createBot("u15b");
 		const store = storeForBot(bot);
 		const host = createHost(bot, { getCtx: () => undefined });
@@ -357,8 +357,8 @@ try {
 		writeTurn(store, { next_fire: "2026-11-10 13:00" });
 		releaseHome();
 		await offer(host, store, at("2026-11-10 13:00"));
-		strictEqual(jobOf(store).turn_fire, undefined);
-		ok(String(jobOf(store).last.detail).includes("no home session"), jobOf(store).last.detail);
+		strictEqual(jobOf(store).turn_fire?.state, "waiting", "no home on the first offer: still waiting");
+		ok(!String(jobOf(store).last?.detail ?? "").includes("no home session"));
 		host.close();
 	});
 
@@ -691,11 +691,13 @@ try {
 						releaseHome();
 						await tickAt();
 						// A fire the minute-90 tick requeued (running, home gone) counts its window from the requeue
-						// time, so one more tick past deliver_within must settle every remaining path.
+						// time, so one more tick past deliver_within must settle it.
 						minute += 31;
 						await tickAt();
+						// The 12:00 fire is settled. A recurring job may open a later slot on the way (a slot with no
+						// home waits its own window), so the invariant is per fire, not "no fire pending".
 						const job = jobOf(store);
-						strictEqual(job.turn_fire, undefined);
+						ok(job.turn_fire?.fire !== "2026-11-10T1200", `the 12:00 fire settled: ${JSON.stringify(job.turn_fire)}`);
 						ok(["ok", "fail", "skipped"].includes(job.last?.status), JSON.stringify(job.last));
 						const sends = localSent.filter((m) => m.customType === "wayne-bot-turn" && String(m.details?.marker).startsWith("wake:2026-11-10T1200:")).length;
 						ok(sends <= 2, `sent ${sends}`);
@@ -751,7 +753,29 @@ try {
 		}
 	});
 
-	await check("U42: a requeued fire waits for /resume; a never-delivered fire skips without a home", async () => {
+	await check("U21: no home waits until deliver_within; a home bound at minute 10 delivers it", async () => {
+		const bot = createBot("u21");
+		const store = storeForBot(bot);
+		const host = createHost(bot, { getCtx: () => undefined });
+		writeTurn(store, { deliver_within: 30 });
+		await offer(host, store, at("2026-11-10 12:00"));
+		strictEqual(jobOf(store).turn_fire?.state, "waiting");
+		await offer(host, store, plus("2026-11-10 12:00", 9));
+		strictEqual(jobOf(store).turn_fire?.state, "waiting", "minute 9, no home");
+		const ctx = ctxFor(bot, { id: "late-home" });
+		await syncHome(ctx);
+		await offer(host, store, plus("2026-11-10 12:00", 10));
+		strictEqual(jobOf(store).turn_fire?.state, "waiting", "minute 10, home bound: the host leaves the fire to the home");
+		homeTick(plus("2026-11-10 12:00", 10), ctx);
+		await sleep(40);
+		strictEqual(sent.length, 1, "delivered to the home at minute 10");
+		strictEqual(sent[0].message.details.marker, "wake:2026-11-10T1200:1");
+		strictEqual(jobOf(store).turn_fire.state, "running");
+		ok(!String(jobOf(store).last?.detail ?? "").includes("no home session"));
+		host.close();
+	});
+
+	await check("U42: a requeued fire waits for /resume; a never-delivered fire waits out its window without a home", async () => {
 		const bot = createBot("u42");
 		const store = storeForBot(bot);
 		const host = createHost(bot, { getCtx: () => undefined });
@@ -777,10 +801,16 @@ try {
 		strictEqual(jobOf(store).turn_fire, undefined);
 		ok(jobOf(store).last.detail.includes("not delivered within 30 min"), jobOf(store).last.detail);
 
-		writeTurn(store, { next_fire: "2026-11-10 16:00" });
+		writeTurn(store, { next_fire: "2026-11-10 16:00", deliver_within: 30 });
 		releaseHome();
 		await offer(host, store, at("2026-11-10 16:00"));
-		ok(String(jobOf(store).last.detail).includes("no home session"), jobOf(store).last.detail);
+		strictEqual(jobOf(store).turn_fire?.state, "waiting", "no home on the first offer: still waiting");
+		await offer(host, store, plus("2026-11-10 16:00", 29));
+		strictEqual(jobOf(store).turn_fire?.state, "waiting", "minute 29, still no home: still waiting");
+		await offer(host, store, plus("2026-11-10 16:00", 30));
+		strictEqual(jobOf(store).turn_fire, undefined);
+		strictEqual(jobOf(store).last.status, "skipped");
+		ok(jobOf(store).last.detail.includes("not delivered within 30 min"), jobOf(store).last.detail);
 		host.close();
 	});
 

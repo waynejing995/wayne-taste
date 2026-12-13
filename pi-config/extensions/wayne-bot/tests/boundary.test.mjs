@@ -167,7 +167,6 @@ await check("U21: m365 package.json exports matches the seven-entry map and dige
 	});
 	const smallModel = await jiti.import("pi-ext-m365/small-model");
 	strictEqual(typeof smallModel.askSmall, "function");
-	ok(readFileSync(join(WAYNE_BOT, "inbox", "schedule.ts"), "utf8").includes('from "pi-ext-m365/small-model"'));
 });
 
 await check("U22: ledger verbs succeed without m365/node_modules, while agent probe and board list fail naming missing dep", () => {
