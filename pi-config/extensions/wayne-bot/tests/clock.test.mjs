@@ -48,6 +48,8 @@ await check("U27: detected gap shows in status part for 1h (59m present, 61m gon
 			},
 			now: () => ({ wall, mono }),
 			status: (line) => statuses.push(line),
+			setInterval: () => 1,
+			clearInterval: () => {},
 		});
 
 		// Tick 1: baseline, no gap

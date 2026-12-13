@@ -352,16 +352,23 @@ await check("U40: every bot-scoped table's first primary-key column is bot_slug,
 	}
 });
 
-/** Import specifiers of one `.ts` file: static `import … from "x"` / `export … from "x"` and dynamic `import("x")`. */
+/** Runtime import specifiers: static value imports/re-exports plus literal dynamic imports; strip type-only edges. */
 function importSpecifiers(file) {
 	const src = readFileSync(file, "utf8");
 	const out = [];
-	for (const m of src.matchAll(/\b(?:import|export)\b[^"'`;]*?\bfrom\s*["']([^"']+)["']/g)) out.push(m[1]);
-	for (const m of src.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)) out.push(m[1]);
+	for (const match of src.matchAll(/\b(?:import|export)\s+(?!type\b)([^"'`;]*?)\s+from\s*["']([^"']+)["']/g)) {
+		const bindings = match[1].trim();
+		if (/^\{/.test(bindings)) {
+			const values = bindings.slice(1, -1).split(",").filter((part) => part.trim() && !part.trim().startsWith("type "));
+			if (!values.length) continue;
+		}
+		out.push(match[2]);
+	}
+	for (const match of src.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)) out.push(match[1]);
 	return out;
 }
 
-/** Every `.ts` file reachable from `entry` through relative imports; bare package specifiers are not followed. */
+/** Every `.ts` file reachable from `entry` through relative imports and declared m365 package exports. */
 function reachableFrom(entry) {
 	const seen = new Set();
 	const queue = [resolve(entry)];
@@ -370,18 +377,29 @@ function reachableFrom(entry) {
 		if (seen.has(file)) continue;
 		seen.add(file);
 		for (const spec of importSpecifiers(file)) {
-			if (!spec.startsWith(".")) continue;
-			const target = resolve(dirname(file), spec.endsWith(".ts") ? spec : `${spec}.ts`);
-			if (existsSync(target)) queue.push(target);
+			let target;
+			if (spec.startsWith(".")) target = resolve(dirname(file), spec.endsWith(".ts") ? spec : `${spec}.ts`);
+			else if (spec.startsWith("pi-ext-m365/")) {
+				const sub = `./${spec.slice("pi-ext-m365/".length)}`;
+				const exports = JSON.parse(readFileSync(join(M365, "package.json"), "utf8")).exports;
+				if (exports[sub]) target = resolve(M365, exports[sub]);
+			}
+			if (target && existsSync(target)) queue.push(target);
 		}
 	}
 	return seen;
 }
 
-await check("U3: index.ts never reaches the heartbeat, host, daemon run/cli/install modules, and daemon/control.ts imports none of them", () => {
+await check("U35: daemon CLI import graph stays headless and index.ts excludes daemon runtime", () => {
 	const forbidden = ["bots/heartbeat.ts", "bots/host.ts", "daemon/run.ts", "daemon/cli.ts", "daemon/install.ts"].map((p) => join(WAYNE_BOT, p));
 	const reached = reachableFrom(join(WAYNE_BOT, "index.ts"));
 	for (const file of forbidden) ok(!reached.has(file), `index.ts reaches ${relative(WAYNE_BOT, file)}`);
+	const daemonReached = reachableFrom(join(WAYNE_BOT, "daemon", "cli.ts"));
+	ok(!daemonReached.has(join(WAYNE_BOT, "bots", "home.ts")), "daemon/cli.ts reaches bots/home.ts");
+	for (const file of daemonReached) {
+		const bad = importSpecifiers(file).filter((spec) => spec.startsWith("@earendil-works/"));
+		deepStrictEqual(bad, [], `${relative(WAYNE_BOT, file)} imports ${bad.join(", ")}`);
+	}
 	const control = importSpecifiers(join(WAYNE_BOT, "daemon", "control.ts")).filter((s) => s.startsWith("."));
 	for (const spec of control) {
 		const target = resolve(WAYNE_BOT, "daemon", spec);

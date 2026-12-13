@@ -61,25 +61,17 @@ if (process.argv[2] === "--worker") {
 			});
 			return "owner" in res ? { owner: describeOwner(res.owner) } : res.lease;
 		},
-		host: (bot) => createHost(bot, { getCtx: () => undefined }),
+		host: (bot) => createHost(bot, {}),
 		now: () => ({ wall: Date.now(), mono: performance.now() }),
 		status: () => {},
-	});
-	hb.arm({
-		agent: { kind: "main" },
-		hasUI: true,
-		cwd: process.cwd(),
-		sessionManager: { getSessionId: () => sid },
-		ui: { setStatus: () => {}, notify: () => {}, theme: { fg: (_c, s) => s } },
 		setInterval(fn, ms) {
 			if (ms !== TICK_MS) throw new Error(`expected ${TICK_MS}ms, got ${ms}`);
 			intervalHandle = setInterval(fn, 250);
 			return intervalHandle;
 		},
-		clearTimer(h) {
-			clearInterval(h);
-		},
+		clearInterval: (h) => clearInterval(h),
 	});
+	hb.start();
 	process.stdout.write("READY\n");
 	await new Promise(() => {});
 }
@@ -146,6 +138,8 @@ await check("U8: Invariant 3 — at most one engine holds a bot lease across gen
 						},
 						now: () => ({ wall: 1_700_000_000_000, mono: 1000 }),
 						status: () => {},
+						setInterval: () => 1,
+						clearInterval: () => {},
 					});
 					return {
 						hb,

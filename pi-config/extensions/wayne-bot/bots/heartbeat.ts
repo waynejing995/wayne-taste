@@ -4,7 +4,6 @@
  * detecting clock gaps, and publishing the shared `bot` status part.
  */
 import * as fs from "node:fs";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readLive } from "../state/rows.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { classifyGap, DIR_DEBOUNCE_MS, GAP_MS, type ClockGap, type ClockReading } from "./clock.ts";
@@ -22,8 +21,10 @@ export interface HeartbeatDeps {
 	host(bot: BotProfile): BotHost;
 	now(): ClockReading;
 	status(line: string | undefined): void;
-	/** Optional seam for I7/I8: runs after hosted bots on each tick. */
-	homeTick?(at: Date): void;
+	setInterval(fn: () => void, ms: number): unknown;
+	clearInterval(handle: unknown): void;
+	/** Runs after all hosted bots tick. */
+	onTick?(at: Date): void;
 }
 
 interface HostedEntry {
@@ -37,9 +38,7 @@ interface HostedEntry {
 
 export class Heartbeat {
 	private readonly deps: HeartbeatDeps;
-	private ctx: ExtensionContext | undefined;
-	private timerCtx: ExtensionContext | undefined;
-	private timer: ReturnType<typeof setInterval> | undefined;
+	private timer: unknown | undefined;
 	private armed = false;
 	private ticking = false;
 	private generation = 0;
@@ -57,27 +56,11 @@ export class Heartbeat {
 		this.deps = deps;
 	}
 
-	arm(ctx: ExtensionContext): void {
-		if (ctx.agent?.kind !== "main" || ctx.hasUI !== true) return;
-		if (this.armed) {
-			this.rebind(ctx);
-			return;
-		}
+	start(): void {
+		if (this.armed) return;
 		this.armed = true;
-		this.ctx = ctx;
-		this.timerCtx = ctx;
-		this.timer = ctx.setInterval(() => this.tick("timer"), TICK_MS);
+		this.timer = this.deps.setInterval(() => this.tick("timer"), TICK_MS);
 		this.tick("timer");
-	}
-
-	rebind(ctx: ExtensionContext): void {
-		if (ctx.agent && ctx.agent.kind !== "main") return;
-		if (ctx.hasUI === false) return;
-		this.ctx = ctx;
-	}
-
-	currentCtx(): ExtensionContext | undefined {
-		return this.ctx;
 	}
 
 	hosted(): Array<{ bot: string; since: string }> {
@@ -104,7 +87,7 @@ export class Heartbeat {
 		};
 	}
 
-	tick(reason: "timer" | "dir-change" | "command"): void {
+	tick(reason: "timer" | "dir-change" | "command", slug?: string): void {
 		if (this.ticking) return;
 		this.ticking = true;
 		try {
@@ -166,21 +149,22 @@ export class Heartbeat {
 				if (!activeSlugs.has(slug)) this.forget(slug);
 			}
 
-			for (const [slug, rec] of this.hosts) {
+			for (const [hostSlug, rec] of this.hosts) {
+				if (slug !== undefined && hostSlug !== slug) continue;
 				this.ensureWatcher(rec);
 				try {
 					rec.host.tick(atDate, gap);
-					this.hostErrors.delete(slug);
+					this.hostErrors.delete(hostSlug);
 				} catch (e) {
 					const msg = e instanceof Error ? e.message : String(e);
-					this.hostErrors.set(slug, msg);
-					console.error(`[wayne-bot ${slug}] host tick failed:`, e);
+					this.hostErrors.set(hostSlug, msg);
+					console.error(`[wayne-bot ${hostSlug}] host tick failed:`, e);
 				}
 			}
 
-			if (this.deps.homeTick) {
+			if (this.deps.onTick) {
 				try {
-					this.deps.homeTick(atDate);
+					this.deps.onTick(atDate);
 					this.homeError = undefined;
 				} catch (e) {
 					this.homeError = e instanceof Error ? e.message : String(e);
@@ -227,11 +211,8 @@ export class Heartbeat {
 	stop(): void {
 		this.generation++;
 		if (this.timer !== undefined) {
-			const cleaner = this.timerCtx?.clearTimer ?? this.ctx?.clearTimer;
-			if (typeof cleaner === "function") cleaner.call(this.timerCtx ?? this.ctx, this.timer);
-			else clearInterval(this.timer as unknown as ReturnType<typeof setInterval>);
+			this.deps.clearInterval(this.timer);
 			this.timer = undefined;
-			this.timerCtx = undefined;
 		}
 		for (const slug of [...this.hosts.keys()]) this.closeHost(slug);
 		this.claiming.clear();
@@ -243,7 +224,6 @@ export class Heartbeat {
 		this.lastClock = undefined;
 		this.lastGap = undefined;
 		this.deps.status(undefined);
-		this.ctx = undefined;
 		this.armed = false;
 	}
 

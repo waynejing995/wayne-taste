@@ -5,7 +5,7 @@
  *   node inbox/tests/schedule.test.mjs
  */
 import { deepStrictEqual, ok, rejects, strictEqual } from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createJiti } from "../../tests/host.mjs";
@@ -17,11 +17,13 @@ const { headlessJudge } = await jiti.import("../schedule.ts");
 const jobs = await jiti.import("../cli/jobs.ts");
 const { inbox } = await jiti.import("../cli/main.ts");
 const { openStore } = await jiti.import("../cli/store.ts");
+const { openSqlite } = await jiti.import("../cli/sqlite.ts");
 const { patchRunState } = await jiti.import("../../state/schedule.ts");
 const { createHost } = await jiti.import("../../bots/host.ts");
 const { findBot } = await jiti.import("../../bots/registry.ts");
 
-// The fake omp: logs its argv as one JSON line, then prints FAKE_OMP_ANSWER or exits FAKE_OMP_EXIT with FAKE_OMP_STDERR.
+// The fake omp: logs its argv as one JSON line, then sleeps if FAKE_OMP_PID_FILE is set,
+// prints FAKE_OMP_ANSWER, or exits FAKE_OMP_EXIT with FAKE_OMP_STDERR.
 const bin = mkdtempSync(join(tmpdir(), "inbox-judge-bin-"));
 const argvLog = join(bin, "argv.log");
 writeFileSync(
@@ -30,8 +32,9 @@ writeFileSync(
 		"#!/usr/bin/env node",
 		'const fs = require("node:fs");',
 		"fs.appendFileSync(process.env.FAKE_OMP_LOG, JSON.stringify(process.argv.slice(2)) + \"\\n\");",
-		'if (process.env.FAKE_OMP_EXIT !== undefined) { process.stderr.write(process.env.FAKE_OMP_STDERR ?? ""); process.exit(Number(process.env.FAKE_OMP_EXIT)); }',
-		'process.stdout.write(process.env.FAKE_OMP_ANSWER ?? "");',
+		'if (process.env.FAKE_OMP_PID_FILE) { fs.writeFileSync(process.env.FAKE_OMP_PID_FILE, String(process.pid)); setTimeout(() => {}, 30000); }',
+		'else if (process.env.FAKE_OMP_EXIT !== undefined) { process.stderr.write(process.env.FAKE_OMP_STDERR ?? ""); process.exit(Number(process.env.FAKE_OMP_EXIT)); }',
+		'else { process.stdout.write(process.env.FAKE_OMP_ANSWER ?? ""); }',
 		"",
 	].join("\n"),
 );
@@ -152,6 +155,28 @@ await check("U24: a non-zero exit rejects with the code and the stderr tail, and
 	ok(incident.note.includes("fatal: no key"), incident.note);
 });
 
+await check("U23: abort terminates the judge process group and rejects as AbortedError", async () => {
+	const pidFile = join(bin, "judge.pid");
+	writeFileSync(join(bin, "omp-sleep"), [
+		"#!/usr/bin/env node",
+		"require('node:fs').writeFileSync(process.env.JUDGE_PID_FILE, String(process.pid));",
+		"setTimeout(() => {}, 30000);",
+		"",
+	].join("\n"));
+	chmodSync(join(bin, "omp-sleep"), 0o755);
+	process.env.JUDGE_PID_FILE = pidFile;
+	const controller = new AbortController();
+	const pending = headlessJudge("rule", "output", { agent: join(bin, "omp-sleep"), signal: controller.signal, graceMs: 50 });
+	const deadline = Date.now() + 1000;
+	while (!existsSync(pidFile) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+	ok(existsSync(pidFile), "judge did not start");
+	controller.abort();
+	await rejects(pending, (e) => e.name === "AbortedError");
+	const pid = Number(readFileSync(pidFile, "utf8"));
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	await rejects(async () => process.kill(pid, 0), (e) => e.code === "ESRCH");
+});
+
 await check("U24: the judge prompt carries only the first 4000 characters of the output", async () => {
 	fake({ answer: "SKIP" });
 	const head = "#".repeat(4000);
@@ -161,7 +186,45 @@ await check("U24: the judge prompt carries only the first 4000 characters of the
 	ok(!prompt.includes("%"), "nothing past the cap");
 });
 
-for (const k of ["FAKE_OMP_ANSWER", "FAKE_OMP_EXIT", "FAKE_OMP_STDERR", "FAKE_OMP_LOG"]) delete process.env[k];
+await check("U23/I4: abort while the judge runs through runDue clears claims and leaves job and ledger untouched", async () => {
+	await judgedJob();
+	const beforeJob = jobs.readJobs(store)[0];
+	const fire = jobs.fireId(beforeJob);
+	const pidFile = join(home, "runner-judge.pid");
+	process.env.FAKE_OMP_PID_FILE = pidFile;
+	const controller = new AbortController();
+	try {
+		const pending = jobs.runDue(
+			store,
+			{ session: true, judge: (p, o) => headlessJudge(p, o, { signal: controller.signal, graceMs: 200 }), signal: controller.signal },
+			at("2026-11-10 12:00"),
+		);
+		const deadline = Date.now() + 2000;
+		while (!existsSync(pidFile) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+		ok(existsSync(pidFile), "judge did not start");
+		const judgePid = Number(readFileSync(pidFile, "utf8"));
+		controller.abort();
+		const lines = await pending;
+		strictEqual(lines.length, 1);
+		ok(lines[0].startsWith("abort "), `expected abort line, got ${JSON.stringify(lines)}`);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		await rejects(async () => process.kill(-judgePid, 0), (e) => e.code === "ESRCH");
+		const rows = [...live(store), ...archived(store)].filter((r) => r.key === `${beforeJob.name}:${fire}` || r.key?.includes(`${beforeJob.name}:${fire}`));
+		strictEqual(rows.length, 0, `unexpected ledger row: ${JSON.stringify(rows)}`);
+		deepStrictEqual(jobs.readJobs(store)[0].last, beforeJob.last);
+		const db = openSqlite(join(process.env.WAYNE_BOTS_DIR, "wayne-bot.sqlite"), { readOnly: true });
+		try {
+			const claims = db.prepare("SELECT * FROM schedule_claims").all();
+			strictEqual(claims.length, 0, `expected empty schedule_claims, got ${JSON.stringify(claims)}`);
+		} finally {
+			db.close();
+		}
+	} finally {
+		delete process.env.FAKE_OMP_PID_FILE;
+	}
+});
+
+for (const k of ["FAKE_OMP_ANSWER", "FAKE_OMP_EXIT", "FAKE_OMP_STDERR", "FAKE_OMP_LOG", "FAKE_OMP_PID_FILE", "JUDGE_PID_FILE"]) delete process.env[k];
 rmSync(bin, { recursive: true, force: true });
 console.log(failed === 0 ? "all green" : `${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

@@ -173,6 +173,8 @@ try {
 				}),
 				now: () => ({ wall: 1_700_000_000_000, mono: 10_000 }),
 				status: (line) => statuses.push(line),
+				setInterval: () => 1,
+				clearInterval: () => {},
 			});
 
 			hb.tick("timer");

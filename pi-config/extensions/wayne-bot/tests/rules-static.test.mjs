@@ -99,9 +99,11 @@ try {
 		const hb = new Heartbeat({
 			bots: () => [findBot("wayne", root)],
 			claim: async () => ({ close: () => {} }),
-			host: (b) => createHost(b, { getCtx: () => undefined }),
+			host: (b) => createHost(b, {}),
 			now: () => ({ wall: Date.now(), mono: Date.now() }),
 			status: () => {},
+			setInterval: () => 1,
+			clearInterval: () => {},
 		});
 		hb.tick("timer");
 		await new Promise((r) => setTimeout(r, 50));

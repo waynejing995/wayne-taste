@@ -21,11 +21,13 @@ export interface BotHost {
 	error?(): string | undefined;
 	describeAgents?(): string;
 	idle?(): Promise<void>;
+	aborted?(): number;
 }
 
 export interface HostDeps {
 	/** Judges a judged job's output. Absent: judged jobs are skipped, as in a process with no session. */
 	judge?(prompt: string, output: string): Promise<Verdict>;
+	signal?: AbortSignal;
 	onUpdate?: () => void;
 	agent?: string;
 	/** Tests inject a failing query. Production reads the live lease table. */
@@ -35,6 +37,7 @@ export interface HostDeps {
 export function createHost(bot: BotProfile, deps: HostDeps): BotHost {
 	const store = storeForBot(bot);
 	const jobFailures = new Map<string, string>();
+	let aborted = 0;
 	const pending = new Set<Promise<unknown>>();
 	let thenInFlight = false;
 	let thenAgain = false;
@@ -155,12 +158,13 @@ export function createHost(bot: BotProfile, deps: HostDeps): BotHost {
 					void track(
 						runDue(
 							store,
-							{ session: !!deps.judge, judge: deps.judge, agent: deps.agent },
+							{ session: !!deps.judge, judge: deps.judge, agent: deps.agent, signal: deps.signal },
 							at,
 						)
 							.then((lines) => {
 								for (const line of lines) {
 									const name = line.split(" ")[1] ?? "";
+									if (line.startsWith("abort ")) aborted++;
 									if (line.startsWith("fail ")) jobFailures.set(name, line);
 									else if (line.startsWith("ok ") || line.startsWith("skip ")) jobFailures.delete(name);
 								}
@@ -188,6 +192,7 @@ export function createHost(bot: BotProfile, deps: HostDeps): BotHost {
 		async idle(): Promise<void> {
 			while (pending.size > 0) await Promise.allSettled([...pending]);
 		},
+		aborted: () => aborted,
 		close(): void {
 			closed = true;
 			thenAgain = false;

@@ -41,7 +41,8 @@ async function check(label, fn) {
 	}
 }
 
-function makeDeps(overrides = {}) {
+function timerDeps(overrides = {}, timers = new Map()) {
+	let nextId = 1;
 	let wall = 1_700_000_000_000;
 	let mono = 10_000;
 	return {
@@ -50,105 +51,57 @@ function makeDeps(overrides = {}) {
 		host: (bot) => ({ bot, tick: () => {}, close: () => {} }),
 		now: () => ({ wall: (wall += 15_000), mono: (mono += 15_000) }),
 		status: () => {},
-		...overrides,
-	};
-}
-
-function makeCtx({ kind = "main", hasUI = true, id = "c1", liveTimers } = {}) {
-	let nextId = 1;
-	const timers = liveTimers ?? new Map();
-	return {
-		id,
-		agent: { kind },
-		hasUI,
-		cwd: "/tmp",
-		sessionManager: { getSessionId: () => id },
-		ui: { setStatus: () => {}, notify: () => {}, theme: { fg: (_c, s) => s } },
 		setInterval(fn, ms) {
 			const handle = { id: nextId++, fn, ms };
 			timers.set(handle.id, handle);
 			return handle;
 		},
-		clearTimer(handle) {
+		clearInterval(handle) {
 			if (handle && typeof handle === "object") timers.delete(handle.id);
 		},
+		...overrides,
 	};
 }
+const makeDeps = timerDeps;
 
-await check("U1: arm admission — main+hasUI arms once with 15s interval and ticks; second arm & sub/headless ignore", () => {
+await check("U1: start arms once with 15s interval and ticks immediately", () => {
 	const timers = new Map();
 	let ticks = 0;
-	const hb = new Heartbeat(makeDeps({ status: () => { ticks++; } }));
-
-	// Subagent and non-UI contexts register zero timers
-	hb.arm(makeCtx({ kind: "sub", hasUI: true, liveTimers: timers }));
-	hb.arm(makeCtx({ kind: "main", hasUI: false, liveTimers: timers }));
-	hb.arm(makeCtx({ kind: "sub", hasUI: false, liveTimers: timers }));
-	strictEqual(timers.size, 0);
-	strictEqual(ticks, 0);
-
-	// Eligible main+hasUI arms one 15_000ms timer and runs one immediate tick
-	const c1 = makeCtx({ kind: "main", hasUI: true, id: "m1", liveTimers: timers });
-	hb.arm(c1);
+	const hb = new Heartbeat(timerDeps({ status: () => { ticks++; } }, timers));
+	hb.start();
 	strictEqual(timers.size, 1);
 	strictEqual([...timers.values()][0].ms, TICK_MS);
 	strictEqual(TICK_MS, 15_000);
 	strictEqual(ticks, 1);
-
-	// Second arm() registers nothing (rebinds only)
-	const c2 = makeCtx({ kind: "main", hasUI: true, id: "m2", liveTimers: timers });
-	hb.arm(c2);
+	hb.start();
 	strictEqual(timers.size, 1);
-	strictEqual(hb.currentCtx(), c2);
-
+	strictEqual(ticks, 1);
 	hb.stop();
 	strictEqual(timers.size, 0);
 });
 
-await check("U2: Invariant 4 — live timer count is 1 across session switches and 0 after stop; tick reads latest ctx", () => {
+await check("U2: Invariant 4 — one live timer through start/tick/stop sequences", () => {
 	fc.assert(
 		fc.property(
-			fc.array(fc.constantFrom("arm-main", "arm-sub", "arm-noui", "rebind", "tick", "stop"), { minLength: 5, maxLength: 60 }),
+			fc.array(fc.constantFrom("start", "tick", "stop"), { minLength: 5, maxLength: 60 }),
 			(ops) => {
 				const timers = new Map();
 				let armed = false;
-				let expectedCtx = undefined;
-				let seq = 0;
-				const seenCtxOnTick = [];
-				let hb;
-				hb = new Heartbeat(
-					makeDeps({
-						status: (line) => {
-							if (line !== undefined) seenCtxOnTick.push(hb.currentCtx());
-						},
-					}),
-				);
-
+				let ticks = 0;
+				const hb = new Heartbeat(timerDeps({ status: (line) => { if (line !== undefined) ticks++; } }, timers));
 				for (const op of ops) {
-					if (op === "arm-main") {
-						const ctx = makeCtx({ kind: "main", hasUI: true, id: `m-${++seq}`, liveTimers: timers });
-						hb.arm(ctx);
+					if (op === "start") {
+						const before = ticks;
+						hb.start();
+						strictEqual(ticks, before + (armed ? 0 : 1));
 						armed = true;
-						expectedCtx = ctx;
-					} else if (op === "arm-sub") {
-						hb.arm(makeCtx({ kind: "sub", hasUI: true, id: `s-${++seq}`, liveTimers: timers }));
-					} else if (op === "arm-noui") {
-						hb.arm(makeCtx({ kind: "main", hasUI: false, id: `n-${++seq}`, liveTimers: timers }));
-					} else if (op === "rebind") {
-						const ctx = makeCtx({ kind: "main", hasUI: true, id: `r-${++seq}`, liveTimers: timers });
-						hb.rebind(ctx);
-						expectedCtx = ctx;
 					} else if (op === "tick") {
-						const beforeLen = seenCtxOnTick.length;
-						// Simulate firing the live timer callback if armed, else manual tick
-						if (armed) [...timers.values()][0].fn();
-						else hb.tick("timer");
-						strictEqual(seenCtxOnTick.length, beforeLen + 1);
-						strictEqual(seenCtxOnTick.at(-1), expectedCtx);
-					} else if (op === "stop") {
+						const before = ticks;
+						hb.tick("timer");
+						strictEqual(ticks, before + 1);
+					} else {
 						hb.stop();
 						armed = false;
-						expectedCtx = undefined;
 					}
 					strictEqual(timers.size, armed ? 1 : 0);
 				}
@@ -194,7 +147,7 @@ await check("U3: stop clears timer, closes leases/watchers; re-entrant tick drop
 			}),
 		);
 
-		hb.arm(makeCtx({ liveTimers: timers }));
+		hb.start();
 		await new Promise((r) => setTimeout(r, 30)); // let async claim resolve and mount both hosts
 		ticked.length = 0;
 		reentered = false;
@@ -233,7 +186,7 @@ await check("U4: fs.watch dir-change ticks within debounce and BotHost.tick does
 		]);
 		patchRunState(store, "sleeper", () => ({ next_fire: "2099-01-01 00:00" }));
 
-		const host = createHost(bot, { getCtx: () => undefined });
+		const host = createHost(bot, {});
 		// Part A: direct BotHost.tick with a due 5s job returns in < 10 ms
 		const dueAt = parseStamp("2099-01-01 00:00");
 		const t0 = performance.now();
@@ -279,7 +232,7 @@ await check("U4: fs.watch dir-change ticks within debounce and BotHost.tick does
 			origTick(reason);
 		};
 
-		hb.arm(makeCtx());
+		hb.start();
 		await new Promise((r) => setTimeout(r, 50)); // mount host and attach fs.watch
 		const before = Date.now();
 		makeDue(store, "quick");
@@ -322,7 +275,7 @@ await check("U29: BotHost ignores top-level outlook: section (zero fetch calls) 
 			].join("\n"),
 		);
 
-		const host = createHost(bot, { getCtx: () => undefined });
+		const host = createHost(bot, {});
 		host.tick(new Date(), undefined);
 		await new Promise((r) => setTimeout(r, 80));
 		host.close();

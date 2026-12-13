@@ -13,6 +13,7 @@ const NOUNS: Array<[string, string]> = [
 	["agent", "Watch, close, list, or probe agent sessions"],
 	["dispatch", "Launch and watch a delegated agent session from a brief"],
 	["schedule", "Manage and run scheduled jobs"],
+	["daemon", "Run or query wayne-botd, the bot scheduler daemon"],
 ];
 
 function overview(): string {
@@ -100,6 +101,10 @@ export async function main(argv: string[], argv0 = "wb"): Promise<number> {
 
 	// Dynamic imports per noun keep `wb board` from loading `inbox/cli` or `bots/cli` (and their m365/github dependencies).
 	switch (noun) {
+		case "daemon": {
+			const { main: daemonMain } = await import("../daemon/cli.ts");
+			return daemonMain(tail);
+		}
 		case "bot": {
 			const { main: botsMain } = await import("../bots/cli.ts");
 			return botsMain(tail);

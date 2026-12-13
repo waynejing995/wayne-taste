@@ -86,11 +86,11 @@ try {
 	createBot("gamma", { name: "Gamma" }, root);
 	const baseEnv = { WAYNE_BOTS_DIR: root, HOME: home };
 
-	await check("U15: wb overview, 3-level help, and all 8 nouns exit 0", () => {
+	await check("U15: wb overview, 3-level help, and all 9 nouns exit 0", () => {
 		for (const args of [[], ["--help"], ["-h"]]) {
 			const r = wb(args, { env: baseEnv });
 			strictEqual(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
-			for (const noun of ["bot", "db", "board", "inbox", "pr", "agent", "dispatch", "schedule"]) {
+			for (const noun of ["bot", "db", "board", "inbox", "pr", "agent", "dispatch", "schedule", "daemon"]) {
 				ok(new RegExp(`\\b${noun}\\b`).test(r.stdout), `missing noun '${noun}' in:\n${r.stdout}`);
 			}
 		}
@@ -105,6 +105,7 @@ try {
 			[["agent", "--help"], /Usage: wb agent\b/],
 			[["dispatch", "--help"], /Usage: wb dispatch\b/],
 			[["schedule", "--help"], /Usage: wb schedule\b/],
+			[["daemon", "--help"], /Usage: wb daemon run\|status/],
 		];
 		for (const [args, pat] of helpChecks) {
 			const r = wb(args, { env: baseEnv });
