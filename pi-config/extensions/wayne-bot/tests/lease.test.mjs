@@ -306,7 +306,7 @@ await check("U9: two real Heartbeat processes under unshare -rn isolate sockets,
 		patchRunState(storeA, "tick", (s) => ({ ...s, next_fire: stamp(new Date(Date.now() - 120_000)) }));
 
 		const recoverDeadline = Date.now() + 10_000;
-		while (readFileSync(logA, "utf8").trim().split("\n").filter(Boolean).length < 2 && Date.now() < recoverDeadline) {
+		while (readFileSync(logA, "utf8").trim().split("\n").filter(Boolean).length <= linesA1.length && Date.now() < recoverDeadline) {
 			await new Promise((r) => setTimeout(r, 100));
 		}
 
@@ -315,7 +315,7 @@ await check("U9: two real Heartbeat processes under unshare -rn isolate sockets,
 		ok(newAlphaOwner, "survivor must claim alpha heartbeat lease");
 		strictEqual(newAlphaOwner.pid, survivor.pid);
 		const linesA2 = readFileSync(logA, "utf8").trim().split("\n").filter(Boolean);
-		strictEqual(linesA2.length, 2, `expected stale claim recovered once, got ${linesA2.join(",")}`);
+		strictEqual(linesA2.length, linesA1.length + 1, `expected stale claim recovered once, got ${linesA2.join(",")}`);
 	} finally {
 		for (const c of children) {
 			try {
