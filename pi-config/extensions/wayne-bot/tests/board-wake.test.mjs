@@ -33,7 +33,7 @@ globalThis.fetch = async (url) => {
 };
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { configureHome, syncHome, homeBot, homeError, tick, onAgentEnd, releaseHome, setCompacting } = await jiti.import("../bots/home.ts");
+const { configureHome, syncHome, homeBot, homeError, refresh, onAgentEnd, releaseHome, setCompacting } = await jiti.import("../bots/home.ts");
 const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { ringBell, listenBell } = await jiti.import("../board/bell.ts");
@@ -159,7 +159,7 @@ try {
 			strictEqual(message.details.eventIds.length, 3);
 			strictEqual(pendingWakes(db, "alfred").length, 3, "sent but not delivered until the branch holds the message");
 
-			await tick(new Date(), ctx);
+			await refresh(ctx);
 			strictEqual(sent.length, 1, "the next tick sends zero messages");
 			strictEqual(pendingWakes(db, "alfred").length, 0, "all three rows delivered once the branch holds the message");
 		} finally {
@@ -231,7 +231,7 @@ try {
 			deepStrictEqual([...sent[0].message.details.wakeIds].sort((a, b) => a - b), [...ids].sort((a, b) => a - b));
 			strictEqual(sent[0].message.details.eventIds.length, 3, "all three event ids in the one message");
 
-			await tick(new Date(), ctx);
+			await refresh(ctx);
 			strictEqual(sent.length, 1, "a following tick sends zero");
 		} finally {
 			db.close();
@@ -253,12 +253,12 @@ try {
 			strictEqual(pendingWakes(db, "alfred").length, 1, "rows stay pending after a failing send");
 			strictEqual(sent.length, 0);
 
-			await tick(new Date(), ctx);
+			await refresh(ctx);
 			strictEqual(sent.length, 1, "the next tick sends once");
 			strictEqual(homeError(), undefined, "the board error is gone");
 			strictEqual(pendingWakes(db, "alfred").length, 1, "sent, awaiting the branch");
 
-			await tick(new Date(), ctx);
+			await refresh(ctx);
 			strictEqual(sent.length, 1, "the following tick sends nothing more");
 			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered once the branch holds the message");
 		} finally {
@@ -281,14 +281,14 @@ try {
 			strictEqual(pendingWakes(db, "alfred").length, 1, "sent, not yet acknowledged");
 
 			locker.exec("BEGIN IMMEDIATE");
-			await tick(new Date(), ctx);
+			await refresh(ctx);
 			// the acknowledging drain's mark is the write that the lock refuses
 			ok(/locked|busy/i.test(homeError() ?? ""), `homeError: ${homeError()}`);
 			strictEqual(sent.length, 1, "no second send while the board is locked");
 			strictEqual(pendingWakes(db, "alfred").length, 1, "rows still pending: the mark was refused");
 
 			locker.exec("ROLLBACK");
-			await tick(new Date(), ctx);
+			await refresh(ctx);
 			strictEqual(homeError(), undefined, "the busy error is gone");
 			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered once the lock is released");
 			strictEqual(sent.length, 1, "zero further sends");
@@ -310,7 +310,7 @@ try {
 			const branch = [{ type: "custom_message", customType: "board-wake", details: { wakeIds: ids } }];
 			const ctx = makeCtx({ cwd: alfredFolder, id: "u18", branch });
 			await syncHome(ctx);
-			await tick(new Date(), ctx);
+			await refresh(ctx);
 			strictEqual(sent.length, 0, "zero sends: the branch already holds these wakes");
 			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered");
 		} finally {
@@ -346,7 +346,7 @@ try {
 				ok(homeError()?.includes("already in use"), `homeError: ${homeError()}`);
 				// the bind's own drain runs after the failed listen: it must not clear the bell error
 				strictEqual(sent.length, 1, "the bind's drain sent");
-				await tick(new Date(), ctx);
+				await refresh(ctx);
 				strictEqual(pendingWakes(db, "alfred").length, 0, "the drain still delivered");
 				ok(homeError()?.includes("already in use"), `bell error survived the drain: ${homeError()}`);
 			} finally {
@@ -399,7 +399,7 @@ try {
 			const first = makeCtx({ cwd: alfredFolder, id: "u31a", appends: false });
 			await syncHome(first);
 			strictEqual(sent.length, 1, "the bind sends once");
-			await tick(new Date(), first);
+			await refresh(first);
 			strictEqual(sent.length, 1, "a tick sends nothing: this binding already sent the id");
 			strictEqual(pendingWakes(db, "alfred").length, 1, "rows pending: the branch never held the message");
 			releaseHome();
@@ -409,13 +409,13 @@ try {
 			await syncHome(second);
 			strictEqual(sent.length, 2, "the new binding re-sends exactly once");
 			deepStrictEqual(sent[1].message.details.wakeIds, ids);
-			await tick(new Date(), second);
+			await refresh(second);
 			strictEqual(sent.length, 2, "a tick sends nothing: the new binding already sent the id");
 			strictEqual(pendingWakes(db, "alfred").length, 1, "rows pending: the branch does not hold the message yet");
 
 			// the late persistence: the captured message joins the second branch
 			second.fake.branch.push(...second.fake.captured.splice(0));
-			await tick(new Date(), second);
+			await refresh(second);
 			strictEqual(sent.length, 2, "the tick that finds the appended message sends nothing");
 			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered once the branch holds the message");
 		} finally {
@@ -437,7 +437,7 @@ try {
 			await syncHome(first);
 			strictEqual(sent.length, 1, "session A is sent the wake once");
 			deepStrictEqual(sent[0].message.details.wakeIds, ids);
-			await tick(new Date(), first);
+			await refresh(first);
 			strictEqual(sent.length, 1, "a tick of A sends nothing: A already sent this id");
 			strictEqual(pendingWakes(db, "alfred").length, 1, "rows pending: A's branch never held the message");
 
@@ -450,7 +450,7 @@ try {
 
 			// B's branch now holds the wake; a tick acks it and sends nothing more
 			second.fake.branch.push(...second.fake.captured.splice(0));
-			await tick(new Date(), second);
+			await refresh(second);
 			strictEqual(sent.length, 2, "the tick that finds the appended message sends nothing");
 			strictEqual(pendingWakes(db, "alfred").length, 0, "rows delivered once B's branch holds the message");
 		} finally {

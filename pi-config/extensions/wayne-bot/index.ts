@@ -1,27 +1,24 @@
 /**
- * wayne-bot for omp: per-bot heartbeat, home binding, slash command `/bot`, kill guard, and dispatch prompt. The
+ * wayne-bot for omp: home binding, slash command `/bot`, kill guard, and dispatch prompt. The schedule and
+ * the board run in wayne-botd; this plugin only holds the main session's home lease and delivers to it. The
  * ledger and board run as `wb` through Bash; no tool is registered.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { claim, describeOwner } from "pi-ext-m365/lease";
 import { registerBotCommand } from "./bots/command.ts";
-import { Heartbeat } from "./bots/heartbeat.ts";
 import {
 	configureHome,
 	homeBot,
 	homeCtx,
 	homeError,
 	homeOwner,
-	liveCwd,
 	onAgentEnd,
+	refresh,
+	refreshDaemonMark,
 	releaseHome,
 	setCompacting,
 	syncHome,
-	tick as homeTick,
 } from "./bots/home.ts";
-import { createHost } from "./bots/host.ts";
-import { headlessJudge } from "./inbox/schedule.ts";
-import { BotConfigError, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./bots/registry.ts";
+import { defaultBotSlug, findBot } from "./bots/registry.ts";
 import { setStatusPart } from "./core/status-row.ts";
 import { KILL_VERB, killGuard, readAgents } from "./inbox/cli/agents.ts";
 import { isSetUp } from "./inbox/cli/setup.ts";
@@ -30,81 +27,23 @@ import { contextInject } from "./inbox/context-inject.ts";
 import { dispatchPrompt } from "./inbox/dispatch-prompt.ts";
 import { registerChannelBoardListener } from "./bots/channel-board.ts";
 
-let processHeartbeat: Heartbeat | undefined;
-let defaultBotError: string | undefined;
-
+/** The default bot's store, or undefined while its profile is broken: dispatch and the kill guard stay off, and `/bot` names the error. */
 function tryDefaultStore(): InboxStore | undefined {
 	try {
-		const store = storeForBot(findBot(defaultBotSlug()));
-		defaultBotError = undefined;
-		return store;
-	} catch (e) {
-		defaultBotError = e instanceof Error ? e.message : String(e);
+		return storeForBot(findBot(defaultBotSlug()));
+	} catch {
 		return undefined;
 	}
 }
 
-function getHeartbeat(): Heartbeat {
-	if (!processHeartbeat) {
-		processHeartbeat = new Heartbeat({
-			bots: listBots,
-			claim: async (id) => {
-				const ctx = processHeartbeat?.currentCtx();
-				const bot = listBots().find((b): b is BotProfile => !(b instanceof BotConfigError) && leaseIds(b).heartbeat === id);
-				const res = await claim({
-					chatId: id,
-					label: `wayne-bot heartbeat ${bot?.slug ?? "unknown"}`,
-					pid: process.pid,
-					sessionId: ctx?.sessionManager?.getSessionId?.() ?? "",
-					cwd: ctx ? liveCwd(ctx) : process.cwd(),
-					since: new Date().toISOString(),
-				});
-				return "owner" in res ? { owner: describeOwner(res.owner) } : res.lease;
-			},
-			host: (bot) =>
-				createHost(bot, {
-					judge: headlessJudge,
-					onUpdate: () => processHeartbeat?.refreshStatus(),
-				}),
-			now: () => ({ wall: Date.now(), mono: performance.now() }),
-			status: (line) => {
-				const ctx = processHeartbeat?.currentCtx();
-				if (!ctx?.hasUI) return;
-				if (line === undefined) {
-					setStatusPart(ctx.ui, "bot", undefined);
-					return;
-				}
-				tryDefaultStore();
-				const full = defaultBotError
-					? line.includes("⚠")
-						? `${line}; ${defaultBotError}`
-						: `${line} ⚠ ${defaultBotError}`
-					: line;
-				setStatusPart(
-					ctx.ui,
-					"bot",
-					full.includes("⚠") || full.includes(" gap ")
-						? ctx.ui.theme.fg("warning", full)
-						: ctx.ui.theme.fg("dim", full),
-				);
-			},
-			homeTick: (at) => {
-				homeTick(at, processHeartbeat?.currentCtx());
-			},
-		});
-	}
-	return processHeartbeat;
-}
-
 export default function (pi: ExtensionAPI) {
 	registerChannelBoardListener();
-	const heartbeat = getHeartbeat();
 
 	const bindMainHome = (fallbackCtx?: ExtensionContext) => {
 		configureHome({
 			send: (message, options) => pi.sendMessage(message, options),
 			status: (line) => {
-				const ctx = homeCtx() ?? processHeartbeat?.currentCtx() ?? fallbackCtx;
+				const ctx = homeCtx() ?? fallbackCtx;
 				if (!ctx?.hasUI) return;
 				setStatusPart(
 					ctx.ui,
@@ -123,6 +62,11 @@ export default function (pi: ExtensionAPI) {
 		const store = tryDefaultStore();
 		return store ? isSetUp(store) : false;
 	});
+
+	pi.on("before_agent_start", async (_event, ctx) => {
+		if (ctx.agent?.kind === "main" && ctx.hasUI !== false) await syncHome(ctx);
+		return undefined;
+	});
 	contextInject(pi, () => homeBot());
 
 	pi.on("tool_call", (event) => {
@@ -134,22 +78,18 @@ export default function (pi: ExtensionAPI) {
 		return reason ? { block: true, reason } : undefined;
 	});
 
-	registerBotCommand(pi, heartbeat, { homeBot, homeOwner, homeError, syncHome });
+	registerBotCommand(pi, { homeBot, homeOwner, homeError, syncHome, refresh, refreshDaemonMark });
 
 	pi.on("session_start", async (_event, ctx) => {
 		if (ctx.agent?.kind !== "main") return;
 		if (ctx.hasUI !== false) bindMainHome(ctx);
-		if (ctx.hasUI) heartbeat.arm(ctx);
 		setCompacting(false);
 		await syncHome(ctx);
 	});
 
 	pi.on("session_switch", async (_event, ctx) => {
 		if (ctx.agent && ctx.agent.kind !== "main") return;
-		if (ctx.hasUI !== false) {
-			bindMainHome(ctx);
-			heartbeat.rebind(ctx);
-		}
+		if (ctx.hasUI !== false) bindMainHome(ctx);
 		setCompacting(false);
 		await syncHome(ctx);
 	});
@@ -173,7 +113,6 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", (_event, ctx) => {
 		const c = ctx as ExtensionContext | undefined;
 		if (!c?.agent || (c.agent.kind === "main" && c.hasUI !== false)) {
-			heartbeat.stop();
 			releaseHome();
 		}
 	});

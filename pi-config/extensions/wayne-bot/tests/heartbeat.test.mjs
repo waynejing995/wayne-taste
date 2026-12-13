@@ -25,11 +25,9 @@ const jiti = createJiti(import.meta.url, {
 
 const { Heartbeat, TICK_MS } = await jiti.import("../bots/heartbeat.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
-const { registerBotCommand } = await jiti.import("../bots/command.ts");
-const { createBot, leaseIds, listBots } = await jiti.import("../bots/registry.ts");
+const { createBot } = await jiti.import("../bots/registry.ts");
 const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
-const { jobDefinition, makeDue, parseStamp, readJobs, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
-const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
+const { makeDue, parseStamp, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { patchRunState } = await jiti.import("../state/schedule.ts");
 
 let failed = 0;
@@ -357,128 +355,6 @@ await check("U29: BotHost ignores top-level outlook: section (zero fetch calls) 
 		ok(!Object.keys(req.cache ?? {}).some((p) => p.includes("outlook/mailbox")), "require.cache must not contain outlook/mailbox");
 	} finally {
 		globalThis.fetch = origFetch;
-		rmSync(tmp, { recursive: true, force: true });
-	}
-});
-
-await check("/bot, /bot ls, /bot run <job> surface hosted bots, incidents, broken profiles, and trigger jobs", async () => {
-	const tmp = mkdtempSync(join(tmpdir(), "wb-cmd-"));
-	const origBots = process.env.WAYNE_BOTS_DIR;
-	const origBot = process.env.WAYNE_BOT;
-	process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
-	delete process.env.WAYNE_BOT;
-	try {
-		const bot = createBot("wayne", { name: "Wayne" }, process.env.WAYNE_BOTS_DIR);
-		const broken = join(process.env.WAYNE_BOTS_DIR, "broken", "bot.yaml");
-		mkdirSync(dirname(broken), { recursive: true });
-		writeFileSync(broken, "name: [bad\n");
-		const store = storeForBot(bot);
-		const mark = join(tmp, "ran.txt");
-		writeJobs(store, [
-			{
-				name: "ping",
-				enabled: true,
-				every: 60,
-				action: { kind: "shell", argv: ["node", "-e", `require('fs').writeFileSync(${JSON.stringify(mark)}, 'ran')`] },
-			},
-		]);
-		patchRunState(store, "ping", () => ({ next_fire: "2099-01-01 00:00" }));
-		recordDirect(store, "incident", "notify", "ping", "ping failing", "schedule", "failing x2", "", "wayne");
-
-		let hb;
-		hb = new Heartbeat({
-			bots: listBots,
-			claim: async () => ({ close: () => {} }),
-			host: (b) => createHost(b, { getCtx: () => hb.currentCtx() }),
-			now: () => ({ wall: Date.now(), mono: performance.now() }),
-			status: () => {},
-		});
-
-		const commands = new Map();
-		const sent = [];
-		const notices = [];
-		const fakePi = {
-			registerCommand: (name, def) => commands.set(name, def),
-			sendMessage: (msg) => sent.push(msg),
-		};
-		registerBotCommand(fakePi, hb);
-		const cmd = commands.get("bot");
-		ok(cmd, "/bot registered");
-
-		const ctx = makeCtx();
-		ctx.ui.notify = (text, level) => notices.push({ text, level });
-		hb.arm(ctx);
-		await new Promise((r) => setTimeout(r, 40));
-
-		await cmd.handler("", ctx);
-		const statusMsg = sent.at(-1);
-		strictEqual(statusMsg.customType, "inbox-status");
-		ok(statusMsg.content.includes("wayne") && statusMsg.content.includes("ping") && statusMsg.content.includes("broken/bot.yaml"), statusMsg.content);
-
-		await cmd.handler("ls", ctx);
-		const lsMsg = sent.at(-1);
-		ok(lsMsg.content.includes("wayne") && lsMsg.content.includes("broken/bot.yaml"), lsMsg.content);
-
-		await cmd.handler("run ping", ctx);
-		const deadline = Date.now() + 2000;
-		while (!existsSync(mark) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 30));
-		ok(existsSync(mark), "/bot run ping triggered execution");
-		ok(notices.some((n) => n.text.includes("Triggered ping")), JSON.stringify(notices));
-
-		hb.stop();
-	} finally {
-		if (origBots === undefined) delete process.env.WAYNE_BOTS_DIR;
-		else process.env.WAYNE_BOTS_DIR = origBots;
-		if (origBot === undefined) delete process.env.WAYNE_BOT;
-		else process.env.WAYNE_BOT = origBot;
-		rmSync(tmp, { recursive: true, force: true });
-	}
-});
-
-await check("/bot names each hosted bot's home session (its home lease owner), or none", async () => {
-	const tmp = mkdtempSync(join(tmpdir(), "wb-home-owner-"));
-	const origBots = process.env.WAYNE_BOTS_DIR;
-	const origBot = process.env.WAYNE_BOT;
-	process.env.WAYNE_BOTS_DIR = join(tmp, "bots");
-	delete process.env.WAYNE_BOT;
-	const { claim } = await jiti.import("pi-ext-m365/lease");
-	const held = [];
-	try {
-		const hosted = createBot("hosted", { name: "Hosted" }, process.env.WAYNE_BOTS_DIR);
-		const idle = createBot("idle", { name: "Idle" }, process.env.WAYNE_BOTS_DIR);
-		const homeOf = leaseIds(hosted).home;
-		const claimed = await claim({ chatId: homeOf, label: "wayne-bot home hosted", pid: process.pid, sessionId: "home-session-abc", cwd: hosted.home, since: new Date().toISOString() });
-		ok("lease" in claimed, "the home lease for the hosted bot was claimed");
-		held.push(claimed.lease);
-
-		const hb = new Heartbeat({
-			bots: listBots,
-			claim: async () => ({ close: () => {} }),
-			host: (b) => createHost(b, { getCtx: () => hb.currentCtx() }),
-			now: () => ({ wall: Date.now(), mono: performance.now() }),
-			status: () => {},
-		});
-		const commands = new Map();
-		const sent = [];
-		registerBotCommand({ registerCommand: (name, def) => commands.set(name, def), sendMessage: (m) => sent.push(m) }, hb);
-		const ctx = makeCtx();
-		hb.arm(ctx);
-		await new Promise((r) => setTimeout(r, 40));
-		await commands.get("bot").handler("", ctx);
-		const content = sent.at(-1).content;
-		const hostedLine = content.split("\n").find((l) => l.startsWith(`- ${hosted.slug} `));
-		ok(hostedLine, content);
-		ok(hostedLine.includes("home home-session-abc,"), `the hosted bot names its home session: ${hostedLine}`);
-		const idleLine = content.split("\n").find((l) => l.startsWith(`- ${idle.slug} `));
-		ok(idleLine, content);
-		ok(idleLine.includes("home none,"), `a hosted bot with no home session says none: ${idleLine}`);
-		hb.stop();
-	} finally {
-		for (const l of held) l.close();
-		if (origBots === undefined) delete process.env.WAYNE_BOTS_DIR;
-		else process.env.WAYNE_BOTS_DIR = origBots;
-		if (origBot === undefined) delete process.env.WAYNE_BOT;
-		else process.env.WAYNE_BOT = origBot;
 		rmSync(tmp, { recursive: true, force: true });
 	}
 });

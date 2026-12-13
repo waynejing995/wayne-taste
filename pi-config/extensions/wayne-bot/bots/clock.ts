@@ -4,6 +4,8 @@
  */
 export const GAP_MS = 45_000;
 const SUSPEND_DIFF_MS = 20_000;
+/** Quiet period after the last change in a bot's inbox dir before the home delivers. */
+export const DIR_DEBOUNCE_MS = 1_000;
 
 export interface ClockReading {
 	wall: number;

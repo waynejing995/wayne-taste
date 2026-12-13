@@ -13,11 +13,31 @@
 import { ok } from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createJiti, PI } from "./host.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PKG = dirname(dirname(fileURLToPath(import.meta.url)));
+
+// The lease table is one abstract-socket namespace per network namespace. Run in a fresh one so the
+// wayne-inbox-schedule: check sees only this test's omp, never another session's heartbeat on the host.
+if (!process.env.WAYNE_LOAD_LIVE_NS) {
+	const self = spawnSync("unshare", ["-rn", process.execPath, fileURLToPath(import.meta.url)], {
+		stdio: "inherit",
+		env: { ...process.env, WAYNE_LOAD_LIVE_NS: "1" },
+	});
+	if (self.error) throw self.error;
+	process.exit(self.status ?? 1);
+}
+const jiti = createJiti(import.meta.url, {
+	alias: {
+		"@earendil-works/pi-coding-agent": `${PI}/dist/index.js`,
+		"@earendil-works/pi-ai": `${PI}/node_modules/@earendil-works/pi-ai/dist/compat.js`,
+		typebox: `${PI}/node_modules/typebox/build/index.mjs`,
+	},
+	interopDefault: true,
+});
 
 const ompOk = spawnSync("omp", ["--version"], { encoding: "utf8" });
 if (ompOk.error || ompOk.status !== 0) {
@@ -30,9 +50,15 @@ const home = join(tmp, "home");
 const bots = join(tmp, "bots");
 const inbox = join(tmp, "inbox");
 const sessions = join(tmp, "sessions");
-const cwd = join(tmp, "cwd");
+const cwd = join(bots, "live");
 const agentDir = join(tmp, "omp-agent");
-for (const d of [home, bots, inbox, sessions, cwd, agentDir]) mkdirSync(d, { recursive: true });
+for (const d of [home, bots, inbox, sessions, agentDir]) mkdirSync(d, { recursive: true });
+
+// The bot whose folder the rpc session starts in: its home lease must be held by the omp process.
+process.env.WAYNE_BOTS_DIR = bots;
+const { createBot, leaseIds } = await jiti.import(join(PKG, "bots", "registry.ts"));
+const { listOwners } = await jiti.import("pi-ext-m365/lease");
+const liveBot = createBot("live", { name: "Live" }, bots);
 
 const configOverlay = join(tmp, "config.yml");
 writeFileSync(configOverlay, "update.auto: false\n");
@@ -72,7 +98,6 @@ try {
 			[
 				"--mode",
 				"rpc",
-				"--no-ui",
 				"--no-extensions",
 				"--config",
 				configOverlay,
@@ -163,6 +188,14 @@ try {
 			const commands = frames.findLast(isCommands).commands ?? [];
 			const bot = commands.find((c) => c.name === "bot" || c.name === "/bot");
 			ok(bot, `the /bot command is not registered; commands: ${commands.map((c) => c.name).join(", ") || "none"}`);
+
+			// The rpc session starts in the bot's folder: its home lease is held by the omp process. No pid holds a
+			// schedule lease: the schedule runs in wayne-botd, not in an omp session.
+			const owners = await listOwners();
+			const home = owners.find((o) => o.chatId === leaseIds(liveBot).home);
+			ok(home && home.pid === child.pid, `the home lease ${leaseIds(liveBot).home} is owned by omp pid ${child.pid}: ${JSON.stringify(home)}`);
+			const schedule = owners.filter((o) => o.chatId.startsWith("wayne-inbox-schedule:"));
+			ok(schedule.length === 0, `no wayne-inbox-schedule: lease is held by any pid: ${JSON.stringify(schedule)}`);
 		} finally {
 			// Close stdin (normal shutdown) and wait for the process to be fully gone — with a
 			// kill escalation — before the tmp dirs are removed, so it never writes into a deleted path.

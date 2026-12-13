@@ -52,10 +52,9 @@ globalThis.fetch = async (url) => {
 	throw new Error(`a test reached the network: ${url}`);
 };
 
-const { syncHome, homeBot, homeOwner, homeError, tick: homeTick, configureHome, deliverTurn, releaseHome } = await jiti.import("../bots/home.ts");
+const { syncHome, homeBot, homeOwner, homeError, refresh: homeRefresh, refreshDaemonMark, configureHome, deliverTurn, releaseHome, onAgentEnd, setCompacting } = await jiti.import("../bots/home.ts");
 const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 const { createBot, findBot, leaseIds, slugForCwd } = await jiti.import("../bots/registry.ts");
-const { Heartbeat } = await jiti.import("../bots/heartbeat.ts");
 const { registerBotCommand } = await jiti.import("../bots/command.ts");
 const { createHost } = await jiti.import("../bots/host.ts");
 const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
@@ -63,6 +62,9 @@ const { writeJobs, readJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { patchRunState } = await jiti.import("../state/schedule.ts");
 const { readCursor, LAUNCHER } = await jiti.import("../inbox/delivery.ts");
 const { recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
+const { ringBell } = await jiti.import("../board/bell.ts");
+const { listenControl } = await jiti.import("../daemon/control.ts");
+const { openBoard, createCard, addComment, pendingWakes } = await jiti.import("../state/board.ts");
 import { live } from "../inbox/tests/rows.mjs";
 const { claim, listOwners } = await jiti.import("pi-ext-m365/lease");
 
@@ -87,6 +89,7 @@ const until = async (pred, ms = 6000) => {
 };
 
 const root = process.env.WAYNE_BOTS_DIR;
+const BOARD_BOTS = new Set(["u18", "u36", "trace-dev"]);
 let appendCalls = 0;
 
 function makeCtx({ kind = "main", cwd, id = "c1" } = {}) {
@@ -94,7 +97,7 @@ function makeCtx({ kind = "main", cwd, id = "c1" } = {}) {
 	const ctx = {
 		agent: { kind },
 		cwd,
-		sessionManager: { getSessionId: () => sessionId, getCwd: () => ctx.cwd },
+		sessionManager: { getSessionId: () => sessionId, getCwd: () => ctx.cwd, getBranch: () => [] },
 		isIdle: () => true,
 		setSession: (s) => (sessionId = s),
 		appendEntry: () => {
@@ -116,19 +119,11 @@ const ownerOf = async (chatId) => (await listOwners()).find((o) => o.chatId === 
 
 /** `/bot` against the real command with the real home seam; returns the status card's content. */
 function botCommand() {
-	const hb = new Heartbeat({
-		bots: () => [],
-		claim: async () => ({ close: () => {} }),
-		host: (b) => ({ bot: b, tick: () => {}, close: () => {} }),
-		now: () => ({ wall: Date.now(), mono: performance.now() }),
-		status: () => {},
-	});
 	const commands = new Map();
 	const out = [];
 	registerBotCommand(
 		{ registerCommand: (name, def) => commands.set(name, def), sendMessage: (m) => out.push(m) },
-		hb,
-		{ homeBot, homeOwner, homeError, syncHome },
+		{ homeBot, homeOwner, homeError, syncHome, refresh: homeRefresh, refreshDaemonMark },
 	);
 	return async (args, ctx) => {
 		await commands.get("bot").handler(args, ctx);
@@ -238,6 +233,7 @@ try {
 		deepStrictEqual(await syncHome(ctx3), { none: true });
 		strictEqual(homeError(), undefined);
 		ok((await bot("", ctx3)).includes("Home bot: none"), "/bot shows none");
+		rmSync(join(root, "broken"), { recursive: true, force: true });
 
 		// the binding wrote no session entry anywhere
 		strictEqual(appendCalls, 0, "syncHome never calls appendEntry");
@@ -271,7 +267,7 @@ try {
 		cards.length = 0;
 		const ctxB = makeCtx({ cwd: join(root, "bb"), id: "h1" });
 		deepStrictEqual(await syncHome(ctxB), { bound: bb });
-		homeTick(new Date());
+		homeRefresh();
 		await sleep(100);
 		strictEqual(cards.length, 0, "a session homed to bb gets none of aa's rows");
 
@@ -282,7 +278,7 @@ try {
 		ok(cards[0].message.content.includes(`#${row.id} [do] agent-no-result`), cards[0].message.content);
 		strictEqual(cards[0].options.triggerTurn, true);
 		strictEqual(readCursor(storeA), Number(row.id), "the cursor moved past the row");
-		homeTick(new Date());
+		homeRefresh();
 		await sleep(100);
 		strictEqual(cards.length, 1, "no duplicate card");
 
@@ -337,7 +333,7 @@ try {
 		cards.length = 0;
 		deepStrictEqual(await syncHome(ctx), { bound: cc });
 		recordDirect(storeC, "test", "notify", "c1", "Deferred row", "test");
-		homeTick(new Date());
+		homeRefresh();
 		await sleep(80);
 		strictEqual(cards.length, 0, "busy session holds cards");
 
@@ -421,9 +417,6 @@ try {
 				strictEqual(res, undefined, "killGuard disabled when default profile missing");
 			}
 
-			// Status part surfaces BotNotFound
-			const comms = statuses.get("comms") ?? "";
-			ok(comms.includes("no bot 'wayne'"), `status missing BotNotFound: ${comms}`);
 
 			// /bot surfaces BotNotFound
 			await commands.get("bot").handler("", extCtx);
@@ -495,7 +488,7 @@ try {
 
 			strictEqual(homeBot()?.slug, "reg");
 			recordDirect(storeReg, "test", "notify", "sub-reg-1", "Main only card", "test");
-			homeTick(new Date());
+			homeRefresh();
 			await until(() => mainHost.sent.length === 1);
 			ok(mainHost.sent[0].m.customType === "inbox" && mainHost.sent[0].m.content.includes("Main only card"), JSON.stringify(mainHost.sent));
 			strictEqual(subHost.sent.length, 0, "subagent pi.sendMessage must never receive main cards");
@@ -533,7 +526,7 @@ try {
 		recordDirect(store, "test", "notify", "e16-r1", "After move in", "test");
 		cards.length = 0;
 
-		await homeTick(new Date(), cachedCtx);
+		await homeRefresh(cachedCtx);
 		strictEqual(homeBot()?.slug, "e16bot", "one tick must bind the new home bot via live cwd");
 		const owner = await ownerOf(leaseIds(bot).home);
 		ok(owner && owner.sessionId === "e16-sess", "home lease must be claimed");
@@ -565,7 +558,7 @@ try {
 		recordDirect(store, "test", "notify", "e17-r1", "After move out", "test");
 		cards.length = 0;
 
-		await homeTick(new Date(), cachedCtx);
+		await homeRefresh(cachedCtx);
 		strictEqual(homeBot(), undefined, "one tick must release the old home bot");
 		strictEqual(await ownerOf(leaseIds(bot).home), undefined, "old home lease must be released");
 		strictEqual(cards.length, 0, "moved-out session must receive no card from the old bot");
@@ -712,6 +705,189 @@ try {
 			strictEqual(homeBot(), undefined);
 		} finally {
 			process.env.WAYNE_BOT_PEERS_DIR = prevPeers;
+		}
+	});
+	await check("U18/U26/U27: home.ts exports refresh and refreshDaemonMark (the bell and status surface of this unit)", () => {
+		strictEqual(typeof homeRefresh, "function", "home.ts exports refresh(ctx)");
+		strictEqual(typeof refreshDaemonMark, "function", "home.ts exports refreshDaemonMark()");
+	});
+
+	await check("U18: a busy session answers the bell busy and holds all three deliveries; onAgentEnd on idle delivers them", async () => {
+		const bot = createBot("u18");
+		const store = storeForBot(bot);
+		const db = openBoard({ busyTimeoutMs: 5000, create: true });
+		let idle = false;
+		const ctx = { ...makeCtx({ cwd: join(root, "u18"), id: "u18-s" }), isIdle: () => idle };
+		try {
+			cards.length = 0;
+			writeJobs(store, [{ name: "u18w", enabled: true, every: 60, action: { kind: "turn", text: "say done" } }]);
+			patchRunState(store, "u18w", () => ({ fires: 0, next_fire: "2026-11-10 12:00", turn_fire: { fire: "2026-11-10 12:00", state: "waiting", attempts: 0, since: "2026-11-10 12:00" } }));
+			recordDirect(store, "test", "notify", "u18-1", "Held row", "test");
+			const id = createCard(db, BOARD_BOTS, "trace-dev", { title: "u18 card", owner: "u18" }).result.id;
+			addComment(db, BOARD_BOTS, "trace-dev", id, "u18 wake");
+			deepStrictEqual(await syncHome(ctx), { bound: bot });
+			cards.length = 0;
+			const cursor = readCursor(store);
+			const fire = readJobs(store)[0].turn_fire;
+			const wakes = pendingWakes(db, "u18").length;
+
+			deepStrictEqual(await ringBell(bot.slug, root), { kind: "answered", reply: { state: "busy", delivered: [] } });
+			strictEqual(cards.length, 0, "a busy session sends nothing");
+			strictEqual(readCursor(store), cursor, "cursor unchanged while busy");
+			deepStrictEqual(readJobs(store)[0].turn_fire, fire, "turn fire unchanged while busy");
+			strictEqual(pendingWakes(db, "u18").length, wakes, "board wakes unchanged while busy");
+
+			idle = true;
+			onAgentEnd({ messages: [] }, ctx);
+			await until(() => cards.length === 3);
+			deepStrictEqual(cards.map((c) => c.message.customType).sort(), ["board-wake", "inbox", "wayne-bot-turn"]);
+			strictEqual(readJobs(store)[0].turn_fire?.state, "running");
+		} finally {
+			db.close();
+			ctx.cwd = tmp;
+			await syncHome(ctx);
+		}
+	});
+
+	await check("U19: a compacting session answers the bell compacting; the compaction-end path delivers", async () => {
+		const bot = createBot("u19");
+		const store = storeForBot(bot);
+		const ctx = makeCtx({ cwd: join(root, "u19"), id: "u19-s" });
+		try {
+			cards.length = 0;
+			deepStrictEqual(await syncHome(ctx), { bound: bot });
+			recordDirect(store, "test", "notify", "u19-1", "Compacting row", "test");
+			setCompacting(true);
+			deepStrictEqual(await ringBell(bot.slug, root), { kind: "answered", reply: { state: "compacting", delivered: [] } });
+			strictEqual(cards.length, 0, "compacting holds the row");
+
+			setCompacting(false);
+			onAgentEnd(undefined, ctx);
+			await until(() => cards.length === 1);
+			ok(cards[0].message.content.includes("Compacting row"), cards[0].message.content);
+		} finally {
+			setCompacting(false);
+			ctx.cwd = tmp;
+			await syncHome(ctx);
+		}
+	});
+
+	await check("U36: no daemon: one ring delivers the pending row, the waiting turn fire and the pending wake once each", async () => {
+		const bot = createBot("u36");
+		const store = storeForBot(bot);
+		const db = openBoard({ busyTimeoutMs: 5000, create: true });
+		let idle = false;
+		const ctx = { ...makeCtx({ cwd: join(root, "u36"), id: "u36-s" }), isIdle: () => idle };
+		try {
+			deepStrictEqual(await syncHome(ctx), { bound: bot }, "bind while busy");
+			cards.length = 0;
+			writeJobs(store, [{ name: "u36w", enabled: true, every: 60, action: { kind: "turn", text: "say done" } }]);
+			patchRunState(store, "u36w", () => ({ fires: 0, next_fire: "2026-11-10 12:00", turn_fire: { fire: "2026-11-10 12:00", state: "waiting", attempts: 0, since: "2026-11-10 12:00" } }));
+			recordDirect(store, "test", "notify", "u36-1", "Pushed row", "test");
+			const id = createCard(db, BOARD_BOTS, "trace-dev", { title: "u36 card", owner: "u36" }).result.id;
+			addComment(db, BOARD_BOTS, "trace-dev", id, "u36 wake");
+			const wakes = pendingWakes(db, "u36");
+
+			idle = true;
+			const ring = await ringBell(bot.slug, root);
+			deepStrictEqual(ring.kind, "answered");
+			strictEqual(ring.reply.state, "delivered");
+			deepStrictEqual(ring.reply.delivered, wakes.map((w) => w.eventId), "the reply names every delivered wake's event id");
+			deepStrictEqual(cards.map((c) => c.message.customType).sort(), ["board-wake", "inbox", "wayne-bot-turn"]);
+			deepStrictEqual(cards.find((c) => c.message.customType === "board-wake").message.details.eventIds, wakes.map((w) => w.eventId));
+		} finally {
+			db.close();
+			ctx.cwd = tmp;
+			await syncHome(ctx);
+		}
+	});
+
+	await check("U26: /bot shows the daemon: hosted and standby bots, a daemon-down line, and /bot run is info, daemon-down warning or standby warning", async () => {
+		const a = createBot("ua");
+		createBot("ub");
+		const toasts = [];
+		const ctx = { ...makeCtx({ cwd: tmp, id: "u26-bot" }), ui: { notify: (text, level) => toasts.push({ text, level }) } };
+		let status = {
+			ok: true,
+			pid: 4321,
+			startedAt: "2026-12-13T01:00:00.000Z",
+			root,
+			build: "b1",
+			bots: [
+				{ slug: "ua", state: "hosted", since: "2026-12-13T01:00:01.000Z" },
+				{ slug: "ub", state: "standby", owner: "pid 99 (session other)" },
+			],
+			configErrors: [],
+		};
+		let tickReply = { ok: true, ticked: ["ua"], standby: [] };
+		const ticks = [];
+		const server = await listenControl(root, (req) => {
+			if (req.cmd === "status") return status;
+			ticks.push(req.slug);
+			return tickReply;
+		});
+		try {
+			const card = await botCommand()("", ctx);
+			ok(card.split("\n").includes("wayne-botd pid 4321 since 2026-12-13T01:00:00.000Z, build b1"), card);
+			ok(card.includes("- ua hosted since 2026-12-13T01:00:01.000Z"), card);
+			ok(card.includes("- ub standby, held by pid 99 (session other)"), card);
+
+			for (const slug of ["ua", "ub"]) {
+				writeJobs(storeForBot(findBot(slug)), [{ name: "nightly", enabled: true, every: 60, action: { kind: "turn", text: "x" } }]);
+			}
+			const runWith = async (home) => {
+				const commands = new Map();
+				registerBotCommand({ registerCommand: (n, d) => commands.set(n, d), sendMessage: () => {} }, { homeBot: () => home });
+				await commands.get("bot").handler("run nightly", ctx);
+			};
+			await runWith(a);
+			deepStrictEqual(toasts.at(-1), { text: "Triggered nightly on ua.", level: "info" });
+			deepStrictEqual(ticks, ["ua"], "the tick names the bot to run");
+
+			tickReply = { ok: false, error: "ub is standby" };
+			status = { ...status, bots: [{ slug: "ub", state: "standby", owner: "pid 99 (session other)" }] };
+			await runWith(findBot("ub"));
+			deepStrictEqual(toasts.at(-1), {
+				text: "ub is standby (held by pid 99 (session other)): nightly runs once wayne-botd hosts it",
+				level: "warning",
+			});
+		} finally {
+			await new Promise((r) => server.close(r));
+		}
+
+		const offline = await botCommand()("", ctx);
+		ok(offline.split("\n").includes("⚠ wayne-botd not running — systemctl --user start wayne-botd"), offline);
+		const commands = new Map();
+		registerBotCommand({ registerCommand: (n, d) => commands.set(n, d), sendMessage: () => {} }, { homeBot: () => a });
+		await commands.get("bot").handler("run nightly", ctx);
+		deepStrictEqual(toasts.at(-1), {
+			text: "wayne-botd is down: nightly on ua runs when it starts (systemctl --user start wayne-botd)",
+			level: "warning",
+		});
+	});
+
+	await check("U27: a daemon that is not running marks the status row down; open incidents count; the mark clears once the daemon answers", async () => {
+		const bot = createBot("u27");
+		const store = storeForBot(bot);
+		recordDirect(store, "incident", "notify", "job-a", "failing", "schedule", "failing x2", "", "u27");
+		recordDirect(store, "incident", "notify", "job-b", "failing", "schedule", "failing x2", "", "u27");
+		const ctx = makeCtx({ cwd: join(root, "u27"), id: "u27-s" });
+		try {
+			statusLines.length = 0;
+			deepStrictEqual(await syncHome(ctx), { bound: bot });
+			await refreshDaemonMark();
+			strictEqual(statusLines.at(-1), "◉inbox u27·2⚠ ⚠ wayne-botd down", statusLines.at(-1));
+
+			const server = await listenControl(root, () => ({ ok: true, pid: 1, startedAt: "t", root, build: "b", bots: [], configErrors: [] }));
+			try {
+				await refreshDaemonMark();
+				strictEqual(statusLines.at(-1), "◉inbox u27·2⚠", "the down mark is gone once the daemon answers");
+			} finally {
+				await new Promise((r) => server.close(r));
+			}
+		} finally {
+			ctx.cwd = tmp;
+			await syncHome(ctx);
 		}
 	});
 } finally {

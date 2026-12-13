@@ -46,7 +46,7 @@ if (process.argv[2] === "--role") {
 	const jobs = await jiti.import("../inbox/cli/jobs.ts");
 	const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 	const { createHost } = await jiti.import("../bots/host.ts");
-	const { syncHome, tick: homeTick, onAgentEnd, configureHome, releaseHome } = await jiti.import("../bots/home.ts");
+	const { syncHome, refresh: homeRefresh, onAgentEnd, configureHome, releaseHome } = await jiti.import("../bots/home.ts");
 	const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 	const { findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 	const bot = findBot("wayne");
@@ -128,7 +128,7 @@ if (process.argv[2] === "--role") {
 			reply(jobs.readJobs(store)[0]?.turn_fire?.state ?? "settled");
 			continue;
 		}
-		homeTick(jobs.parseStamp(cmd), ctx);
+		homeRefresh(ctx);
 		await new Promise((r) => setTimeout(r, 40));
 		reply(String(sent.length));
 	}
@@ -150,7 +150,7 @@ const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { createBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { listOwners } = await jiti.import("pi-ext-m365/lease");
 const { createHost } = await jiti.import("../bots/host.ts");
-const { syncHome, tick: homeTick, onAgentEnd, configureHome, releaseHome, setCompacting } = await jiti.import("../bots/home.ts");
+const { syncHome, refresh: homeRefresh, onAgentEnd, configureHome, releaseHome, setCompacting } = await jiti.import("../bots/home.ts");
 const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 
 const sent = [];
@@ -309,7 +309,7 @@ try {
 		await offer(host, store, at("2026-11-10 12:00"));
 		const before = jobOf(store);
 		ok(before.turn_fire && before.turn_fire.state === "waiting");
-		homeTick(at("2026-11-10 12:00"), busy);
+		homeRefresh(busy);
 		await sleep(40);
 		strictEqual(sent.length, 0);
 		deepStrictEqual(jobOf(store).turn_fire, before.turn_fire);
@@ -317,13 +317,13 @@ try {
 
 		setCompacting(true);
 		busy.isIdle = () => true;
-		homeTick(at("2026-11-10 12:01"), busy);
+		homeRefresh(busy);
 		await sleep(40);
 		strictEqual(sent.length, 0);
 		strictEqual(jobOf(store).next_fire, "2026-11-10 12:00");
 		setCompacting(false);
 
-		const pending = homeTick(at("2026-11-10 12:02"), busy);
+		const pending = homeRefresh(busy);
 		await Promise.resolve();
 		strictEqual(sent.length, 1, "sendMessage returns before the turn is awaited");
 		await pending;
@@ -384,12 +384,34 @@ try {
 		strictEqual(readFileSync(join(bot.inbox, "rules.yaml"), "utf8").includes("turn_fire:"), false);
 
 		ctx.isIdle = () => true;
-		homeTick(at("2026-11-10 12:01"), ctx);
+		homeRefresh(ctx);
 		await sleep(40);
 		strictEqual(sent.length, 1, "delivered on the first idle tick");
 		strictEqual(jobOf(store).turn_fire.state, "running");
 		host.close();
 		host2.close();
+	});
+
+	await check("U33: a waiting turn fire is offered on onAgentEnd with no refresh call; the fire runs and nothing ticks", async () => {
+		const bot = createBot("u33");
+		const store = storeForBot(bot);
+		writeTurn(store);
+		const busyCtx = ctxFor(bot, { idle: false, id: "sess-33" });
+		await syncHome(busyCtx);
+		const host = createHost(bot, { getCtx: () => busyCtx });
+		await offer(host, store, at("2026-11-10 12:00"));
+		strictEqual(jobOf(store).turn_fire?.state, "waiting");
+		strictEqual(sent.length, 0, "a busy session offers nothing");
+
+		busyCtx.isIdle = () => true;
+		onAgentEnd({ messages: [] }, busyCtx);
+		// The inbox-dir watcher's debounce is 1 s and calls refresh: a send inside 100 ms can only come from the
+		// agent_end path. The marker is this fire's own, minted by deliverTurn for attempt 1.
+		await until(() => sent.length === 1, 100);
+		strictEqual(sent[0].message.customType, "wayne-bot-turn");
+		strictEqual(sent[0].message.details.marker, "wake:2026-11-10T1200:1", "the marker names this fire's first attempt");
+		strictEqual(jobOf(store).turn_fire?.state, "running", "the fire runs once the agent_end offers it");
+		host.close();
 	});
 
 	await check("U35: marker, ok and fail settlement, and a marker-less end", async () => {
@@ -400,7 +422,7 @@ try {
 		await syncHome(ctx);
 		const host = createHost(bot, { getCtx: () => ctx });
 		await offer(host, store, at("2026-11-10 12:00"));
-		homeTick(at("2026-11-10 12:00"), ctx);
+		homeRefresh(ctx);
 		await sleep(40);
 		const running = jobOf(store);
 		strictEqual(running.turn_fire.state, "running");
@@ -424,7 +446,7 @@ try {
 
 		writeTurn(store, { next_fire: "2026-11-10 14:00" });
 		await offer(host, store, at("2026-11-10 14:00"));
-		homeTick(at("2026-11-10 14:00"), ctx);
+		homeRefresh(ctx);
 		await sleep(40);
 		onAgentEnd(endEvent("wake:2026-11-10T1400:1"), ctx);
 		await sleep(30);
@@ -447,7 +469,7 @@ try {
 		await syncHome(ctx);
 		const host = createHost(bot, { getCtx: () => ctx });
 		await offer(host, store, at("2026-11-10 12:00"));
-		homeTick(at("2026-11-10 12:00"), ctx);
+		homeRefresh(ctx);
 		await sleep(40);
 		// Attempt 1 ends in a crash-free requeue path: the fire goes back to waiting and is delivered again as attempt 2.
 		seedJobs(store, [{ ...jobOf(store), turn_fire: { fire: "2026-11-10T1200", state: "running", attempts: 2, pid: process.pid, session: "sess-35c", since: "2026-11-10 12:05:00" } }]);
@@ -492,7 +514,7 @@ try {
 		};
 
 		await offer(host, store, at("2026-11-10 12:00"));
-		homeTick(at("2026-11-10 12:00"), ctx);
+		homeRefresh(ctx);
 		await sleep(40);
 		endWith("wake:2026-11-10T1200:1");
 		await sleep(30);
@@ -501,7 +523,7 @@ try {
 
 		writeTurn(store, { next_fire: "2026-11-10 13:00" });
 		await offer(host, store, at("2026-11-10 13:00"));
-		homeTick(at("2026-11-10 13:00"), ctx);
+		homeRefresh(ctx);
 		await sleep(40);
 		strictEqual(jobOf(store).turn_fire.state, "running", "F2 was delivered");
 		endWith("wake:2026-11-10T1300:1");
@@ -597,7 +619,7 @@ try {
 		const ctx = ctxFor(bot, { id: "again" });
 		await syncHome(ctx);
 		seedJobs(store, [{ ...jobOf(store), next_fire: "2026-11-10 12:06", last: undefined, turn_fire: { fire: "2026-11-10T1206", state: "waiting", attempts: 1, since: "2026-11-10 12:06:00" } }]);
-		homeTick(at("2026-11-10 12:06"), ctx);
+		homeRefresh(ctx);
 		await sleep(40);
 		strictEqual(sent.at(-1).message.details.marker, "wake:2026-11-10T1206:2");
 		host.close();
@@ -668,7 +690,7 @@ try {
 							} else if (op === "deliver" && homeBound) {
 								ctx.isIdle = () => true;
 								setCompacting(false);
-								homeTick(plus("2026-11-10 12:00", minute), ctx);
+								homeRefresh(ctx);
 								await sleep(15);
 							} else if (op.startsWith("end") && homeBound) {
 								const stop = op === "end-fail" ? "error" : "stop";
@@ -763,14 +785,13 @@ try {
 		await offer(host, store, plus("2026-11-10 12:00", 9));
 		strictEqual(jobOf(store).turn_fire?.state, "waiting", "minute 9, no home");
 		const ctx = ctxFor(bot, { id: "late-home" });
+		// The bind is a delivery trigger: the home offers the waiting fire as it binds, at minute 10.
 		await syncHome(ctx);
-		await offer(host, store, plus("2026-11-10 12:00", 10));
-		strictEqual(jobOf(store).turn_fire?.state, "waiting", "minute 10, home bound: the host leaves the fire to the home");
-		homeTick(plus("2026-11-10 12:00", 10), ctx);
-		await sleep(40);
-		strictEqual(sent.length, 1, "delivered to the home at minute 10");
+		strictEqual(sent.length, 1, "delivered to the home at bind, minute 10");
 		strictEqual(sent[0].message.details.marker, "wake:2026-11-10T1200:1");
 		strictEqual(jobOf(store).turn_fire.state, "running");
+		await offer(host, store, plus("2026-11-10 12:00", 10));
+		strictEqual(sent.length, 1, "the host's later offer sends nothing more");
 		ok(!String(jobOf(store).last?.detail ?? "").includes("no home session"));
 		host.close();
 	});
@@ -788,7 +809,7 @@ try {
 		}
 		const ctx = ctxFor(bot, { id: "resumed" });
 		await syncHome(ctx);
-		homeTick(at("2026-11-10 12:11"), ctx);
+		homeRefresh(ctx);
 		await sleep(40);
 		strictEqual(sent.at(-1)?.message.details.marker, "wake:2026-11-10T1200:2");
 		releaseHome();

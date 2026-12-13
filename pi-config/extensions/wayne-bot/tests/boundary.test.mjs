@@ -6,7 +6,7 @@ import { deepStrictEqual, ok, strictEqual } from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { createJiti, PI } from "./host.mjs";
@@ -349,6 +349,43 @@ await check("U40: every bot-scoped table's first primary-key column is bot_slug,
 		}
 	} finally {
 		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+/** Import specifiers of one `.ts` file: static `import … from "x"` / `export … from "x"` and dynamic `import("x")`. */
+function importSpecifiers(file) {
+	const src = readFileSync(file, "utf8");
+	const out = [];
+	for (const m of src.matchAll(/\b(?:import|export)\b[^"'`;]*?\bfrom\s*["']([^"']+)["']/g)) out.push(m[1]);
+	for (const m of src.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)) out.push(m[1]);
+	return out;
+}
+
+/** Every `.ts` file reachable from `entry` through relative imports; bare package specifiers are not followed. */
+function reachableFrom(entry) {
+	const seen = new Set();
+	const queue = [resolve(entry)];
+	while (queue.length) {
+		const file = queue.pop();
+		if (seen.has(file)) continue;
+		seen.add(file);
+		for (const spec of importSpecifiers(file)) {
+			if (!spec.startsWith(".")) continue;
+			const target = resolve(dirname(file), spec.endsWith(".ts") ? spec : `${spec}.ts`);
+			if (existsSync(target)) queue.push(target);
+		}
+	}
+	return seen;
+}
+
+await check("U3: index.ts never reaches the heartbeat, host, daemon run/cli/install modules, and daemon/control.ts imports none of them", () => {
+	const forbidden = ["bots/heartbeat.ts", "bots/host.ts", "daemon/run.ts", "daemon/cli.ts", "daemon/install.ts"].map((p) => join(WAYNE_BOT, p));
+	const reached = reachableFrom(join(WAYNE_BOT, "index.ts"));
+	for (const file of forbidden) ok(!reached.has(file), `index.ts reaches ${relative(WAYNE_BOT, file)}`);
+	const control = importSpecifiers(join(WAYNE_BOT, "daemon", "control.ts")).filter((s) => s.startsWith("."));
+	for (const spec of control) {
+		const target = resolve(WAYNE_BOT, "daemon", spec);
+		ok(!forbidden.some((f) => target === f || target === f.replace(/\.ts$/, "")), `daemon/control.ts imports ${spec}`);
 	}
 });
 

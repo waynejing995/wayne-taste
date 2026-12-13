@@ -75,6 +75,35 @@ function makeHostApi() {
 }
 
 const { settleBoardAuto } = await jiti.import(join(WAYNE_BOT, "bots", "board-auto-child.ts"));
+const { createBot, leaseIds } = await jiti.import(join(WAYNE_BOT, "bots", "registry.ts"));
+const { listOwners } = await jiti.import("pi-ext-m365/lease");
+
+/** A main interactive ctx in `cwd` that records every `setInterval` the plugin arms. */
+function mainCtx(cwd, sessionId) {
+	const intervals = [];
+	const ctx = {
+		agent: { kind: "main" },
+		hasUI: true,
+		cwd,
+		sessionManager: { getSessionId: () => sessionId, getCwd: () => cwd },
+		isIdle: () => true,
+		ui: { setStatus: () => {}, notify: () => {}, theme: { fg: (_c, s) => s } },
+		setInterval(fn, ms) {
+			intervals.push({ fn, ms });
+			return intervals.length;
+		},
+		clearTimer() {},
+	};
+	return { ctx, intervals };
+}
+
+async function loadWithSessionStart(ctx) {
+	const host = makeHostApi();
+	const ext = await jiti.import(join(WAYNE_BOT, "index.ts"), { default: true });
+	await ext(host.api);
+	for (const fn of host.handlers.get("session_start") ?? []) await fn({}, ctx);
+	return host;
+}
 
 try {
 	const m365Ext = await jiti.import(join(M365, "index.ts"), { default: true });
@@ -108,6 +137,36 @@ try {
 		strictEqual(wHost.getExecCalls(), 0);
 	});
 
+	await check("U1: loading the plugin in a bot home arms no timer, leases the home and no schedule", async () => {
+		const bot = createBot("u1home", { name: "U1 Home" }, process.env.WAYNE_BOTS_DIR);
+		const { ctx, intervals } = mainCtx(bot.home, "u1-sess");
+		const host = await loadWithSessionStart(ctx);
+		try {
+			strictEqual(intervals.length, 0, "no ctx.setInterval call from the plugin");
+			const owners = await listOwners();
+			ok(!owners.some((o) => o.chatId.startsWith("wayne-inbox-schedule:") && o.pid === process.pid), "no schedule lease is owned by this pid");
+			const home = owners.find((o) => o.chatId === leaseIds(bot).home);
+			ok(home && home.pid === process.pid, `the home lease ${leaseIds(bot).home} is owned by this pid: ${JSON.stringify(home)}`);
+		} finally {
+			for (const fn of host.handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+		}
+	});
+
+	await check("U2: loading the plugin outside every bot home holds no lease, arms no timer and registers no inbox or bot status part", async () => {
+		const { ctx, intervals } = mainCtx(tmp, "u2-sess");
+		const host = await loadWithSessionStart(ctx);
+		try {
+			strictEqual(intervals.length, 0, "no timer outside a bot home");
+			const owners = await listOwners();
+			ok(!owners.some((o) => o.pid === process.pid), `no lease is owned by this pid: ${JSON.stringify(owners)}`);
+			const parts = globalThis[Symbol.for("wayne.pi-ext.status-row")];
+			ok(!parts?.has("bot"), "no bot status part");
+			ok(!parts?.has("inbox") || parts.get("inbox") === undefined, "no inbox status part outside a home");
+		} finally {
+			for (const fn of host.handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+		}
+	});
+
 	await check("U23: both packages share globalThis comms status row with separate parts", async () => {
 		const statuses = new Map();
 		const timers = new Map();
@@ -138,9 +197,9 @@ try {
 		ok(parts instanceof Map, "shared status-row Map must exist");
 		ok(parts.has("teams"), `missing teams part: ${[...parts.keys()]}`);
 		ok(parts.has("outlook"), `missing outlook part: ${[...parts.keys()]}`);
-		ok(parts.has("bot"), `missing bot part: ${[...parts.keys()]}`);
+		ok(!parts.has("bot"), "the plugin owns no bot status part");
 		const comms = statuses.get("comms") ?? "";
-		ok(comms.includes("Teams:") && comms.includes("Outlook:") && comms.includes("bot "), comms);
+		ok(comms.includes("Teams:") && comms.includes("Outlook:"), comms);
 
 		for (const fn of mHost.handlers.get("session_shutdown") ?? []) await fn({}, ctx);
 		for (const fn of wHost.handlers.get("session_shutdown") ?? []) await fn({}, ctx);

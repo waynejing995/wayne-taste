@@ -21,10 +21,12 @@ import { card, type Row } from "../inbox/card.ts";
 import { markTurnRunning, readJobs, settleTurnFire, type Job } from "../inbox/cli/jobs.ts";
 import { storeForBot, type InboxStore } from "../inbox/cli/store.ts";
 import { LAUNCHER, PUSHED, readCursor, readRows, writeCursor } from "../inbox/delivery.ts";
-import { DIR_DEBOUNCE_MS } from "./heartbeat.ts";
+import { DIR_DEBOUNCE_MS } from "./clock.ts";
 import { syncColleagues } from "./colleagues.ts";
 import { botsRoot, findBot, leaseIds, slugForCwd, type BotProfile } from "./registry.ts";
 import { removePeer, writePeer } from "./peers.ts";
+import { callDaemon } from "../daemon/control.ts";
+import { readLive } from "../state/rows.ts";
 
 export type SyncHomeResult = { bound: BotProfile } | { owner: string } | { none: true };
 
@@ -51,6 +53,8 @@ let heldOwner: string | undefined;
 let lastHomeError: string | undefined;
 let boardError: string | undefined;
 let bellError: string | undefined;
+let daemonDown = false;
+let openIncidents = 0;
 let compacting = false;
 let syncGen = 0;
 let inFlight: Promise<void> | undefined;
@@ -91,8 +95,12 @@ export function setCompacting(value: boolean): void {
 
 function renderStatus(): void {
 	const errors = [lastHomeError, boardError, bellError].filter((e): e is string => !!e);
+	const incidents = binding && openIncidents > 0 ? `·${openIncidents}⚠` : "";
+	const daemon = daemonDown ? " ⚠ wayne-botd down" : "";
 	const marks = errors.map((e) => ` ⚠ ${e}`).join("");
-	const line = binding ? `◉inbox ${binding.bot.slug}${marks}` : errors.length ? `◉inbox${marks}` : undefined;
+	// A session outside any bot home shows the inbox part only when there is an error to name.
+	const head = binding ? `◉inbox ${binding.bot.slug}${incidents}` : errors.length ? "◉inbox" : undefined;
+	const line = head === undefined ? undefined : `${head}${daemon}${marks}`;
 	if (statusFn) {
 		statusFn(line);
 		return;
@@ -155,7 +163,7 @@ function startWatcher(b: Binding): void {
 			b.debounce = setTimeout(() => {
 				b.debounce = undefined;
 				if (binding !== b) return;
-				tick(new Date());
+				void refresh();
 			}, DIR_DEBOUNCE_MS);
 			b.debounce.unref?.();
 		});
@@ -173,22 +181,11 @@ function startWatcher(b: Binding): void {
 }
 
 /**
- * Deliver this bound home's pending board wakes. Called by the doorbell ring and by `flushBound` (bind, tick,
- * agent end). A busy or compacting session, a session outside the bot's folder, or a non-idle session answers
- * without touching the board; the rows stay pending for the next trigger.
+ * The board part of `flushAll`: this bound home's pending board wakes. The idle, compacting and folder guards
+ * have already passed; a board error answers busy and keeps the rows pending for the next trigger.
  */
-function drainBoard(): BellReply {
+function drainBoard(b: Binding, ctx: ExtensionContext, send: SendFn): BellReply {
 	const busy: BellReply = { state: "busy", delivered: [] };
-	if (!binding || !lastCtx || !sendFn) return busy;
-	if (compacting) return { state: "compacting", delivered: [] };
-	const b = binding;
-	const ctx = lastCtx;
-	const send = sendFn;
-	if (slugForCwd(liveCwd(ctx)) !== b.bot.slug) {
-		void syncHome(ctx);
-		return busy;
-	}
-	if (typeof ctx.isIdle === "function" && !ctx.isIdle()) return busy;
 	let db: DatabaseSync | undefined;
 	try {
 		db = openBoard({ busyTimeoutMs: 200, create: false });
@@ -209,22 +206,16 @@ function drainBoard(): BellReply {
 	}
 }
 
-function flushBound(): void {
-	if (!binding || !lastCtx || !sendFn || compacting) return;
-	if (slugForCwd(liveCwd(lastCtx)) !== binding.bot.slug) {
-		void syncHome(lastCtx);
-		return;
-	}
-	if (typeof lastCtx.isIdle === "function" && !lastCtx.isIdle()) return;
-	const { store } = binding;
+function deliverInbox(b: Binding, send: SendFn): void {
+	const { store } = b;
 	try {
 		const cursor = readCursor(store) ?? 0;
 		const fresh: Row[] = readRows(store).filter((r) => Number(r.id) > cursor && PUSHED.has(r.action));
 		if (fresh.length > 0) {
-			sendFn(
+			send(
 				{
 					customType: "inbox",
-					content: card(store, fresh, `${LAUNCHER} --bot ${binding.bot.slug} inbox`),
+					content: card(store, fresh, `${LAUNCHER} --bot ${b.bot.slug} inbox`),
 					display: true,
 					details: { ids: fresh.map((r) => r.id) },
 				},
@@ -236,8 +227,29 @@ function flushBound(): void {
 	} catch (e) {
 		lastHomeError = e instanceof Error ? e.message : String(e);
 	}
+}
+
+/**
+ * Deliver everything this bound home holds: inbox rows past the cursor, waiting turn fires, then board wakes.
+ * Every trigger (doorbell ring, debounced inbox dir, bind, agent end, compaction end) comes through here. A busy,
+ * compacting, moved-away or non-idle session answers without delivering; the rows stay pending. Never awaits.
+ * Returns the board part's reply: the doorbell's answer.
+ */
+export function flushAll(): BellReply {
+	if (!binding || !lastCtx || !sendFn) return { state: "busy", delivered: [] };
+	if (compacting) return { state: "compacting", delivered: [] };
+	const b = binding;
+	const ctx = lastCtx;
+	const send = sendFn;
+	if (slugForCwd(liveCwd(ctx)) !== b.bot.slug) {
+		void syncHome(ctx);
+		return { state: "busy", delivered: [] };
+	}
+	if (typeof ctx.isIdle === "function" && !ctx.isIdle()) return { state: "busy", delivered: [] };
+	deliverInbox(b, send);
 	renderStatus();
-	drainBoard();
+	offerTurns(ctx);
+	return drainBoard(b, ctx, send);
 }
 
 async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: string, gen: number): Promise<SyncHomeResult> {
@@ -274,7 +286,8 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 			reportError(e);
 		}
 		renderStatus();
-		flushBound();
+		flushAll();
+		void refreshDaemonMark();
 		return { bound: b.bot };
 	}
 
@@ -303,7 +316,7 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 
 	let bell: Server | undefined;
 	try {
-		bell = await listenBell(bot.slug, () => drainBoard());
+		bell = await listenBell(bot.slug, () => flushAll());
 		bellError = undefined;
 	} catch (e) {
 		bellError = e instanceof Error ? e.message : String(e);
@@ -325,7 +338,8 @@ async function syncTransition(ctx: ExtensionContext, slug: string, sessionId: st
 	}
 	startWatcher(binding);
 	renderStatus();
-	flushBound();
+	flushAll();
+	void refreshDaemonMark();
 	startBoardAuto("drain");
 	try {
 		const { errors } = syncColleagues();
@@ -427,15 +441,39 @@ function offerTurns(ctx: ExtensionContext): void {
 	}
 }
 
-export function tick(_at: Date = new Date(), ctx?: ExtensionContext): Promise<void> {
+/** Re-align with the live cwd, then deliver whatever is due. Makes no control-socket call. */
+export async function refresh(ctx: ExtensionContext | undefined = lastCtx): Promise<void> {
 	const target = ctx ?? lastCtx;
-	if (!target) return Promise.resolve();
-	return syncHome(target)
-		.then(() => {
-			flushBound();
-			offerTurns(target);
-		})
-		.catch(reportError);
+	if (!target) return;
+	try {
+		await syncHome(target);
+		flushAll();
+	} catch (e) {
+		reportError(e);
+	}
+}
+
+/**
+ * Ask wayne-botd for its status and set the down mark, and count the bound bot's open incidents. Called at bind,
+ * agent end, and by `/bot`. Fire-and-forget at bind and agent end: never blocks a turn.
+ */
+export async function refreshDaemonMark(): Promise<void> {
+	try {
+		const reply = await callDaemon(botsRoot(), { cmd: "status" });
+		daemonDown = "offline" in reply;
+	} catch (e) {
+		console.error("[wayne-bot] daemon status:", e);
+	}
+	if (binding) {
+		try {
+			openIncidents = readLive(binding.store).filter((r) => (r.key ?? "").startsWith("incident:")).length;
+		} catch (e) {
+			reportError(e);
+		}
+	} else {
+		openIncidents = 0;
+	}
+	renderStatus();
 }
 
 interface EndedMessage {
@@ -480,7 +518,10 @@ export function onAgentEnd(ev?: { messages?: EndedMessage[] }, ctx?: ExtensionCo
 		const target = ctx ?? lastCtx;
 		if (!target) return;
 		void syncHome(target)
-			.then(() => flushBound())
+			.then(() => {
+				flushAll();
+				void refreshDaemonMark();
+			})
 			.catch(reportError);
 	}, 0);
 	timer.unref?.();

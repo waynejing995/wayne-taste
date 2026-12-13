@@ -7,15 +7,14 @@ import * as fs from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readLive } from "../state/rows.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
-import { classifyGap, GAP_MS, type ClockGap, type ClockReading } from "./clock.ts";
+import { classifyGap, DIR_DEBOUNCE_MS, GAP_MS, type ClockGap, type ClockReading } from "./clock.ts";
 import type { BotHost } from "./host.ts";
 import { BotConfigError, leaseIds, type BotProfile } from "./registry.ts";
 
 export const TICK_MS = 15_000;
-export const DIR_DEBOUNCE_MS = 1_000;
 const GAP_DISPLAY_MS = 3_600_000;
 
-export { GAP_MS, type ClockGap };
+export { DIR_DEBOUNCE_MS, GAP_MS, type ClockGap };
 
 export interface HeartbeatDeps {
 	bots(): Array<BotProfile | BotConfigError>;

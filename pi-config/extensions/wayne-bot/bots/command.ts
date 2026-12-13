@@ -1,7 +1,9 @@
 /**
- * `/bot` slash command: `/bot`, `/bot ls`, `/bot run <job>`.
+ * `/bot` slash command: `/bot`, `/bot ls`, `/bot run <job>`. The daemon's state comes from the control socket;
+ * this process only reads the bots' ledgers and the home lease table.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { listOwners } from "pi-ext-m365/lease";
 import { statusCard } from "../inbox/card.ts";
 import { makeDue, readJobs, widgetLines } from "../inbox/cli/jobs.ts";
 import { readLive } from "../state/rows.ts";
@@ -9,29 +11,44 @@ import type { Row } from "../inbox/cli/ledger.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { openThenLines } from "../inbox/cli/thens.ts";
 import { bot as botCli } from "./cli.ts";
-import type { Heartbeat } from "./heartbeat.ts";
-import { BotConfigError, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
+import { callDaemon, type BotStatus, type DaemonStatus } from "../daemon/control.ts";
+import { BotConfigError, botsRoot, defaultBotSlug, findBot, leaseIds, listBots, type BotProfile } from "./registry.ts";
 
 export interface HomeCommandSeam {
 	homeBot?(): BotProfile | undefined;
 	homeOwner?(): string | undefined;
 	homeError?(): string | undefined;
 	syncHome?(ctx: ExtensionContext): unknown;
+	refresh?(ctx: ExtensionContext): unknown;
+	refreshDaemonMark?(): unknown;
 }
 
 const SUBCOMMANDS = ["ls", "run"];
 
-/** Each hosted bot's home session from the live lease table: its session id, `none`, or the listing error. */
+/** The daemon's status reply, `undefined` when it is not running, or the error that made the call fail. */
+type DaemonView = { status: DaemonStatus } | { offline: true } | { error: string };
+
+async function daemonView(): Promise<DaemonView> {
+	try {
+		const reply = await callDaemon(botsRoot(), { cmd: "status" });
+		if ("offline" in reply) return reply;
+		if (!reply.ok) return { error: reply.error };
+		return { status: reply as DaemonStatus & { ok: true } };
+	} catch (e) {
+		return { error: e instanceof Error ? e.message : String(e) };
+	}
+}
+
+/** Each enabled bot's home session from the live lease table: its session id, `none`, or the listing error. */
 async function homeSessions(bots: BotProfile[]): Promise<Map<string, string>> {
 	const out = new Map<string, string>();
 	if (bots.length === 0) return out;
 	try {
-		const { listOwners } = await import("pi-ext-m365/lease");
 		const owners = await listOwners();
 		for (const bot of bots) {
 			const id = leaseIds(bot).home;
 			const owner = owners.find((o) => o.chatId === id);
-			out.set(bot.slug, owner ? owner.sessionId : "none");
+			out.set(bot.slug, owner ? (owner.pid === process.pid ? "here" : owner.sessionId) : "none");
 		}
 	} catch (e) {
 		const why = e instanceof Error ? e.message : String(e);
@@ -40,10 +57,23 @@ async function homeSessions(bots: BotProfile[]): Promise<Map<string, string>> {
 	return out;
 }
 
-function formatBotStatus(heartbeat: Heartbeat, home: HomeCommandSeam | undefined, sessions: Map<string, string>): { head: string; openRows: Row[] } {
-	const hosted = heartbeat.hostedDetails();
-	const diag = heartbeat.diagnostics();
-	const lines: string[] = [];
+function daemonLine(view: DaemonView): string {
+	if ("offline" in view) return "⚠ wayne-botd not running — systemctl --user start wayne-botd";
+	if ("error" in view) return `⚠ wayne-botd status: ${view.error}`;
+	const { pid, startedAt, build } = view.status;
+	return `wayne-botd pid ${pid} since ${startedAt}, build ${build}`;
+}
+
+function botLine(bot: BotProfile, status: BotStatus | undefined, home: string, incidents: number): string {
+	const state = !status ? "" : status.state === "hosted" ? ` hosted since ${status.since ?? "?"}` : status.state === "standby" ? ` standby, held by ${status.owner ?? "?"}` : " claiming";
+	const incidentText = incidents === 0 ? "" : incidents === 1 ? ", 1 open incident" : `, ${incidents} open incidents`;
+	const err = status?.error ? ` ⚠ ${status.error}` : "";
+	return `- ${bot.slug}${state}, home ${home}${incidentText}${err}`;
+}
+
+async function formatBotStatus(home: HomeCommandSeam | undefined): Promise<{ head: string; openRows: Row[] }> {
+	const view = await daemonView();
+	const lines: string[] = [daemonLine(view)];
 
 	const currentHome = home?.homeBot?.();
 	const homeOwner = home?.homeOwner?.();
@@ -51,45 +81,36 @@ function formatBotStatus(heartbeat: Heartbeat, home: HomeCommandSeam | undefined
 	if (currentHome) lines.push(`Home bot: ${currentHome.slug} (${currentHome.inbox})`);
 	else if (homeOwner) lines.push(`Home bot: none (held by ${homeOwner})`);
 	else lines.push("Home bot: none");
+	if (homeErr) lines.push(`⚠ home: ${homeErr}`);
 
-	lines.push(diag.gap ? `Last gap: ${diag.gap.kind} ${diag.gap.seconds}s at ${diag.gap.at.toISOString()}` : "Last gap: none");
-	const shownHomeErr = homeErr ?? diag.homeError;
-	if (shownHomeErr) lines.push(`⚠ home: ${shownHomeErr}`);
+	if ("status" in view && view.status.gap) {
+		const gap = view.status.gap;
+		lines.push(`Last gap: ${gap.kind} ${gap.seconds}s at ${gap.at}`);
+	}
 
-	if (hosted.length === 0) {
-		lines.push("Hosted bots: none");
-	} else {
-		lines.push(`Hosted bots (${hosted.length}):`);
-		for (const { bot, host, since } of hosted) {
-			const store = host.store ?? storeForBot(bot);
-			const jobs = readJobs(store);
-			const jobLines = widgetLines(store, jobs);
-			const open = readLive(store);
-			const incidents = open.filter((r) => (r.key ?? "").startsWith("incident:"));
-			const waitingTurns = jobs.filter((j) => j.turn_fire);
-			const err = diag.hostErrors.get(bot.slug) ?? host.error?.();
-			lines.push(`- ${bot.slug} (pid ${process.pid}, since ${since}, home ${sessions.get(bot.slug) ?? "none"}, ${incidents.length} open incidents)${err ? ` ⚠ ${err}` : ""}`);
-			for (const jl of jobLines) lines.push(`  job: ${jl}`);
-			for (const inc of incidents) {
-				const jobName = inc.key.slice("incident:".length);
-				const streak = jobs.find((j) => j.name === jobName)?.streak;
-				lines.push(`  incident: ${jobName}${streak ? ` streak ${streak}` : ""} since ${inc.first_seen}${inc.note ? ` — ${inc.note}` : ""}`);
-			}
-			for (const wf of waitingTurns) {
-				lines.push(`  turn_fire: ${wf.name} ${wf.turn_fire!.state} fire=${wf.turn_fire!.fire} attempts=${wf.turn_fire!.attempts}`);
-			}
-			for (const tl of openThenLines(store)) lines.push(`  ${tl}`);
-			const agentDesc = host.describeAgents?.();
-			if (agentDesc) lines.push(`  ${agentDesc.replace(/\n/g, "\n  ")}`);
+	const enabled = listBots().filter((b): b is BotProfile => !(b instanceof BotConfigError) && b.enabled);
+	const sessions = await homeSessions(enabled);
+	const byDaemon = "status" in view ? new Map(view.status.bots.map((b) => [b.slug, b])) : new Map<string, BotStatus>();
+	lines.push(`Bots (${enabled.length}):`);
+	for (const bot of enabled) {
+		const store = storeForBot(bot);
+		const jobs = readJobs(store);
+		const incidents = readLive(store).filter((r) => (r.key ?? "").startsWith("incident:"));
+		const status = byDaemon.get(bot.slug);
+		lines.push(botLine(bot, status, sessions.get(bot.slug) ?? "none", incidents.length));
+		for (const jl of widgetLines(store, jobs)) lines.push(`  job: ${jl}`);
+		for (const inc of incidents) {
+			const jobName = inc.key.slice("incident:".length);
+			const streak = jobs.find((j) => j.name === jobName)?.streak;
+			lines.push(`  incident: ${jobName}${streak ? ` streak ${streak}` : ""} since ${inc.first_seen}${inc.note ? ` — ${inc.note}` : ""}`);
 		}
+		for (const job of jobs.filter((j) => j.turn_fire)) {
+			lines.push(`  turn_fire: ${job.name} ${job.turn_fire!.state} fire=${job.turn_fire!.fire} attempts=${job.turn_fire!.attempts}`);
+		}
+		for (const tl of openThenLines(store)) lines.push(`  ${tl}`);
+		if (status?.agents) lines.push(`  ${status.agents.replace(/\n/g, "\n  ")}`);
 	}
 
-	if (diag.owners.size > 0) {
-		lines.push("Other hosts:");
-		for (const [slug, owner] of diag.owners) lines.push(`- ${slug}: ${owner}`);
-	}
-
-	// Surface broken profiles (from live registry scan as well as heartbeat diagnostics).
 	const broken = listBots().filter((b): b is BotConfigError => b instanceof BotConfigError);
 	if (broken.length > 0) {
 		lines.push("Broken profiles:");
@@ -108,7 +129,29 @@ function formatBotStatus(heartbeat: Heartbeat, home: HomeCommandSeam | undefined
 	return { head: lines.join("\n"), openRows: defaultOpen };
 }
 
-export function registerBotCommand(pi: ExtensionAPI, heartbeat: Heartbeat, home?: HomeCommandSeam): void {
+/** `/bot run <job>`: make the job due and ask the daemon to run it now. Toasts name the bot's state. */
+async function runJob(jobName: string, home: HomeCommandSeam | undefined, ctx: ExtensionContext): Promise<void> {
+	const target = home?.homeBot?.() ?? findBot(defaultBotSlug());
+	makeDue(storeForBot(target), jobName);
+	const reply = await callDaemon(botsRoot(), { cmd: "tick", slug: target.slug });
+	if ("offline" in reply) {
+		ctx.ui.notify(`wayne-botd is down: ${jobName} on ${target.slug} runs when it starts (systemctl --user start wayne-botd)`, "warning");
+		return;
+	}
+	if (reply.ok) {
+		ctx.ui.notify(`Triggered ${jobName} on ${target.slug}.`, "info");
+		return;
+	}
+	const view = await daemonView();
+	const owner = "status" in view ? view.status.bots.find((b) => b.slug === target.slug)?.owner : undefined;
+	if ("status" in view && view.status.bots.some((b) => b.slug === target.slug && b.state === "standby")) {
+		ctx.ui.notify(`${target.slug} is standby (held by ${owner ?? "another host"}): ${jobName} runs once wayne-botd hosts it`, "warning");
+		return;
+	}
+	ctx.ui.notify(`Bot: ${reply.error}`, "error");
+}
+
+export function registerBotCommand(pi: ExtensionAPI, home?: HomeCommandSeam): void {
 	pi.registerCommand("bot", {
 		description: "Bots: /bot (status), /bot ls (all profiles), /bot run <job> (run job now)",
 		getArgumentCompletions: (prefix: string) => {
@@ -133,8 +176,9 @@ export function registerBotCommand(pi: ExtensionAPI, heartbeat: Heartbeat, home?
 			try {
 				if (home?.syncHome) await home.syncHome(here);
 				if (!trimmed || trimmed === "status") {
-					const sessions = await homeSessions(heartbeat.hostedDetails().map((d) => d.bot));
-					const { head, openRows } = formatBotStatus(heartbeat, home, sessions);
+					if (home?.refresh) await home.refresh(here);
+					if (home?.refreshDaemonMark) await home.refreshDaemonMark();
+					const { head, openRows } = await formatBotStatus(home);
 					pi.sendMessage({ customType: "inbox-status", content: statusCard(head, openRows), display: true, details: {} }, { triggerTurn: false });
 					return;
 				}
@@ -149,11 +193,9 @@ export function registerBotCommand(pi: ExtensionAPI, heartbeat: Heartbeat, home?
 						ctx.ui.notify("Usage: /bot run <job>", "error");
 						return;
 					}
-					const target = home?.homeBot?.() ?? findBot(defaultBotSlug());
-					const store = storeForBot(target);
-					makeDue(store, jobName);
-					heartbeat.tick("command");
-					ctx.ui.notify(`Triggered ${jobName} on ${target.slug}.`, "info");
+					if (home?.refresh) await home.refresh(here);
+					if (home?.refreshDaemonMark) await home.refreshDaemonMark();
+					await runJob(jobName, home, ctx);
 					return;
 				}
 				ctx.ui.notify(`Unknown: /bot ${trimmed}. Use /bot, /bot ls, or /bot run <job>.`, "error");
