@@ -56,7 +56,8 @@ function command(args) {
 async function waitForStatus(deadline = Date.now() + 3000) {
 	while (Date.now() < deadline) {
 		const reply = await callDaemon(root, { cmd: "status" }, 1000);
-		if ("ok" in reply && reply.ok) return reply;
+		// The control socket answers before the first tick's lease claims settle; ready means no bot still claiming.
+		if ("ok" in reply && reply.ok && reply.bots.every((bot) => bot.state !== "claiming")) return reply;
 		await new Promise((resolve) => setTimeout(resolve, 25));
 	}
 	throw new Error("daemon did not become ready");
