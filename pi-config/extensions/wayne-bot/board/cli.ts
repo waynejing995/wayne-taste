@@ -21,7 +21,8 @@ const BUSY_TIMEOUT_MS = 5000;
 function botSlugs(): Set<string> {
 	return new Set(listBots().flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
 }
-const USAGE = "Usage: wb board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, ls, show, update, comment, wait, auto";
+const FORMAT_TIP = "Tip: for --summary and comment bodies, prefer a short '[HH:MM]' header plus Markdown bullets ('- ...' per status/PR/blocker/next step) over one long line.";
+const USAGE = `Usage: wb board COMMAND [ARGS]... [OPTIONS]\n\nCommands: create, ls, show, update, comment, wait, auto\n\n${FORMAT_TIP}`;
 
 interface OptSpec {
 	/** Takes no value; present means "true". */
@@ -439,7 +440,8 @@ function verbUsage(verb: string, spec: Verb): string {
 		.map((a) => (a.endsWith("...?") ? `[${a.slice(0, -4).toUpperCase()}...]` : a.endsWith("...") ? `${a.slice(0, -3).toUpperCase()}...` : a.toUpperCase()))
 		.join(" ");
 	const opts = Object.keys(spec.opts).map((k) => `--${k}${spec.opts[k]!.flag ? "" : " TEXT"}`);
-	return `Usage: wb board ${verb}${args ? ` ${args}` : ""}${opts.length ? ` [${opts.join("] [")}]` : ""}`;
+	const tip = (verb === "create" || verb === "update" || verb === "comment") ? `\n\n${FORMAT_TIP}` : "";
+	return `Usage: wb board ${verb}${args ? ` ${args}` : ""}${opts.length ? ` [${opts.join("] [")}]` : ""}${tip}`;
 }
 
 function wantsHelp(rest: string[], specs: Record<string, OptSpec>): boolean {

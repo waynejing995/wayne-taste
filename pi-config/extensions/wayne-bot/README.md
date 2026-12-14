@@ -54,7 +54,7 @@ A bot session has no ledger tool. It runs `wb` through its bash tool. The inject
 
 `wb board` is the shared local task board on plain node: `create <title> [--owner <slug>] [--watchers <a,b>] [--link <url>]... [--summary <text>] [--status <s>] [--kind <k>] [--agent <name>] [--pr <owner/repo#N>] [--author <slug>]`, `ls [--status <s>] [--owner <slug>] [--kind <k>] [--all]`, `show <id>`, `update <id> [--title/--status/--owner/--watchers/--link/--summary/--kind/--agent/--pr] [--author <slug>]`, `comment <id> -- <body>` (an `@slug` mention of an existing bot makes it a wake target; the author defaults to `--author`, then `--bot`, then the cwd bot, then `$WAYNE_BOT`, else `human`), `wait <id> [-- <question>]`, and `auto upsert|close|drain|sync`. A card's kind is `work` (the default), `decision`, `alert`, `review`, or `routine`. Status `dismissed` rejects or ignores a card without deleting it. `ls` hides `done` and `dismissed` unless `--all` or `--status` is given.
 
-A bot session has no board tool. It runs `wb board` through its bash tool, as the home bot when one is bound.
+A bot session has no board tool. It runs `wb board` through its bash tool, as the home bot when one is bound. For `--summary` and `comment` bodies, prefer a short `[HH:MM]` header plus concise Markdown bullets (`- ...` per status/PR/blocker/next step) over a single long line.
 
 Every card is one of five states, and code, not a prompt, moves agent and PR cards between them:
 
