@@ -29,6 +29,7 @@ flowchart TB
     C["Draft two independent proposals"]
     D["Verify, fuse, and write design.md"]
     E["Conflict and legacy review"]
+    FV{"Formal verification result?"}
     U{"User-facing UI, interaction, or copy?"}
     R["Gemini interaction and copy review"]
     T["wayne-test-design, caller mode"]
@@ -45,7 +46,10 @@ flowchart TB
     C --> D
     D --> E
     E -->|"reverses a spec decision"| M
-    E -->|"clear"| U
+    E -->|"clear"| FV
+    FV -->|"verified or not applicable"| U
+    FV -->|"design finding"| D
+    FV -->|"blocked"| Q
     U -->|"yes"| R
     U -->|"no"| T
     R --> T
@@ -53,6 +57,8 @@ flowchart TB
     G -->|"yes"| Q
     Q -->|"design answer"| D
     Q -->|"environment answer"| T
+    Q -->|"toolchain provided"| FV
+    Q -->|"verification waived"| U
     G -->|"no"| P
     P --> V
     V -->|"no"| F
@@ -96,11 +102,19 @@ Then write the design itself to `$STATE/runs/<topic>/design.md`. Read mind-explo
 
 If the design changes user-facing UI, fill `## UI Semantics & State Contract` from the spec contract (primitives, screen-state matrix, overflow, hard vs soft) and do not restate `wayne-frontend-design/references/interaction-semantics.md`. If it does not, delete the heading.
 
-When a later node changes the design (an R resolution, Wayne's answer in Q, a finding in E), update `design.md` and rerun both checkers.
+When a later node changes the design (an R resolution, Wayne's answer in Q, a finding in E or FV), update `design.md` and rerun both checkers. If the change touches a modeled state, transition, guard, or invariant, rerun FV as well.
 
 ### E. Conflict and legacy review
 
 Follow mind-explode section G: re-read the existing plans, specs, and repository rules against `design.md`, and classify each spec-versus-code contradiction. If the design reverses a recorded spec decision, route to mind-explode. If the code drifted away from the spec, report it as a defect. Do not move the spec to match the code. Trace replaced functionality to its callers, and list every deletion or migration in `design.md` and the report.
+
+### FV. Formally verify the design
+
+Follow mind-explode [section FV](../wayne-mind-explode/SKILL.md#fv-formally-verify-the-candidate) for the applicability gate and for how the result goes into the design, with `design.md` as the candidate. These differences apply:
+
+- A design finding goes back to D, not to a question for Wayne. Decide it from the counterexample and the architecture bar, append a `decision` record with the counterexample steps as evidence, change `design.md`, and rerun FV. Never change a theorem or a bound to make the gate pass. Ask Wayne at Q only when the fix is an ask-first item in G.
+- A `blocked` result is an environment gap: ask Wayne at Q whether to provide the toolchain or to waive the verification. Record a waiver as a `decision`, and add a `## Verification` line that names it.
+- Hand `$STATE/runs/<topic>/formal/` to `wayne-plan` in P, so that the plan adds a unit that brings the model into the repository through `wayne-formal-verify` code mode once the code lands.
 
 ### R. Gemini interaction and copy review
 
@@ -117,18 +131,18 @@ Wayne is needed only when one of these is true:
 - **Ask-first action:** deleting data, a deploy or a production write, spend, an external message, a product-direction change, creating or rotating a credential, or a permission change.
 - **New visual direction:** overall style or key visual. Show two or three mockups. Color, spacing, and style fixes are not a new direction.
 - **Undecidable row from D** that changes the result.
-- **Sign-off on a large design:** architecture, data storage, a long-term binding to a service, or a system-wide change of direction. A feature on the existing architecture needs no sign-off. For sign-off, show Wayne `design.md`, not the fusion table; in a TRACE repository, publish it as a static HTML TRACE Artifact page (no buttons, tabs, `<details>`, inputs or JS).
-- **Environment gap:** `wayne-test-design` returned environment items it could not confirm.
+- **Sign-off on a large design:** architecture, data storage, a long-term binding to a service, or a system-wide change of direction. A feature on the existing architecture needs no sign-off. For sign-off, show Wayne `design.md`, not the fusion table; when the project context names an artifact page host for this repository, publish it there as a static HTML page (no buttons, tabs, `<details>`, inputs or JS).
+- **Environment gap:** `wayne-test-design` returned environment items it could not confirm, or FV returned `blocked` and no waiver `decision` is recorded.
 
 Otherwise continue to P. Silence from Wayne is never an approval.
 
 ### Q. Ask one consolidated question
 
-Finish every part that does not depend on the answer first. Then ask once, in plain Chinese: what is blocked and why, two or three options with your recommendation marked, and what happens after each option. Show a mockup when one can be made. Record the answer in the decision log, then return to D for the affected rows. An environment answer goes to the task context file and `wayne-test-design` instead. Whenever `design.md` changes after the matrix was written, rerun `wayne-test-design` so the matrix traces the current `R<n>`.
+Finish every part that does not depend on the answer first. Then ask once, in plain Chinese: what is blocked and why, two or three options with your recommendation marked, and what happens after each option. Show a mockup when one can be made. Record the answer in the decision log, then return to D for the affected rows. An environment answer goes to the task context file and `wayne-test-design` instead. If the answer provides the toolchain or sandbox that FV reported missing, record it in the task context file and return to FV. If Wayne waives the verification, record the waiver as a `decision`, add its `## Verification` line, and continue to U, so that a UI design still gets its review at R. The recorded waiver resolves FV's `blocked` result, so do not ask for it again at G. Whenever `design.md` changes after the matrix was written, rerun `wayne-test-design` so the matrix traces the current `R<n>`.
 
 ### P. Plan with wayne-plan, build with wayne-work
 
-Run `wayne-plan` with `design.md` as its `origin`, this run's decision log, and the matrix from G.
+Run `wayne-plan` with `design.md` as its `origin`, this run's decision log, the matrix from G, and `$STATE/runs/<topic>/formal/` when FV produced a model.
 
 The plan gets exactly one review round, and design-conformance holds it to `design.md`. wayne-plan's standard path already enforces that: one valid round, revisions applied and checked, no re-dispatch of the voices, then approval without waiting for Wayne. Do not ask for a second round, and do not add a plan review of your own. Do not write a second plan format here. If wayne-plan stops with `PLAN_CONFLICT` or `MISSING_E2E` that names the matrix, rerun `wayne-test-design` with that finding, then run `wayne-plan` again on the new matrix. If the plan needs a boundary or an interface that `design.md` does not carry, return to D and add it there: `design.md` fixes the interface shapes, and the plan does not invent them.
 
@@ -148,6 +162,7 @@ Report in 简体中文 and lead with what was built and what Wayne will see chan
 
 - the fusion summary: what the proposals agreed on, what came from Gemini, what was rejected and why;
 - the architecture-bar result: each "no" on the fused design, and whether the design changed or the cost was accepted;
+- the formal verification result: each proved invariant and its strength, each finding and how the design changed, or the one-line reason it did not apply;
 - the R resolutions, if R ran;
 - before and after screenshots of every UI change;
 - the verification you ran.

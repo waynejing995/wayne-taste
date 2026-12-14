@@ -17,6 +17,7 @@ Select one route from observable evidence, write the prompt for that route, and 
 | The behavior is settled (a focused multi-file change, or an urgent hotfix whose root cause is already confirmed — never dual-proposal design for hotfixes) | `wayne-plan` | next-step prompt (Plan takes its lite path when no decision log exists) |
 | An approved plan exists for this topic | `wayne-work` | next-step prompt naming the plan path (parallel `isolated: true` units, one commit per unit) |
 | Something is failing: an error, a log, a red test, an incident, an issue | `wayne-triage` | next-step prompt carrying the symptom |
+| The user wants existing code formally proved (Lean 4 / Veil), or covered code drifted from an existing formal check | `wayne-formal-verify` | next-step prompt naming the area, or the coverage record and its `sync_commit` |
 | Existing PR review comments need verification before fixing | `wayne-fix-review` | next-step prompt naming the PR |
 | A diff is ready for review | `wayne-code-review` | next-step prompt naming the range (≥1% evidence-backed CRITICAL gate) |
 | Review passed and the user wants to commit, push, or open a PR | `wayne-ship` | next-step prompt |

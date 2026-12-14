@@ -22,6 +22,7 @@ Resolve `<state>` with `../_shared/scripts/wayne-state-dir.sh` (`STATE=$(bash <s
 - `decision-log.jsonl`
 - `test-matrix.md` through `wayne-test-design`
 - `review-{product|engineering}.md` — each voice's latest report; the log carries the rounds
+- `formal/` — the Lean model, gate log, and manifest from FV, when FV applies
 - `spec.md` — the candidate, until the user approves its exact bytes
 - the handoff packet owned by `wayne-checkpoint` (under `<state>/checkpoints/`)
 
@@ -52,6 +53,7 @@ flowchart TB
     H{"Conflict remains?"}
     I["Write spec"]
     M["Run the mechanical checks"]
+    FV{"Formal verification result?"}
     V{"Written spec approved?"}
     J["Run three independent reviews"]
     K{"All three valid on the final revision, zero findings?"}
@@ -78,7 +80,9 @@ flowchart TB
     H -->|"no"| I
     I --> U
     U -->|"yes"| M
-    M --> V
+    M --> FV
+    FV -->|"verified or not applicable"| V
+    FV -->|"design finding or blocked"| D
     U -->|"no"| X
     V -->|"no: revise"| I
     V -->|"yes"| J
@@ -211,6 +215,21 @@ Every path that reaches V has just rewritten the candidate's bytes, so I and R b
 
 A checker that cannot run is a hard stop: report the missing capability rather than continuing without it, because a skipped check is indistinguishable from a passed one in everything written afterwards. Neither checker judges design. A clean run means the file is well formed, never that it is right, and it replaces neither the contract's fresh-eyes reading nor the three voices.
 
+### FV. Formally verify the candidate
+
+Decide applicability from the candidate. Formal verification applies when the design introduces or changes any of these: a state machine or lifecycle, concurrency or a race between writers, a cross-process or network protocol, a lock or lease, crash and restart recovery, a hot-deploy live handoff, a data-integrity migration, or a core safety invariant. If none applies (UI styling, copy, simple CRUD with no state-machine invariant), write one line in `## Verification`: `Formal verification: not applicable — <reason>.` Then go to V. Do not model a design that has nothing to prove: a model with no invariant at risk costs a review round and proves nothing.
+
+If it applies, run `wayne-formal-verify` in design mode on `<state>/runs/<topic>/spec.md`. Carry its result into the candidate before V, so that the user approves the verified bytes:
+
+- Each proved invariant becomes an `## Invariants` line that names its theorem and its strength (proved for every input, model-checked at a stated instance, or bounded).
+- Each `R<n>` that a theorem proves gets the theorem name and the gate command added to the Proof cell of its existing `## Verification` row, beside the E2E proof. Do not add a second row: the format checker requires exactly one row per requirement.
+- Each `OpenObligation` becomes a stated dependency in `## Failure and concurrency`: what the design relies on that external component to do, and what the design does when the component does not do it.
+- Each design finding becomes one open `choice` node, with the counterexample steps as its evidence. Route it to D. A finding is a design question, so never patch the candidate to make a theorem pass.
+
+If `wayne-formal-verify` returns `blocked`, append one open `choice` node that names the missing toolchain or sandbox, and route it to D. The user either provides the toolchain or waives the verification explicitly, and the waiver goes into `## Verification` as a line that names the decision. Without that decision, nothing goes to V: an unverified design that looks verified is the failure this node exists to prevent.
+
+If this node changed the candidate's bytes, rerun both checkers from M on the candidate and fix what they report before V, so that the user approves checked bytes. Rerun this node whenever a revision changes a modeled state, transition, guard, or invariant. A result on an older candidate covers other bytes.
+
 ### U. Require an independent-review mechanism
 
 Establish that the mechanism exists before a page goes in force; this node discovers capability and does not review anything. Find how the current agent launches isolated read-only subagents, and record what it is. The review criteria are provider-neutral and live in the three templates below; only the dispatch mechanism is host-specific. J launches one subagent per voice, in parallel, each carrying exactly one protocol path — `references/product-review.md`, `references/engineering-review.md`, and `references/decision-carriage.md` — over the same artifact set: the approved spec revision, the decision log, and the test matrix. No voice edits anything, and the gate is computed only after all three return. Product and engineering must land on different model families — they argue about the same bytes, so one family collapses them into one opinion. Carriage compares two artifacts against each other rather than arguing, so its independence comes from a fresh isolated context; it may share a family. If the isolated executions cannot be started, if any voice fails or returns nothing, or if product and engineering collapse onto one model family, return `REVIEW_UNAVAILABLE` with the missing capability and stop, before anything is promoted. If the failure only surfaces when J actually runs, move the page back to `<state>/runs/<topic>/spec.md`, clear `written_spec_approved` and `approved_spec_sha256`, and return `REVIEW_UNAVAILABLE` from there: an in-force page no voice could read is worse than no page. Never simulate a voice in one local analysis or silently downgrade to fewer reviews. A requested model is not a routed model: after J runs, read each reviewer execution's actual model from the host's run metadata, and void the run the same way if any voice fell back to the session default or product and engineering resolved to one family.
@@ -263,13 +282,13 @@ Once J finishes — all three voices pass, or the third valid round's cap is rea
 
 The commit contains only `docs/specs/<topic>.md` plus `GLOSSARY.md` if this run changed it. `git add --` those allowed paths first — a new-topic spec or a first `GLOSSARY.md` is untracked, and `git commit` will not pick it up. Then `git commit -s --` the same pathspec so nothing else already staged is included. Nothing else the user had uncommitted may be swept in. Push and PR are not authorized.
 
-Message follows the global commit format: `<JIRA> - title`, or `feat:/<topic> - spec: <title>` when there is no ticket; `[why]` / `[how]`; `git commit -s`. Sign-off as the effective `git config user.name` / `user.email` (repo-level wins over global). If that identity is a `*Robot*` / `noreply` address, ask the user instead of committing. No `Co-Authored-By` robot trailers; never edit git config.
+Message follows the global commit format: `<TICKET> - title`, or `feat:/<topic> - spec: <title>` when there is no ticket; `[why]` / `[how]`; `git commit -s`. Sign-off as the effective `git config user.name` / `user.email` (repo-level wins over global). If that identity is a `*Robot*` / `noreply` address, ask the user instead of committing. No `Co-Authored-By` robot trailers; never edit git config.
 
 Record the resulting SHA; L puts it in the handoff.
 
 ### L. Handoff to wayne-plan
 
-Rewrite the log's `meta` line: `status` to `design-approved`, `spec` and `test_matrix` to their paths (`spec` is `docs/specs/<topic>.md`; `test_matrix` is the absolute `<state>/runs/<topic>/test-matrix.md`). `design-approved` requires `frontier_locked` and `written_spec_approved` to already be `true`; it records that both gates were passed, and never stands in for either. Tell the user their paths, the spec commit SHA, and that `wayne-plan` is the next agent. Invoke `wayne-checkpoint` in handoff mode with those artifacts, the spec commit SHA, and `next agent: wayne-plan`; return the packet without auto-advancing. End here.
+Rewrite the log's `meta` line: `status` to `design-approved`, `spec` and `test_matrix` to their paths (`spec` is `docs/specs/<topic>.md`; `test_matrix` is the absolute `<state>/runs/<topic>/test-matrix.md`). `design-approved` requires `frontier_locked` and `written_spec_approved` to already be `true`; it records that both gates were passed, and never stands in for either. Tell the user their paths, the spec commit SHA, and that `wayne-plan` is the next agent. If FV produced a model, name `<state>/runs/<topic>/formal/` in the handoff, so that `wayne-plan` adds a unit that brings the model into the repository through `wayne-formal-verify` code mode once the code lands. Invoke `wayne-checkpoint` in handoff mode with those artifacts, the spec commit SHA, and `next agent: wayne-plan`; return the packet without auto-advancing. End here.
 
 ## Red lines
 

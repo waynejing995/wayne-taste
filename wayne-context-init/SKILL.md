@@ -57,6 +57,8 @@ Every probe is read-only: reading files, querying a service's read endpoints, ch
 | Know | What does the task depend on that no lookup returns? |
 | Lines | Which red lines apply beyond the global rules? |
 
+If the task has formal-verification scope (the triggers in `wayne-formal-verify`), the Run layer records the installed Lean release, the prebuilt Veil checkout path and its commit when the task needs Veil, and whether `bwrap` and `systemd-run` exist on the host. Check each one with a read-only probe. A missing item goes under `## Unknown`, because the formal verification will return `blocked` without it.
+
 An answer that is not true yet goes under `## Unknown`, with the layer it belongs to and who can close it. Do not invent an answer to fill a section. A required Reach resource the agent cannot read goes under `## Unreachable resources`, with its location, the reason, the impact, and the person, team, or channel to ask. That blocks only the work that depends on it; independent work continues.
 
 ### E. Write the task file
