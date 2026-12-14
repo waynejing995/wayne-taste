@@ -68,7 +68,7 @@ If a required choice or proof is still missing, ask exactly one Chinese question
 
 ### C. Compose the bounded goal
 
-Follow the shared task prompt contract. Inline every boundary at the task it governs. Verification names the unit-level proof the contract's test bar requires, then a smoke check through one real entrypoint, and states the tempting fake substitute that is forbidden. Each Completion criterion maps to a Verification observation. Omit Current correction on a first issue. Keep the goal at most 4,000 characters.
+Follow the shared task prompt contract. Inline every boundary at the task it governs. Verification names the unit-level proof the contract's test bar requires, then a smoke check through one real entrypoint, and states the tempting fake substitute that is forbidden. Each Completion criterion maps to a Verification observation. Omit Current correction on a first issue.
 
 ### D. Review the goal
 

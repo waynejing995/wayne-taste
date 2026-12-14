@@ -15,7 +15,6 @@ import { InboxError, recordDirect, STATES } from "./ledger.ts";
 import { runProbe, type Probe } from "./probe.ts";
 import type { InboxStore } from "./store.ts";
 
-export const MAX_BYTES = 4000;
 /** The UI flow's constant words, checked in the brief alongside the template's own steps and selector (see `templateRules`). */
 export const UI_REPORT = ["comparison table", "review resolutions"];
 /** Wayne's before/after screenshot rule: a UI brief asks for one. Kept as a constant; the template does not name it. */
@@ -193,8 +192,6 @@ function uiProblems(brief: string, ui: UiFlow, L: Layout): string[] {
 /** Every problem with a brief, at once; an empty list means it may launch. */
 export function validateBrief(brief: string, rules: TemplateRules, o: { ui: boolean; result: string }): string[] {
 	const problems: string[] = [];
-	const bytes = Buffer.byteLength(brief, "utf8");
-	if (bytes > MAX_BYTES) problems.push(`brief is ${bytes} bytes; the limit is ${MAX_BYTES}`);
 	if (brief.includes("\0")) problems.push("brief contains a NUL byte");
 	const L = layout(brief, rules.sections);
 	const found = rules.headings.filter((h) => L.first.has(h));

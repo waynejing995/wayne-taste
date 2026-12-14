@@ -2,7 +2,7 @@
 
 The single owner of the prompt a Wayne skill writes for another agent to execute: a goal for an autonomous run (`wayne-goal-prompt`), a brief for a delegated session (`wayne-inbox`, [references/delegate.md](../wayne-inbox/references/delegate.md)), or a quick-lane prompt (`wayne-go`). Callers link here and add only their own delivery step. They do not restate these sections.
 
-The executor starts blank. Every fact in the prompt is fetched with a tool while you write it, never recalled. Pass pointers (paths, SHAs, URLs, ticket keys), not copies. The prompt is at most 4,000 characters: measure it (`wc -c`) before you return it. If it is too long, cut reconstructible narrative from Context and Tasks first, then merge Verification lines, but keep every test-bar layer.
+The executor starts blank. Every fact in the prompt is fetched with a tool while you write it, never recalled. Pass pointers (paths, SHAs, URLs, ticket keys), not copies. Keep the prompt concise and high-signal: cut reconstructible narrative rather than padding, without dropping any constraint or test-bar layer.
 
 ## Sections
 
@@ -22,11 +22,13 @@ The executor starts blank. Every fact in the prompt is fetched with a tool while
 
 - **Context.** If a Wayne skill owns the work, write `Follow <skill>.` If the repository has rule files (`AGENTS.md`, `CLAUDE.md`, `.claude/rules/`), write `Repository rules in <those paths> win over this prompt.` and name only the paths that exist. If `<state>/runs/<topic>/context.md` exists, point to it and tell the executor to append a line there the moment it finds a gap. Copy the glossary lines from `~/.wayne/CONTEXT.md` that name a product, repository, stage, host, or person this task uses. State each hard limit as a `Do not` line, for example: no merge, no deploy, no force-push, read-only production database, no Teams or Jira posts.
 - **Approved plan.** If an approved plan owns the work, name its path as the SSoT. In Tasks, carry only `<unit ID> — <unit heading or outcome> — implement per <plan path>`. Do not copy step bodies, tables, rationale, or implementation detail from the plan. Keep Verification and Completion criteria self-contained.
-- **Isolated checkouts (`ovnfs`).** Always run `ovnfs new --rev` from the source repository directory (never from inside another checkout), pass the checkout's absolute path in every worker brief so relative edits cannot land in the source repo, and verify the source repository's `git status` is still clean before reporting completion.
+- **Isolated checkouts (`ovnfs`).** Always run `ovnfs new --rev` from the source repository directory (never from inside another checkout), pass the checkout's absolute path in every worker brief so relative edits cannot land in the source repo, and verify the source repository is unchanged against its start-of-run 4-hash baseline (`git rev-parse HEAD`, `git diff --binary | sha256sum`, `git diff --cached --binary | sha256sum`, `git ls-files -o --exclude-standard -z | xargs -0 sha256sum | sha256sum`; never assume `git status` was clean at start because the source repo may hold Wayne's WIP).
 - **Secrets.** Never write a secret value. Name the environment variable that owns the secret.
 - **Missing evidence.** If the target, the success criterion, or the verification path is unknown and the repository does not answer it, do not invent one. The calling skill asks the user one question and writes the prompt after the answer.
 - **Coding/testing worker model policy (mandatory in every brief).** Every brief and task requirement MUST state: coding and testing subagents use only the `task` role model (or `small-model`). Never self-promote a coding/testing worker to Opus or `highend-nonopus`; if stuck or hitting a model failure, stop and ask the coordinator for help instead.
 - **Mid-session feedback.** Every brief for a separate session carries this line: "When Wayne gives you feedback during the session, the main model writes a lite plan: split the change into independent slices, and for each slice give its files and its acceptance in one or two lines. No design document, and no plan review: skip any review gate on the lite plan. Then it hands each slice to its own `task`-model subagent, all in parallel, and they do the work directly. The main model does not do the edit itself, and it does not reopen discussion before the subagents start."
+- **GitHub Project tracking.** When the target repository's `~/.wayne/CONTEXT.md` entry defines a project board and issue-tracking policy, every brief MUST reference that board URL and its tracking Issue `#N` (using the label/assignee policy from `CONTEXT.md`). Workers link PRs (`Closes #N` / `Refs #N`) and keep board `Status` (`Backlog` → `Ready` → `In progress` → `In review` → `Done`), `Area`, and `Initiative` current on both the tracking Issue and opened PR.
+- **PR test & evidence checklist.** Every PR opened MUST record in its Testing section and PR checklist the concrete tests/checks actually run and their verifiable evidence (exact commands, pass/fail counts or observable outputs, and before/after light & dark screenshots for UI changes) — never bare checkboxes or `"tests pass"` without evidence.
 
 ### UI flow
 
@@ -92,6 +94,7 @@ Context:
 - Task context: <state>/runs/<topic>/context.md. Append a line there when you find a gap.
 - Do not <hard limit>.
 - Coding/testing worker model rule: use only the `task` role model (or `small-model`) for coding and testing subagents; never self-promote to Opus or `highend-nonopus` — ask the coordinator for help instead.
+- Project board (when configured in `~/.wayne/CONTEXT.md`): <board URL> (tracking Issue #<N>; link PRs with `Closes #<N>` and keep Status/Area/Initiative updated).
 - Do not claim completion until <the real proof> has happened.
 
 Current correction:            <- only when steering an in-flight attempt

@@ -25,7 +25,7 @@ mkdirSync(process.env.WAYNE_INBOX_DIR, { recursive: true });
 process.env.WAYNE_BOTS_DIR = join(dir, "bots");
 makeBot(process.env.WAYNE_BOTS_DIR, "alfred", { inbox: process.env.WAYNE_INBOX_DIR });
 
-const { dispatch, launchPlan, parsePane, remote, shq, templateRules, validateBrief, UI_REPORT, UI_SCREENSHOT, RETRO, MAX_BYTES } = await import("../cli/dispatch.ts");
+const { dispatch, launchPlan, parsePane, remote, shq, templateRules, validateBrief, UI_REPORT, UI_SCREENSHOT, RETRO } = await import("../cli/dispatch.ts");
 const { inbox } = await import("../cli/main.ts");
 const { InboxError } = await import("../cli/ledger.ts");
 const { openStore } = await import("../cli/store.ts");
@@ -163,15 +163,11 @@ check("a missing mid-session feedback sentence is reported (R2: feedback)", () =
 	ok(problems(brief).some((p) => p.includes("mid-session feedback sentence")), problems(brief).join("|"));
 });
 
-check("a 4001-byte brief is reported (R2: size, limit is 4000)", () => {
-	const brief = VALID + "x".repeat(MAX_BYTES + 1 - Buffer.byteLength(VALID));
-	ok(problems(brief).some((p) => p.includes("4001 bytes")), problems(brief).join("|"));
-});
-
-check("multibyte CJK over the limit in bytes but within it in chars is reported (R2: bytes not chars)", () => {
-	const cjk = "汉".repeat(1400); // 1400 chars, 4200 bytes
-	ok(cjk.length <= MAX_BYTES && Buffer.byteLength(cjk) > MAX_BYTES, "fixture");
-	ok(problems(VALID + cjk).some((p) => p.includes("bytes; the limit is 4000")), problems(VALID + cjk).join("|"));
+check("a valid brief over 5000 UTF-8 bytes, including multibyte CJK, passes (no size cap)", () => {
+	const cjk = "汉".repeat(2000); // 6000 UTF-8 bytes on its own
+	const brief = VALID + cjk;
+	ok(Buffer.byteLength(brief, "utf8") > 5000, "fixture over 5000 bytes");
+	deepStrictEqual(problems(brief), []);
 });
 
 check("a result path not named in Report is reported (R2: result path)", () => {
