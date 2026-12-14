@@ -61,12 +61,12 @@ decisions: <repo-relative decision-log path or none — no decision log exists>
 
 ## PR Stack Plan
 
-<!-- Required for large changes (>= 4 units or > 600 estimated LOC); write `none — single PR (<reason>)` for small plans. -->
+<!-- Default to `none — single vertical PR` for one cohesive feature. Split into stacked PRs ONLY for a genuine natural boundary: (1) hot-deploy expand/contract seam where phase 1 must run in production before phase 2, (2) cross-repo boundary, or (3) genuinely independent vertical capabilities that each work end-to-end on their own. Never slice by LOC quota or horizontal layers. -->
 
-| Layer | Branch | Base | Units | Scope & CI surface (backend / frontend / docs) | Hot-deploy safety |
+| Slice | Branch | Base | Units | Independent vertical capability / seam | Hot-deploy safety |
 | --- | --- | --- | --- | --- | --- |
-| PR 1 | `<branch-1>` | `main` | `I1, I2` | `<foundation / additive schema or core>` | `<backward-compatible>` |
-| PR 2 | `<branch-2>` | `<branch-1>` | `I3, I4` | `<API / consumer / UI wiring>` | `<safe on top of PR 1>` |
+| PR 1 | `<branch-1>` | `main` | `I1, I2` | `<complete vertical capability or phase-1 expand seam>` | `<backward-compatible>` |
+| PR 2 | `<branch-2>` | `<branch-1>` | `I3, I4` | `<independent vertical capability or phase-2 cutover>` | `<safe on top of PR 1>` |
 
 ## Implementation Units
 

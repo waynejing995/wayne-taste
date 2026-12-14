@@ -45,6 +45,7 @@ Same frontmatter and filename convention as the standard template. Four sections
 - Approach: <the actual control logic, not a restatement of the goal>
 - Pattern: <`path::symbol` from research lane 3>
 - Verification: <the exact command, and the observable result that means it passed>
+- UI layout units (tables, grids, responsive headers, badges/chips, sidebars): `Verification` must verify real rendered layout/overflow in Playwright at desktop widths (e.g. `1280px` and `1440px`), not jsdom/unit assertions alone.
 
 ## What this touches
 
