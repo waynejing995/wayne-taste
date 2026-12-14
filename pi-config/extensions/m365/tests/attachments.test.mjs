@@ -142,7 +142,7 @@ const images = (content) => (Array.isArray(content) ? content : []).filter((p) =
 console.log("== a watched chat: a PNG sent as a file arrives as a picture ==");
 {
 	faux.setResponses([fauxAssistantMessage("YES")]);
-	await tools.teams_watch.execute("w", { action: "start", chat_id: GROUP, policy: "Reply when a picture arrives." }, null, null, ctx);
+	await tools.teams_watch.execute("w", { action: "start", chat_id: GROUP, policy: "Inject when: a picture arrives. Ignore when: a message with no picture." }, null, null, ctx);
 	chat.unshift(message("1", "2026-11-12T08:00:00Z", [file("a1", "shot.png"), file("a2", "notes.pdf")]));
 	await poll();
 	const card = sent.at(-1)?.m;

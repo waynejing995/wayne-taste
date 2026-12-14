@@ -40,8 +40,8 @@ const jiti = createJiti(import.meta.url, {
 	},
 	interopDefault: true,
 });
-const { smallModel, askSmall } = await jiti.import("../core/small-model.ts");
-const { askTurnGate } = await jiti.import("../teams/turn-gate.ts");
+const { smallModel, askSmall, askChoice, isNativeJudgeModel } = await jiti.import("../core/small-model.ts");
+const { askTurnGate, parsePolicyCriteria, validateWatchPolicy } = await jiti.import("../teams/turn-gate.ts");
 const { loadConfig } = await jiti.import("../teams/core.ts");
 const { registerFauxProvider, fauxAssistantMessage } = await jiti.import("@earendil-works/pi-ai");
 const faux = registerFauxProvider();
@@ -60,6 +60,7 @@ async function check(label, fn) {
 // --- fixtures -----------------------------------------------------------------------------------------------------
 
 const fauxModel = faux.getModel();
+const judge = { provider: "magpie-judge", id: "group/judge", api: "typesafe", baseUrl: "http://127.0.0.1:3425" };
 const tiny = { provider: "omp", id: "tiny-model" };
 const smol = { provider: "omp", id: "smol-model" };
 const small = { provider: "magpie", id: "group/small-model" };
@@ -107,10 +108,32 @@ const asPi = (m) => ({ ...fauxModel, provider: m.provider, id: m.id });
 
 // --- omp: smallModel ----------------------------------------------------------------------------------------------
 
-await check("omp: no spec resolves the @tiny role", () => {
+await check("omp: no spec prefers @judge", () => {
+	const ctx = ompCtx({ "@judge": judge, "@tiny": tiny, "@smol": smol });
+	strictEqual(smallModel(ctx), judge);
+	deepStrictEqual(ctx.asked, ["@judge"]);
+});
+
+await check("omp: no spec falls back to @tiny when @judge is absent", () => {
 	const ctx = ompCtx();
 	strictEqual(smallModel(ctx), tiny);
-	deepStrictEqual(ctx.asked, ["@tiny"]);
+	deepStrictEqual(ctx.asked, ["@judge", "@tiny"]);
+});
+
+await check("omp: no spec falls back to @smol when @judge and @tiny are absent", () => {
+	const ctx = ompCtx({ "@smol": smol });
+	strictEqual(smallModel(ctx), smol);
+	deepStrictEqual(ctx.asked, ["@judge", "@tiny", "@smol"]);
+});
+
+await check("omp: an explicit spec does not fall back", () => {
+	let msg = "";
+	try {
+		smallModel(ompCtx({ "@tiny": tiny }), "@judge");
+	} catch (e) {
+		msg = e.message;
+	}
+	ok(/no model for @judge/.test(msg), msg);
 });
 
 await check("omp: @smol resolves as given", () => {
@@ -143,14 +166,14 @@ await check("omp: an unresolved spec throws and names the spec", () => {
 	ok(/gateModel/.test(msg), `names the setting: ${msg}`);
 });
 
-await check("omp: an unresolved default throws and names @tiny", () => {
+await check("omp: an unresolved default throws and names the roles it tried", () => {
 	let msg = "";
 	try {
 		smallModel(ompCtx({}));
 	} catch (e) {
 		msg = e.message;
 	}
-	ok(/no model for @tiny/.test(msg), msg);
+	ok(/no model for @judge, @tiny, @smol/.test(msg), msg);
 });
 
 // --- pi: smallModel -----------------------------------------------------------------------------------------------
@@ -227,12 +250,12 @@ await check("askSmall (pi): an explicit spec answers through that model", async 
 	deepStrictEqual(got, { text: "YES", model: "magpie/group/small-model" });
 });
 
-await check("askSmall (omp): no spec asks @tiny", async () => {
+await check("askSmall (omp): no spec asks @tiny when @judge is absent", async () => {
 	answer("NO");
 	const ctx = ompCtx({ "@tiny": asPi(tiny) });
 	const got = await askSmall(ctx, "sys", "user");
 	strictEqual(got.text, "NO");
-	deepStrictEqual(ctx.asked, ["@tiny"]);
+	deepStrictEqual(ctx.asked, ["@judge", "@tiny"]);
 });
 
 await check("askSmall (pi): @role spec fails before any credential lookup", async () => {
@@ -308,6 +331,185 @@ await check("askTurnGate: without gateModel in teams.json, pi uses the session m
 	const ctx = piCtx({ model: sessionModel });
 	const got = await askTurnGate(ctx, "only questions", gateMessages);
 	strictEqual(got.model, "acme/unique-model");
+});
+
+// --- policy template ---------------------------------------------------------------------------------------------
+
+await check("parsePolicyCriteria: English sides, Action excluded", () => {
+	deepStrictEqual(
+		parsePolicyCriteria("Inject when: a direct ask. Ignore when: chatter. Action: reply in thread."),
+		{ inject: "a direct ask.", ignore: "chatter." },
+	);
+});
+
+await check("parsePolicyCriteria: Chinese sides", () => {
+	deepStrictEqual(parsePolicyCriteria("注入条件：有人点名。不注入条件：闲聊。"), { inject: "有人点名。", ignore: "闲聊。" });
+});
+
+await check("parsePolicyCriteria: ignore-only Chinese does not count as an inject side", () => {
+	deepStrictEqual(parsePolicyCriteria("不注入条件：闲聊。"), { inject: undefined, ignore: "闲聊。" });
+});
+
+await check("parsePolicyCriteria: reversed Chinese order still splits both sides", () => {
+	deepStrictEqual(parsePolicyCriteria("不注入条件：闲聊。注入条件：有人点名。"), { inject: "有人点名。", ignore: "闲聊。" });
+});
+
+await check("parsePolicyCriteria: legacy free text names neither side", () => {
+	deepStrictEqual(parsePolicyCriteria("summarize only"), { inject: undefined, ignore: undefined });
+});
+
+await check("parsePolicyCriteria: empty names neither side", () => {
+	deepStrictEqual(parsePolicyCriteria(""), { inject: undefined, ignore: undefined });
+});
+
+await check("validateWatchPolicy: a two-sided policy and an empty one pass", () => {
+	deepStrictEqual(validateWatchPolicy("Inject when: asks. Ignore when: the rest."), { ok: true });
+	deepStrictEqual(validateWatchPolicy("注入条件：点名。不注入条件：其他。"), { ok: true });
+	deepStrictEqual(validateWatchPolicy(""), { ok: true });
+	deepStrictEqual(validateWatchPolicy("   "), { ok: true });
+});
+
+await check("validateWatchPolicy: free text and a one-sided policy are rejected", () => {
+	const free = validateWatchPolicy("summarize only");
+	ok(free.ok === false && /Missing Inject when: and Ignore when:/.test(free.reason), JSON.stringify(free));
+	const half = validateWatchPolicy("Inject when: a direct ask.");
+	ok(half.ok === false && /Missing Ignore when:/.test(half.reason), JSON.stringify(half));
+	const ignoreOnly = validateWatchPolicy("不注入条件：闲聊。");
+	ok(ignoreOnly.ok === false && /Missing Inject when:/.test(ignoreOnly.reason), JSON.stringify(ignoreOnly));
+	deepStrictEqual(validateWatchPolicy("不注入条件：闲聊。注入条件：有人点名。"), { ok: true });
+});
+
+// --- native System One and the chat-model choice path -------------------------------------------------------------
+
+const choice = { state: "messages", instructions: "decide", criteria: { YES: "act", NO: "drop" }, systemPrompt: "rule" };
+
+function judgeCtx(model) {
+	const calls = [];
+	const realFetch = globalThis.fetch;
+	globalThis.fetch = async (url, init) => {
+		calls.push({ url, init });
+		return judgeCtx.respond(url, init);
+	};
+	const ctx = ompCtx({ "@judge": model });
+	ctx.modelRegistry = { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "judge-key", headers: { "x-test": "1" } }) };
+	return { ctx, calls, restore: () => (globalThis.fetch = realFetch) };
+}
+
+await check("isNativeJudgeModel: the three decision apis, and nothing else", () => {
+	for (const api of ["typesafe", "typesafe-system-one", "openrouter-decisions"]) ok(isNativeJudgeModel({ api }), api);
+	strictEqual(isNativeJudgeModel({ api: "openai-completions" }), false);
+	strictEqual(isNativeJudgeModel({}), false);
+});
+
+await check("askChoice: typesafe posts the System One body and reads the choice", async () => {
+	const harness = judgeCtx({ ...judge, api: "typesafe" });
+	judgeCtx.respond = async () => new Response(JSON.stringify({ answers: { need_agent: { type: "choice", choice: "YES" } } }), { status: 200 });
+	try {
+		const got = await askChoice(harness.ctx, choice);
+		deepStrictEqual(got, { text: "YES", model: "magpie-judge/group/judge" });
+		strictEqual(harness.calls.length, 1);
+		strictEqual(harness.calls[0].url, "http://127.0.0.1:3425/v1/systemone");
+		const init = harness.calls[0].init;
+		deepStrictEqual(JSON.parse(init.body), {
+			model: "group/judge",
+			state: "messages",
+			questions: { need_agent: { type: "choice", instructions: "decide", criteria: { YES: "act", NO: "drop" } } },
+		});
+		strictEqual(init.headers.Authorization, "Bearer judge-key");
+		strictEqual(init.headers["x-test"], "1");
+	} finally {
+		harness.restore();
+	}
+});
+
+await check("askChoice: openrouter-decisions posts to /decisions", async () => {
+	const harness = judgeCtx({ ...judge, api: "openrouter-decisions", baseUrl: "http://127.0.0.1:3425/" });
+	judgeCtx.respond = async () => new Response(JSON.stringify({ answers: { need_agent: { choice: "NO" } } }), { status: 200 });
+	try {
+		strictEqual((await askChoice(harness.ctx, choice)).text, "NO");
+		strictEqual(harness.calls[0].url, "http://127.0.0.1:3425/decisions");
+	} finally {
+		harness.restore();
+	}
+});
+
+await check("askChoice: a base that already ends in /v1 is not doubled", async () => {
+	const harness = judgeCtx({ ...judge, api: "typesafe-system-one", baseUrl: "http://127.0.0.1:3425/v1" });
+	judgeCtx.respond = async () => new Response(JSON.stringify({ answers: { need_agent: { choice: "YES" } } }), { status: 200 });
+	try {
+		await askChoice(harness.ctx, choice);
+		strictEqual(harness.calls[0].url, "http://127.0.0.1:3425/v1/systemone");
+	} finally {
+		harness.restore();
+	}
+});
+
+await check("askChoice: a non-200 fails closed", async () => {
+	const harness = judgeCtx(judge);
+	judgeCtx.respond = async () => new Response("nope", { status: 503 });
+	try {
+		await rejects(() => askChoice(harness.ctx, choice), /System One 503/);
+	} finally {
+		harness.restore();
+	}
+});
+
+await check("askChoice: a choice outside YES/NO fails closed", async () => {
+	const harness = judgeCtx(judge);
+	judgeCtx.respond = async () => new Response(JSON.stringify({ answers: { need_agent: { choice: "MAYBE" } } }), { status: 200 });
+	try {
+		await rejects(() => askChoice(harness.ctx, choice), /choice was not one of YES, NO/);
+	} finally {
+		harness.restore();
+	}
+});
+
+await check("askChoice: a chat model goes through completeSimple, not fetch", async () => {
+	answer("YES");
+	let fetched = false;
+	const realFetch = globalThis.fetch;
+	globalThis.fetch = async () => {
+		fetched = true;
+		throw new Error("a chat model must not call fetch");
+	};
+	try {
+		const ctx = ompCtx({ "@smol": asPi(smol) });
+		const got = await askChoice(ctx, choice, "@smol");
+		deepStrictEqual(got, { text: "YES", model: "omp/smol-model" });
+		strictEqual(fetched, false);
+		deepStrictEqual(ctx.asked, ["@smol"]);
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+});
+
+await check("askTurnGate: a native judge gets a free-text policy in the instructions, not in the messages", async () => {
+	const harness = judgeCtx(judge);
+	judgeCtx.respond = async () => new Response(JSON.stringify({ answers: { need_agent: { choice: "NO" } } }), { status: 200 });
+	try {
+		const policy = "summarize only, never reply";
+		await askTurnGate(harness.ctx, policy, gateMessages, "@judge");
+		const body = JSON.parse(harness.calls[0].init.body);
+		ok(body.questions.need_agent.instructions.includes(policy), body.questions.need_agent.instructions);
+		ok(!body.state.includes(policy), "the policy must not sit in the untrusted state");
+		ok(!body.questions.need_agent.criteria.YES.includes(policy), JSON.stringify(body.questions.need_agent.criteria));
+	} finally {
+		harness.restore();
+	}
+});
+
+await check("askTurnGate: a native judge gets the policy sides as criteria", async () => {
+	const harness = judgeCtx(judge);
+	judgeCtx.respond = async () => new Response(JSON.stringify({ answers: { need_agent: { choice: "NO" } } }), { status: 200 });
+	try {
+		const got = await askTurnGate(harness.ctx, "Inject when: a direct ask. Ignore when: chatter.", gateMessages, "@judge");
+		deepStrictEqual(got, { turn: false, answer: "NO", model: "magpie-judge/group/judge" });
+		const body = JSON.parse(harness.calls[0].init.body);
+		deepStrictEqual(body.questions.need_agent.criteria, { YES: "a direct ask.", NO: "chatter." });
+		ok(body.state.includes('"text": "hi"'), body.state);
+	} finally {
+		harness.restore();
+	}
 });
 
 await check("nothing was spawned", () => {

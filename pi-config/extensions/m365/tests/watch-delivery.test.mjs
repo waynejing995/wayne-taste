@@ -169,7 +169,7 @@ await poll();
 check("a later poll sends nothing", sent.length, 2);
 check("each note reached the agent exactly once", noteCounts(), { "note-1": 1, "note-2": 1, "note-3": 1 });
 
-const POLICY = "Reply to messages that @-mention me; ignore the rest.";
+const POLICY = "Inject when: a message @-mentions me and asks for something. Ignore when: everything else.";
 await watch({ action: "start", chat_id: GROUP, policy: POLICY });
 const groupCard = () => sent.at(-1)?.m.details.chatId === GROUP;
 
@@ -311,6 +311,46 @@ console.log("\n== a note with a picture: the card carries the picture itself, an
 	check("one too big to attach is saved, and says so", /\[image 4 saved: \S+ — \d+ bytes, too large to attach; open the file\]/.test(failedText), true);
 	check("no image parts for any of them", failedParts.some((p) => p.type === "image"), false);
 	check("each failure warned", notices.filter((x) => x.level === "warning" && /download failed/.test(x.text)).length, 3);
+}
+
+console.log("\n== teams_watch rejects a new ambiguous policy but resumes an exact legacy policy from rules.yaml ==");
+{
+	const before = tools.teams_watch.description;
+	check("the tool description names both sides", before.includes("Inject when:") && before.includes("Ignore when:") && before.includes("注入条件"), true);
+	const param = tools.teams_watch.parameters.properties.policy.description;
+	check("the policy parameter names the template and the empty drop rule", param.includes("Inject when:") && param.includes('Empty string'), true);
+	let rejected = "";
+	try {
+		await watch({ action: "start", chat_id: GROUP, policy: "summarize only" });
+	} catch (e) {
+		rejected = e.message;
+	}
+	check("free text is rejected and names the missing sides", /Missing Inject when: and Ignore when:/.test(rejected), true);
+	let half = "";
+	try {
+		await watch({ action: "start", chat_id: GROUP, policy: "Inject when: a direct ask." });
+	} catch (e) {
+		half = e.message;
+	}
+	check("one side is rejected", /Missing Ignore when:/.test(half), true);
+	const kept = await watch({ action: "start", chat_id: GROUP, policy: "Inject when: a direct ask. Ignore when: chatter." });
+	check("a two-sided policy is accepted", kept.includes("Policy: Inject when:"), true);
+	const legacy = "monitor this chat and summarize only";
+	const RULES = join(process.env.WAYNE_INBOX_DIR, "rules.yaml");
+	writeFileSync(RULES, `teams_watch:\n  chats:\n    - { chat: 'Release Sync', chat_id: '${GROUP}', policy: '${legacy}' }\n  channels: []\n`);
+	const resumed = await watch({ action: "start", chat_id: GROUP, policy: legacy });
+	check("an exact saved legacy policy resumes through the tool", resumed.includes(`policy set to: ${legacy}`), true);
+	let changed = "";
+	try {
+		await watch({ action: "start", chat_id: GROUP, policy: "a different ambiguous policy" });
+	} catch (e) {
+		changed = e.message;
+	}
+	check("a changed legacy policy is still rejected", /Missing Inject when: and Ignore when:/.test(changed), true);
+	const cleared = await watch({ action: "start", chat_id: GROUP, policy: "" });
+	check("an empty policy is accepted and clears it", cleared.includes("policy cleared"), true);
+	const self = await watch({ action: "start", chat_id: "48:notes", policy: "self chat accept no pi" });
+	check("the self-chat keeps a free-text policy", self.includes("self chat accept no pi"), true);
 }
 
 console.log(failed === 0 ? "\nall ok" : `\nFAIL ${failed}`);
