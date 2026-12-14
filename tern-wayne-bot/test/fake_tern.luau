@@ -156,10 +156,80 @@ local function jsonDecode(text: string): any
 	return (jsonParseValue(text, 1))
 end
 
+local function jsonEncode(v: any): string
+	local t = type(v)
+	if v == nil then
+		return "null"
+	elseif t == "boolean" or t == "number" then
+		return tostring(v)
+	elseif t == "string" then
+		return '"' .. string.gsub(v, '[%c"\\]', function(c: string): string
+			local named = ({ ['"'] = '\\"', ["\\"] = "\\\\", ["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" })[c]
+			return named or string.format("\\u%04x", string.byte(c))
+		end) .. '"'
+	end
+	local parts: { string } = {}
+	if #v > 0 or next(v) == nil then
+		for _, x in v do
+			parts[#parts + 1] = jsonEncode(x)
+		end
+		return "[" .. table.concat(parts, ",") .. "]"
+	end
+	for k, x in v do
+		parts[#parts + 1] = jsonEncode(tostring(k)) .. ":" .. jsonEncode(x)
+	end
+	return "{" .. table.concat(parts, ",") .. "}"
+end
+
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+local function base64Encode(s: string, opts: any): string
+	local out: { string } = {}
+	for i = 1, #s, 3 do
+		local a, b, c = string.byte(s, i, i + 2)
+		local n = a * 65536 + (b or 0) * 256 + (c or 0)
+		local chars = 2 + (if b then 1 else 0) + (if c then 1 else 0)
+		for j = 1, 4 do
+			local idx = math.floor(n / 64 ^ (4 - j)) % 64
+			out[#out + 1] = if j <= chars then string.sub(B64, idx + 1, idx + 1) else "="
+		end
+	end
+	local text = table.concat(out)
+	if opts ~= nil and opts.url then
+		text = (string.gsub(text, "%+", "-"))
+		text = (string.gsub(text, "/", "_"))
+		text = (string.gsub(text, "=", ""))
+	end
+	return text
+end
+
+local function base64Decode(s: string): string
+	s = (string.gsub(s, "%-", "+"))
+	s = (string.gsub(s, "_", "/"))
+	s = (string.gsub(s, "=", ""))
+	local out: { string } = {}
+	local bits, count = 0, 0
+	for i = 1, #s do
+		local idx = string.find(B64, string.sub(s, i, i), 1, true)
+		if idx == nil then
+			error("base64: bad character")
+		end
+		bits = bits * 64 + (idx - 1)
+		count += 6
+		if count >= 8 then
+			count -= 8
+			out[#out + 1] = string.char(math.floor(bits / 2 ^ count) % 256)
+			bits = bits % 2 ^ count
+		end
+	end
+	return table.concat(out)
+end
+
 -- Recorder --------------------------------------------------------------------
 
 local fake = {
 	env = {}, -- what tern.getenv sees
+	kv = {}, -- what tern.kv.get/set reads and writes
 	versions = {}, -- argv[1] -> stdout of its `--version` run
 	defaultVersion = "v18.19.1",
 	runResults = {}, -- argv[2] ("comment"/"update") -> the run result
@@ -170,6 +240,7 @@ local fake = {
 	paneList = { { pane = 1 } },
 	blocks = {}, -- block id -> def
 	widgets = {}, -- widget id -> spec
+	statusFns = {}, -- tern.chrome.status formatters
 	handlers = {}, -- tern.on subscriptions: { name, fn }
 	timers = {}, -- { ms, fn, cancelled }
 	spawns = {}, -- { argv, opts, child, written, closedStdin, killed }
@@ -178,6 +249,7 @@ local fake = {
 	logs = {},
 	opens = {}, -- every cx:open target
 	toasts = {},
+	prompts = {}, -- { opts, nextFn }
 	commands = {}, -- tern.command registrations
 	routeOpen = {}, -- tern.route.open handlers
 	routeLink = {}, -- tern.route.link handlers
@@ -260,8 +332,17 @@ fake.tern = {
 	now = function(): number
 		return fake.clock
 	end,
-	json = { decode = jsonDecode },
+	json = { decode = jsonDecode, encode = jsonEncode },
+	base64 = { encode = base64Encode, decode = base64Decode },
 	log = { debug = logRec("debug"), info = logRec("info"), warn = logRec("warn"), error = logRec("error") },
+	kv = {
+		get = function(key: string): any
+			return fake.kv[key]
+		end,
+		set = function(key: string, value: any)
+			fake.kv[key] = value
+		end,
+	},
 	fs = {
 		list = fsRec("fs.list", function(path: string): { string }
 			return fake.fsList[path] or {}
@@ -334,6 +415,9 @@ fake.tern = {
 		end,
 		refresh = function()
 			fake.refreshCount += 1
+		end,
+		status = function(fn: any)
+			fake.statusFns[#fake.statusFns + 1] = fn
 		end,
 	},
 	block = {
@@ -428,6 +512,9 @@ function fake.windowCx(opts: any): any
 	end
 	local cx = {
 		session = {
+			focused = track("session.focused", function()
+				return opts.focused
+			end),
 			pane = track("session.pane", function(_, pane: number)
 				if opts.paneInfos ~= nil then
 					return opts.paneInfos[pane]
@@ -442,6 +529,8 @@ function fake.windowCx(opts: any): any
 				return nil
 			end),
 			sessions = track("session.sessions", function() return opts.sessions or {} end),
+			panes = track("session.panes", function() return opts.panes or {} end),
+			event = track("session.event"),
 		},
 		sessions = {
 			current = track("sessions.current", function() return opts.currentSession end),
@@ -461,6 +550,18 @@ function fake.windowCx(opts: any): any
 	}
 	cx.open = track("open")
 	cx.toast = track("toast")
+	cx.new_block = track("new_block", function()
+		return opts.newBlockPane
+	end)
+	cx.prompt = track("prompt", function(_, promptOpts: any)
+		local entry: any = { opts = promptOpts, nextFn = nil }
+		fake.prompts[#fake.prompts + 1] = entry
+		return {
+			next = function(_self: any, fn: any)
+				entry.nextFn = fn
+			end,
+		}
+	end)
 	out.cx = cx
 	return out
 end

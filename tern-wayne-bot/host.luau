@@ -4,7 +4,9 @@
 -- the pill in every attached window; the Board block shows the full-height card list,
 -- the bottom drawer, the Monitors tab and bot presence, and changes the board only
 -- through bin/board with argv tables. A machine without the bots directory starts no
--- reader and renders no pill. The window half owns the jump route.
+-- reader and renders no pill; its Board blocks relay instead: the window half feeds them
+-- the box's snapshots and runs their bin/board and bin/bot commands on the box, so the
+-- same Board works on a laptop. The window half owns the jump route.
 
 local model = require("./lib/model")
 local textfield = require("./lib/textfield")
@@ -19,6 +21,7 @@ local BOT_BIN = model.botBin(tern.getenv)
 local BOT_MISSING = not tern.fs.exists(BOT_BIN)
 local BOTS_DIR = tern.getenv("WAYNE_BOTS_DIR") or (HOME .. "/.wayne/bots")
 local IDLE_HOST = not tern.fs.exists(BOTS_DIR)
+local RELAY = IDLE_HOST
 
 local STATUSES = { "open", "working", "waiting", "done" }
 local KINDS = { "all", "work", "decision", "alert", "review", "routine" }
@@ -179,6 +182,8 @@ local feed = {
 	node = nil :: string?,
 	child = nil :: any,
 	respawnTimer = nil :: any,
+	-- Relay: each bot's home pane on the box (its daemon id), from the window.
+	botPanes = {} :: { [string]: number },
 }
 
 local blocks: { { pane: number, cx: any, state: BlockState } } = {}
@@ -190,7 +195,10 @@ local function nodeDir(node: string): string
 	return (string.match(node, "^(.*)/[^/]+$") or ".")
 end
 
-local function envFor(node: string): { [string]: string }
+local function envFor(node: string?): { [string]: string }
+	if node == nil then
+		return {} -- relaying: the box runs the command with its own environment
+	end
 	return { PATH = nodeDir(node) .. ":" .. (tern.getenv("PATH") or "") }
 end
 
@@ -210,7 +218,45 @@ end
 -- notice when the card left), the busy lock may release, and the selection stays in
 -- the visible list.
 
--- Repaints the widget and every board block whose pane still lives.
+-- Feed blocks: a window that shows the board without a Board block of its own (its
+-- Board panel and status segment) keeps one `feed` block in a session on this host and
+-- gets every snapshot as tern-wayne-bot://s/<seq>/<i>/<last>/<piece> links through
+-- cx:open; the pieces joined are the base64url of one JSON document.
+local FEED_SCHEME = "tern-wayne-bot://"
+local FEED_CHUNK = 192 * 1024 -- per link, so the window's route.link stays inside its budget
+local feedSeq = 0
+local feeds: { { pane: number, cx: any } } = {}
+
+local function sendSnapshot(cx: any)
+	local botPanes: { [string]: number } = {}
+	local snap = feed.latest
+	if snap ~= nil then
+		local panes = tern.pane.list()
+		for _, b in snap.bots do
+			local pane = model.botPane(panes, BOTS_DIR, b.slug)
+			if pane ~= nil then
+				botPanes[b.slug] = pane
+			end
+		end
+	end
+	local doc = tern.json.encode({ seq = feedSeq, health = feed.health, err = feed.err, retryIn = feed.retryIn, snap = snap, botPanes = botPanes })
+	local blob = tern.base64.encode(doc, { url = true })
+	local total = math.max(1, math.ceil(#blob / FEED_CHUNK))
+	local seq = feedSeq
+	local i = 0
+	local function step()
+		local last = if i == total - 1 then "1" else "0"
+		cx:open(`{FEED_SCHEME}s/{seq}/{i}/{last}/{string.sub(blob, i * FEED_CHUNK + 1, (i + 1) * FEED_CHUNK)}`)
+		i += 1
+		if i < total then
+			tern.timer(0, step) -- each piece gets its own budget
+		end
+	end
+	step()
+end
+
+-- Repaints the widget and every board block whose pane still lives, and pushes the
+-- new snapshot to every live feed block.
 local function publish()
 	tern.chrome.refresh()
 	local live: { [number]: boolean } = {}
@@ -227,6 +273,72 @@ local function publish()
 		end
 	end
 	blocks = kept
+	feedSeq += 1
+	local keptFeeds: { { pane: number, cx: any } } = {}
+	for i = 1, #feeds do
+		local f = feeds[i]
+		if live[f.pane] then
+			keptFeeds[#keptFeeds + 1] = f
+			sendSnapshot(f.cx)
+			f.cx:render()
+		end
+	end
+	feeds = keptFeeds
+end
+
+-- Relay ------------------------------------------------------------------------
+-- A relaying host's Board blocks take `relay-snap` events (the window's latest feed
+-- document) and run bin/board and bin/bot on the box: a `x/<pane>/<base64url JSON
+-- {rid, tool, args, timeout_ms}>` link to the window, answered by a `relay-result` event
+-- {rid, result} carrying the box's raw process result, so the same callbacks parse it.
+
+local relayPending: { [string]: (any) -> () } = {}
+local relayCount = 0
+
+local function runTool(cx: any, argv: { string }, opts: { [string]: any }, cb: (any) -> ())
+	if not RELAY then
+		tern.process.run(argv, opts, cb)
+		return
+	end
+	relayCount += 1
+	local rid = `q{relayCount}t{math.floor(tern.now())}`
+	local args = table.move(argv, 2, #argv, 1, {})
+	local req = { rid = rid, tool = if argv[1] == BOT_BIN then "bot" else "board", args = args, timeout_ms = opts.timeout_ms }
+	relayPending[rid] = cb
+	cx:open(`{FEED_SCHEME}x/{cx.pane}/{tern.base64.encode(tern.json.encode(req), { url = true })}`)
+	tern.timer((opts.timeout_ms or 10000) + 10000, function()
+		local pending = relayPending[rid]
+		if pending ~= nil then
+			relayPending[rid] = nil
+			pending({ status = -1, stdout = "", stderr = "", timed_out = true })
+		end
+	end)
+end
+
+local function relaySnap(doc: string)
+	local ok, d = pcall(tern.json.decode, doc)
+	if not ok or type(d) ~= "table" then
+		return
+	end
+	if type(d.snap) == "table" then
+		feed.latest = d.snap
+	end
+	feed.health = if type(d.health) == "string" then d.health else "error"
+	feed.err = if type(d.err) == "string" then d.err else nil
+	feed.botPanes = if type(d.botPanes) == "table" then d.botPanes else {}
+	publish()
+end
+
+local function relayResult(value: string)
+	local ok, d = pcall(tern.json.decode, value)
+	if not ok or type(d) ~= "table" or type(d.rid) ~= "string" or type(d.result) ~= "table" then
+		return
+	end
+	local pending = relayPending[d.rid]
+	if pending ~= nil then
+		relayPending[d.rid] = nil
+		pending(d.result)
+	end
 end
 
 local function onSnapshotLine(line: string)
@@ -304,8 +416,16 @@ spawnReader = function()
 	)
 end
 
--- Forces a snapshot now, without waiting for the watcher's debounce.
+-- Forces a snapshot now, without waiting for the watcher's debounce; a relaying host
+-- asks the box through the window.
 local function refreshFeed()
+	if RELAY then
+		local b = blocks[#blocks]
+		if b ~= nil then
+			b.cx:open(FEED_SCHEME .. "refresh")
+		end
+		return
+	end
 	local c = feed.child
 	if c ~= nil then
 		pcall(function()
@@ -396,27 +516,29 @@ local function resolveNode()
 	check(1)
 end
 
--- An idle host (no bots directory) starts no reader; its widget renders nothing.
+-- An idle host (no bots directory) starts no reader and offers no widget.
 if not IDLE_HOST then
 	resolveNode()
 end
 
 -- Widget ----------------------------------------------------------------------
+-- Only a host with a board offers the widget: when several hosts offer the same id,
+-- Tern shows the focused pane's host's, so an idle host's empty widget would hide the
+-- box's pill whenever a laptop pane has focus.
 
-tern.chrome.widget("board", {
-	name = "Board",
-	description = "Active and waiting cards",
-	icon = "kanban",
-	styles = { "text" },
-	render = function(_pane)
-		if IDLE_HOST then
-			return nil
-		end
-		local view = model.widget(feed.latest, feed.health, feed.err)
-		view.card = model.hoverCard(feed.latest, feed.health, feed.err)
-		return view
-	end,
-})
+if not IDLE_HOST then
+	tern.chrome.widget("board", {
+		name = "Board",
+		description = "Active and waiting cards",
+		icon = "kanban",
+		styles = { "text" },
+		render = function(_pane)
+			local view = model.widget(feed.latest, feed.health, feed.err)
+			view.card = model.hoverCard(feed.latest, feed.health, feed.err)
+			return view
+		end,
+	})
+end
 
 tern.on("widget_action", function(ev)
 	if ev.widget == "board" and ev.act == "refresh" then
@@ -425,6 +547,92 @@ tern.on("widget_action", function(ev)
 	end
 	return false
 end)
+
+-- Feed block -------------------------------------------------------------------
+-- The window asks over block action events: `pull` with the snapshot seq it holds (a
+-- different seq sends the snapshot, the same one a `k/<seq>` keepalive), `exec` with a
+-- relaying Board block's JSON request {rid, tool = "board" | "bot", args, timeout_ms},
+-- run here as this host's bin/board or bin/bot with those args and answered by one
+-- `m/<rid>/<base64url JSON {status, stdout, stderr, timed_out}>` link, and `refresh`.
+
+local function feedExec(cx: any, value: string)
+	local ok, req = pcall(tern.json.decode, value)
+	if not ok or type(req) ~= "table" or type(req.rid) ~= "string" or string.match(req.rid, "^%w+$") == nil then
+		return
+	end
+	local function reply(result: { [string]: any })
+		cx:open(`{FEED_SCHEME}m/{req.rid}/{tern.base64.encode(tern.json.encode(result), { url = true })}`)
+	end
+	local function refuse(why: string)
+		reply({ status = -1, stdout = "", stderr = "Error: " .. why, timed_out = false })
+	end
+	local isBot = req.tool == "bot"
+	if (req.tool ~= "board" and not isBot) or type(req.args) ~= "table" or #req.args == 0 then
+		refuse("bad request")
+		return
+	end
+	local argv: { string } = { if isBot then BOT_BIN else BOARD_BIN }
+	for _, a in req.args do
+		if type(a) ~= "string" then
+			refuse("bad request")
+			return
+		end
+		argv[#argv + 1] = a
+	end
+	if (isBot and BOT_MISSING) or (not isBot and BOARD_MISSING) then
+		refuse(if isBot then "Bot CLI not found" else "Board CLI not found")
+		return
+	elseif feed.node == nil then
+		refuse(feed.err or "Resolving Node…")
+		return
+	end
+	local timeout = math.clamp(tonumber(req.timeout_ms) or 10000, 1000, 30000)
+	local okRun, err = pcall(tern.process.run, argv, { env = envFor(feed.node), timeout_ms = timeout }, function(r)
+		if r.status == 0 then
+			refreshFeed()
+		end
+		reply({ status = r.status, stdout = r.stdout, stderr = r.stderr, timed_out = r.timed_out })
+	end)
+	if not okRun then
+		refuse(tostring(err))
+	end
+end
+
+tern.block.define("feed", {
+	init = function(cx, _args: { string }, _saved)
+		local st = { pane = cx.pane, cx = cx }
+		feeds[#feeds + 1] = st
+		return st
+	end,
+	view = function(_state, _cx)
+		local snap = feed.latest
+		local lines = {
+			"**Board feed**",
+			"",
+			"Keeps Tern windows' Board panel and status segment live over Tern's own connection. "
+				.. "Leave this session open; the plugin reopens the feed when it is gone.",
+			"",
+			if IDLE_HOST then "No board on this host." else `Feed {feed.health} · {if snap ~= nil then #snap.cards else 0} cards loaded`,
+		}
+		return { main = ui.col({ ui.md(table.concat(lines, "\n")) }) }
+	end,
+	title = function(_state): string?
+		return "Board feed"
+	end,
+	event = function(_state, ev: UiEvent, cx)
+		if ev.act == "pull" then
+			if tostring(ev.value) ~= tostring(feedSeq) then
+				sendSnapshot(cx)
+			else
+				cx:open(`{FEED_SCHEME}k/{feedSeq}`)
+			end
+		elseif ev.act == "exec" and type(ev.value) == "string" then
+			feedExec(cx, ev.value :: string)
+		elseif ev.act == "refresh" then
+			refreshFeed()
+		end
+	end,
+})
 
 tern.on("unload", function()
 	if feed.respawnTimer ~= nil then
@@ -466,6 +674,9 @@ end
 -- The bin/board mutation controls are inert until a Node is resolved and the binary
 -- exists; the string is the tooltip reason.
 local function mutationDisabled(): string?
+	if RELAY then
+		return if feed.latest == nil then "Waiting for the board feed…" else nil
+	end
 	if BOARD_MISSING then
 		return "Board CLI not found"
 	end
@@ -476,6 +687,9 @@ local function mutationDisabled(): string?
 end
 
 local function botMutationDisabled(): string?
+	if RELAY then
+		return if feed.latest == nil then "Waiting for the board feed…" else nil
+	end
 	if BOT_MISSING then
 		return "Bot CLI not found"
 	end
@@ -722,7 +936,7 @@ local function botsView(state: BlockState, snap: model.Snapshot): Node
 	for i = 1, #snap.bots do
 		local b = snap.bots[i]
 		local info = model.botRow(b, nowEpoch)
-		local paneId = model.botPane(panes, BOTS_DIR, b.slug)
+		local paneId = if RELAY then feed.botPanes[b.slug] else model.botPane(panes, BOTS_DIR, b.slug)
 		local isSelected = state.botSelected == b.slug
 		local isBusyRow = bp ~= nil and bp.slug == b.slug
 		local rowDisabled = if bp ~= nil then "Busy" else botMutationDisabled()
@@ -953,8 +1167,8 @@ local function dismissButton(state: BlockState, snap: model.Snapshot, card: mode
 	return ui.button(model.dismissLabel(card), props)
 end
 
--- The live strip: an agent line with a Jump button and a PR line with pills and a
--- GitHub button; the strip's tone follows the agent's phase.
+-- The live strip: an agent line with a Jump button, a PR line with pills and a GitHub
+-- button, and a Teams thread line; the strip's tone follows the agent's phase.
 local function liveStrip(card: model.Card): Node?
 	local rows: { Node } = {}
 	local tone: string? = nil
@@ -1004,6 +1218,12 @@ local function liveStrip(card: model.Card): Node?
 		rows[#rows + 1] = ui.node("row", { key = "pr", gap = "sm", align = "center", justify = "between" }, {
 			ui.node("row", { key = "pills", gap = "sm", align = "center", wrap = true }, prLeft),
 			ui.button("GitHub \u{2197}", { key = "github", size = "sm", variant = "quiet", actions = { click = "pr" } }),
+		})
+	end
+	if card.teams ~= nil then
+		rows[#rows + 1] = ui.node("row", { key = "teams", gap = "sm", align = "center", justify = "between" }, {
+			ui.text({ ui.span("Teams thread", "muted") }),
+			ui.button("Teams \u{2197}", { key = "teams", size = "sm", variant = "quiet", actions = { click = "teams" } }),
 		})
 	end
 	if #rows == 0 then
@@ -1469,8 +1689,8 @@ local function runMutation(state: BlockState, kind: string, argv: { string }, id
 	local p: Pending = { id = id, status = status, cb = false }
 	state.pending = p
 	clearSticky(state)
-	local opts = { env = envFor(feed.node :: string), timeout_ms = 10000 }
-	local ok, err = pcall(tern.process.run, argv, opts, function(r)
+	local opts = { env = envFor(feed.node), timeout_ms = 10000 }
+	local ok, err = pcall(runTool, state.cx, argv, opts, function(r)
 		p.cb = true
 		local result = model.parseResult(r.status, r.stdout, r.stderr, r.timed_out)
 		local notice: Notice = model.notice(kind, id, status, result)
@@ -1614,7 +1834,7 @@ local function openDeleteBotConfirm(state: BlockState, bot: model.Bot)
 end
 
 local function jumpBot(slug: string, cx: any): boolean
-	local paneId = model.botPane(tern.pane.list(), BOTS_DIR, slug)
+	local paneId = if RELAY then feed.botPanes[slug] else model.botPane(tern.pane.list(), BOTS_DIR, slug)
 	if paneId == nil then
 		return false
 	end
@@ -1656,7 +1876,7 @@ local function toggleBot(state: BlockState, bot: model.Bot)
 	state.botPending = bp
 	clearSticky(state)
 	local argv = model.botArgv(BOT_BIN, op, bot.slug)
-	local ok, err = pcall(tern.process.run, argv, { env = envFor(feed.node :: string), timeout_ms = 10000 }, function(r)
+	local ok, err = pcall(runTool, state.cx, argv, { env = envFor(feed.node), timeout_ms = 10000 }, function(r)
 		bp.cb = true
 		local res = model.parseBotResult(r.status, r.stdout, r.stderr, r.timed_out)
 		if not res.ok then
@@ -1723,7 +1943,7 @@ local function submitBotForm(state: BlockState, cx: any)
 	end
 	form.busy = true
 	form.error = nil
-	local ok, err = pcall(tern.process.run, argv, { env = envFor(feed.node :: string), timeout_ms = 10000 }, function(r)
+	local ok, err = pcall(runTool, cx, argv, { env = envFor(feed.node), timeout_ms = 10000 }, function(r)
 		local res = model.parseBotResult(r.status, r.stdout, r.stderr, r.timed_out)
 		if not res.ok then
 			form.busy = false
@@ -1759,7 +1979,7 @@ local function confirmDeleteBot(state: BlockState)
 	confirm.busy = true
 	confirm.error = nil
 	local argv = model.botArgv(BOT_BIN, "rm", confirm.slug)
-	local ok, err = pcall(tern.process.run, argv, { env = envFor(feed.node :: string), timeout_ms = 10000 }, function(r)
+	local ok, err = pcall(runTool, state.cx, argv, { env = envFor(feed.node), timeout_ms = 10000 }, function(r)
 		local res = model.parseBotResult(r.status, r.stdout, r.stderr, r.timed_out)
 		if not res.ok then
 			confirm.busy = false
@@ -1807,6 +2027,10 @@ local function onAction(state: BlockState, cx: any, act: string, value: any)
 	elseif act == "pr" then
 		if card ~= nil and (card :: model.Card).pr ~= nil then
 			cx:open(((card :: model.Card).pr :: model.Pr).url)
+		end
+	elseif act == "teams" then
+		if card ~= nil and (card :: model.Card).teams ~= nil then
+			cx:open((card :: model.Card).teams :: string)
 		end
 	elseif act == "older" then
 		state.timelinePage += 1
@@ -1956,8 +2180,8 @@ tern.block.define("board", {
 	view = function(state: BlockState, _cx)
 		local snap = feed.latest
 		local main: { Node } = { headRow(), tabsRow(state, snap) }
-		if IDLE_HOST then
-			main[#main + 1] = with(ui.text({ ui.span("No board on this host", "muted") }), { key = "body" })
+		if RELAY and snap == nil and feed.err == nil then
+			main[#main + 1] = with(ui.text({ ui.span("Waiting for the board feed…", "muted") }), { key = "body" })
 		elseif snap == nil and feed.health == "error" then
 			local text = feed.err or ""
 			if feed.child == nil and feed.retryIn > 0 then
@@ -2119,7 +2343,8 @@ tern.block.define("board", {
 		end
 
 		-- The drawer: Esc closes, ↑/↓ move the card, 1-4 set status, x dismisses or
-		-- restores, g jumps, p opens the PR, c focuses the composer; j/k/f/s/o do nothing.
+		-- restores, g jumps, p opens the PR, t opens the Teams thread, c focuses the
+		-- composer; j/k/f/s/o do nothing.
 		if drawerOpen then
 			local c = card :: model.Card
 			if name == "escape" then
@@ -2145,6 +2370,12 @@ tern.block.define("board", {
 			elseif name == "p" then
 				if c.pr ~= nil then
 					cx:open((c.pr :: model.Pr).url)
+				else
+					return false
+				end
+			elseif name == "t" then
+				if c.teams ~= nil then
+					cx:open(c.teams :: string)
 				else
 					return false
 				end
@@ -2247,6 +2478,14 @@ tern.block.define("board", {
 
 	event = function(state: BlockState, ev, cx)
 		local id = ev.id or ""
+		if RELAY and ev.ev == "action" and id == "relay" and type(ev.value) == "string" then
+			if ev.act == "relay-snap" then
+				relaySnap(ev.value)
+			elseif ev.act == "relay-result" then
+				relayResult(ev.value)
+			end
+			return
+		end
 		if ev.ev == "select" and id == "main.tabs" then
 			clearSticky(state)
 			if table.find(TABS, ev.item) then

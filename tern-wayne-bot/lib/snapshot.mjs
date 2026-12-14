@@ -231,7 +231,7 @@ const PULL_RE = /github\.com\/([^/\s]+)\/([^/\s?#]+)\/pull\/(\d+)/;
 const NO_PR_FIELDS = { prState: null, ciState: null, reviewVerdict: null, headSha: null, syncedAt: null };
 
 function noCaps() {
-	return { kind: false, dismissed: false, agentName: false, prRef: false, prLive: false };
+	return { kind: false, dismissed: false, agentName: false, prRef: false, prLive: false, sourceKey: false };
 }
 
 function emptyCounts() {
@@ -389,6 +389,7 @@ function readSchema(db) {
 			agentName: boardColumns.has("agent_name"),
 			prRef: boardColumns.has("pr_ref"),
 			prLive: PR_LIVE_COLUMNS.every((c) => prColumns.has(c)),
+			sourceKey: boardColumns.has("source_key"),
 		},
 	};
 }
@@ -423,6 +424,7 @@ function cardRowsSql(caps) {
 		caps.kind ? "kind" : "NULL AS kind",
 		caps.agentName ? "agent_name" : "NULL AS agent_name",
 		caps.prRef ? "pr_ref" : "NULL AS pr_ref",
+		caps.sourceKey ? "source_key" : "NULL AS source_key",
 	].join(", ");
 	const newest = (status, cap) =>
 		`SELECT * FROM (SELECT ${cols} FROM board_cards WHERE status = '${status}' ORDER BY updated_at DESC, id DESC LIMIT ${cap})`;
@@ -637,6 +639,64 @@ function linkPr(row, links, byKey) {
 	return prOf(ref, explicit === null, byKey.get(prKey(ref.repo, ref.number)));
 }
 
+const TEAMS_MESSAGE_PREFIX = "https://teams.microsoft.com/l/message/";
+
+// A Teams message link's channel, tenant and team; null for any other or malformed string.
+function teamsMessage(link) {
+	if (typeof link !== "string" || !link.startsWith(TEAMS_MESSAGE_PREFIX)) return null;
+	let url;
+	let channel;
+	try {
+		url = new URL(link);
+		channel = decodeURIComponent(url.pathname.slice("/l/message/".length).split("/")[0]);
+	} catch {
+		return null;
+	}
+	if (!channel) return null;
+	return { channel, tenantId: url.searchParams.get("tenantId"), groupId: url.searchParams.get("groupId") };
+}
+
+// Tenant and team per channel from the newest explicit Teams links on the board: a
+// teams-thread source key names only the channel and the root message.
+function readTeamsIds(db) {
+	const ids = new Map();
+	const rows = db
+		.prepare("SELECT links FROM board_cards WHERE links LIKE '%teams.microsoft.com/l/message/%' ORDER BY updated_at DESC, id DESC LIMIT 50")
+		.all();
+	for (const row of rows) {
+		let links;
+		try {
+			links = JSON.parse(row.links);
+		} catch {
+			continue;
+		}
+		if (!Array.isArray(links)) continue;
+		for (const link of links) {
+			const m = teamsMessage(link);
+			if (m?.tenantId && m.groupId && !ids.has(m.channel)) ids.set(m.channel, { tenantId: m.tenantId, groupId: m.groupId });
+		}
+	}
+	return ids;
+}
+
+// Teams thread link: an explicit Teams message link on the card, else one built from its
+// teams-thread:<channel>:<root> source key the way `inbox board upsert` builds it.
+function linkTeams(row, links, teamsIds) {
+	const explicit = links.find((l) => teamsMessage(l) !== null);
+	if (explicit) return explicit;
+	const m = /^teams-thread:(.+):(\d+)$/.exec(row.source_key ?? "");
+	if (!m) return null;
+	const [, channel, root] = m;
+	const url = new URL(`${TEAMS_MESSAGE_PREFIX}${encodeURIComponent(channel)}/${root}`);
+	const ids = teamsIds.get(channel);
+	if (ids) {
+		url.searchParams.set("tenantId", ids.tenantId);
+		url.searchParams.set("groupId", ids.groupId);
+	}
+	url.searchParams.set("parentMessageId", root);
+	return url.toString();
+}
+
 function cardOf(row, ctx) {
 	const id = Number(row.id);
 	const links = jsonArray(row.links, `card #${id} links`, ctx.warnings);
@@ -656,6 +716,7 @@ function cardOf(row, ctx) {
 		pending: ctx.pending.get(id) ?? [],
 		agent: linkAgent(row, ctx.agents, ctx.caps),
 		pr: linkPr(row, links, ctx.prByKey),
+		teams: linkTeams(row, links, ctx.teamsIds),
 		timeline: ctx.timelines.get(id) ?? [],
 	};
 }
@@ -787,6 +848,7 @@ function readRows(db, tables, caps, warnings, now) {
 		caps,
 		warnings,
 		prByKey: indexPrRows(prRows),
+		teamsIds: readTeamsIds(db),
 		commentCounts: readCommentCounts(db, tables, ids),
 		pending: readPending(db, tables, ids),
 		timelines: readTimelines(db, tables, ids, warnings),

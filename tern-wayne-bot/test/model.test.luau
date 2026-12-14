@@ -493,6 +493,27 @@ local shell = model.jumpPlan({ pane = nil, host = "gpu", mux = "none", name = "f
 assert(shell.kind == "terminal" and shell.command == "ssh -t -- 'gpu'", "a non-tmux remote opens ssh with -- before the host")
 local gone = model.jumpPlan({ pane = "777", host = "local", mux = "tern", name = "g" }, hosts, 111)
 assert(gone.kind == "toast" and gone.text == "Pane closed (g)", "a gone local pane toasts")
+
+-- Remote hosts list a pane by a window id packing the daemon's id (live ids from
+-- box-a and box-b): the jump's daemon id focuses that window pane, `local`
+-- resolves on the board's host even with a laptop pane focused, and a named host whose
+-- pane is gone toasts instead of showing whatever that host showed last.
+local liveHosts = {
+	{ id = 0, name = "laptop", kind = "local", state = "connected", current = true, panes = { 1009317314562 } },
+	{ id = 1, name = "box-a", kind = "remote", address = "wayne@box-a", state = "connected", current = false, panes = { 4522998652469251 } },
+	{ id = 4, name = "box-b", kind = "remote", address = "root@192.0.2.10", state = "connected", current = false, panes = { 4574094183890957, 4574094368440323 } },
+}
+assert(model.daemonPane(4522998652469251) == 462550797910019, "a window id unpacks to its daemon id")
+local packed = model.jumpPlan({ pane = "462550797910019", host = "wayne@box-a", mux = "tern", name = "h" }, liveHosts, 1009317314562)
+assert(packed.kind == "focus" and packed.host == 1 and packed.switch == true and packed.pane == 4522998652469251,
+	"a daemon pane id focuses the window pane it packs into: " .. tostring((packed :: any).pane))
+local boardLocal = model.jumpPlan({ pane = "32255204392963", host = "local", mux = "tern", name = "rca" }, liveHosts, 4574094183890957)
+assert(boardLocal.kind == "focus" and boardLocal.host == 4 and boardLocal.pane == 4574094368440323,
+	"local names the board's host, found through its packed id")
+local laptopDecode = model.jumpPlan({ pane = tostring(model.daemonPane(1009317314562)), host = "local", mux = "tern", name = "x" }, liveHosts, 4574094183890957)
+assert(laptopDecode.kind == "toast", "a local host's ids are never unpacked")
+local goneRemote = model.jumpPlan({ pane = "480774344146947", host = "box-a", mux = "tern", name = "lean" }, liveHosts, 4574094183890957)
+assert(goneRemote.kind == "toast" and goneRemote.text == "Pane closed (lean)", "a gone pane on a named host toasts")
 print("PASS U16 jump plan, six rules")
 
 -- U17 — the jump URL round-trips any value; terminal commands quote host and pane only.

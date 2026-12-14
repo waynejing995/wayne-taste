@@ -10,8 +10,11 @@ chips, and composer), a **Monitors** tab (Agents, PRs, Crons), and a **Bots** ta
 The host half spawns one long-lived reader child (`node --no-warnings lib/twb.mjs
 watch`) that reads `wayne-bot.sqlite`, bot profiles, and peer files read-only and
 pushes v2 snapshots within about a second. Mutations always go through `bin/board`
-with an argv table (no shell). On a machine without the bots directory, the host half
-stays idle and renders no widget pill.
+with an argv table (no shell). On a machine without the bots directory (a laptop), the
+host half starts no reader and offers no widget; its Board blocks relay instead. The
+window half keeps a **Board feed** block in a `board-feed` session on the box, takes
+every snapshot from it over Tern's own connection, feeds the laptop's Board blocks, and
+runs their `bin/board` / `bin/bot` commands on the box. No ssh, no extra port.
 
 ## Install
 
@@ -24,22 +27,23 @@ over Tern's remote link:
   ```
   tern plugin link <checkout>
   tern plugin list
-  # tern-wayne-bot 0.1.0 Board — 1 blocks, 0 lenses, window  ready
+  # tern-wayne-bot 0.1.0 Wayne Bot Board — 2 blocks, 0 lenses, window  ready
   ```
 
   Reload after edits with `tern plugin reload tern-wayne-bot`.
 
-- **On the laptop**: install the plugin on the Windows / client machine so the window
-  half (`Toggle Board` and the `tern-wayne-bot://jump` route) exists locally:
+- **On the laptop**: install the plugin on the Windows / client machine:
 
   ```
   tern plugin install <directory or git url>
   ```
 
-  The box's manifest styles (`board.css`) arrive over the remote link, and the
-  laptop's own host half stays idle because its bots directory is absent. Open the
-  widget bar editor (**Edit widgets**) and place **Board**; the hover card and its
-  **Refresh** also work without the window half.
+  The window opens the box's `board-feed` session on its own once you run **Board: Set
+  board host** (or click the **Board: set host** status segment) to configure the
+  box's Tern host name or address. The status segment (Plugin segments widget) shows
+  the live counts; a click, or **Toggle Board**, opens the Board beside the focused
+  pane on whichever host that pane lives, the laptop included. Jump resolves `local` on
+  the box and maps the daemon pane ids agents report to the window's own.
 
 ### Bots tab
 
@@ -68,6 +72,7 @@ Keys are partitioned by mode:
 | Drawer | Ignore / Reject / Restore (`Requires board v2` on v1) | `x` | Ignore / Reject / Restore |
 | Drawer | Jump to agent pane | `g` | `↗ Jump` button |
 | Drawer | Open PR on GitHub | `p` | `GitHub ↗` button |
+| Drawer | Open the card's Teams thread | `t` | `Teams ↗` button |
 | Drawer | Focus comment composer | `c` | input / `@slug` chips |
 | Drawer | Refresh | `r` | Refresh button |
 | Composer | Send comment | `Enter` | Send button |

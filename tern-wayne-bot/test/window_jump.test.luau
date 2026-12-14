@@ -9,7 +9,7 @@ local model = require("model")
 local window = require("window")
 assert(window ~= nil, "window module loads")
 assert(#fake.routeLink == 1, "one tern.route.link handler registered: " .. #fake.routeLink)
-assert(#fake.commands == 1 and fake.commands[1].id == "toggle", "Toggle Board command still registered")
+assert(fake.commands[1].id == "toggle", "Toggle Board command still registered")
 local jump = fake.routeLink[1]
 
 -- The calls U28 allows: mutations hosts.switch, hosts.terminal, layout.focus,
@@ -172,7 +172,76 @@ assert(resF == nil, "a non-jump URL returns nil for the built-in")
 assert(#recF.calls == 0, "a non-jump URL records no window cx call: " .. #recF.calls)
 print("PASS U28 non-jump URL returns nil, no cx call")
 
+-- U31: a relaying Board block's x/ request is taken by the route and, with no board feed
+-- connected yet, answered at once on that block with a refusal its callback can parse.
+local xRequest = fake.tern.base64.encode('{"rid":"q1","tool":"board","args":["update","12","--status","done"]}', { url = true })
+local recX, resX = callJump("tern-wayne-bot://x/5/" .. xRequest, 3, { hosts = localHost })
+assert(type(resX) == "table" and resX.handled == true, "an x/ link is handled")
+fake.timers[#fake.timers].fn(recX.cx)
+local answerX = findCall(recX, "session.event")
+assert(answerX ~= nil and answerX.args[1] == 5 and answerX.args[2].act == "relay-result", "the asking block gets a relay-result")
+local answered = fake.tern.json.decode(answerX.args[2].value)
+assert(answered.rid == "q1" and answered.result.status == -1 and string.find(answered.result.stderr, "not connected", 1, true) ~= nil,
+	"refused while no board feed is connected")
+print("PASS U31 relay: x/ request answered on the asking block")
+
 -- U28: no tern.process, filesystem or network call anywhere above.
 assert(#fake.runs == 0 and #fake.spawns == 0, "the route runs no process")
 assert(#fake.fsCalls == 0, "the route makes no filesystem call")
 print("PASS U28 route records no process or filesystem call")
+
+-- Empty default host: status segment prompts to set host, and toggling opens the
+-- Board: Set board host prompt until tern.kv has a non-empty host.
+do
+	assert(#fake.statusFns == 1, "one status formatter registered")
+	local segEmpty = fake.statusFns[1](nil)
+	assert(type(segEmpty) == "table" and #segEmpty == 1, "one status segment")
+	assert(segEmpty[1].text == "Board: set host", "empty host status text: " .. tostring(segEmpty[1].text))
+	assert(segEmpty[1].tone == "muted" and segEmpty[1].command == "plugin.tern-wayne-bot.toggle", "empty host segment opens toggle")
+
+	local toggleCmd = fake.commands[1]
+	assert(toggleCmd.id == "toggle", "toggle command")
+	local recEmpty = fake.windowCx({
+		focused = 1,
+		paneInfos = { [1] = { pane = 1, parked = false, tab = 1, block = nil } },
+		sessions = { { id = 11, tabs = { 1 } } },
+		currentSession = { id = 11 },
+		newBlockPane = 9,
+	})
+	toggleCmd.run(recEmpty.cx)
+	assert(#fake.prompts == 1, "toggling with empty host opens host prompt")
+	assert(fake.prompts[1].opts.value == "", "prompt initial value is empty")
+	assert(string.find(fake.prompts[1].opts.placeholder, "e.g. my-box", 1, true) ~= nil, "prompt placeholder uses my-box")
+	assert(findCall(recEmpty, "new_block") == nil, "toggling with empty host does not open Board block yet")
+
+	-- Blank submission is ignored and keeps the empty-host state.
+	fake.prompts[1].nextFn("   ", nil, recEmpty.cx)
+	assert(fake.kv.host == nil, "blank host submission is not saved")
+	assert(fake.statusFns[1](nil)[1].text == "Board: set host", "segment stays Board: set host after blank input")
+
+	-- Valid host submission saves to tern.kv, refreshes status segment, and lets toggle open Board.
+	local refreshesBefore = fake.refreshCount
+	fake.prompts[1].nextFn("  box-a  ", nil, recEmpty.cx)
+	assert(fake.kv.host == "box-a", "host saved to tern.kv")
+	assert(fake.refreshCount == refreshesBefore + 1, "chrome refreshed after setting host")
+	assert(fake.statusFns[1](nil)[1].text == "Board", "segment leaves set-host copy once configured")
+
+	local recSet = fake.windowCx({
+		focused = 1,
+		hosts = localHost,
+		paneInfos = { [1] = { pane = 1, parked = false, tab = 1, block = nil } },
+		sessions = { { id = 11, tabs = { 1 } } },
+		currentSession = { id = 11 },
+		newBlockPane = 9,
+	})
+	toggleCmd.run(recSet.cx)
+	assert(#fake.prompts == 1, "toggle with configured host does not prompt again")
+	local nb = findCall(recSet, "new_block")
+	assert(nb ~= nil and nb.args[1] == "tern-wayne-bot.board", "toggle opens Board block once host is set")
+
+	-- Clearing host in tern.kv and ticking restores the empty-host status segment.
+	fake.kv.host = nil
+	fake.timers[1].fn(recEmpty.cx)
+	assert(fake.statusFns[1](nil)[1].text == "Board: set host", "tick after clearing host restores Board: set host")
+	print("PASS empty default host: status segment and toggle prompt")
+end

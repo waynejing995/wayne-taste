@@ -39,6 +39,7 @@ function createBoard(dir, cfg = {}) {
 	if (cfg.kind) cardCols.push("kind TEXT NOT NULL DEFAULT 'work' CHECK (kind IN ('work','decision','alert','review','routine'))");
 	if (cfg.agentName) cardCols.push("agent_name TEXT");
 	if (cfg.prRef) cardCols.push("pr_ref TEXT");
+	if (cfg.sourceKey) cardCols.push("source_key TEXT");
 	const prCols = [
 		"bot_slug TEXT NOT NULL",
 		"repo TEXT NOT NULL",
@@ -97,7 +98,7 @@ function localStamp(date) {
 	return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
 }
 
-const NO_CAPS = { kind: false, dismissed: false, agentName: false, prRef: false, prLive: false };
+const NO_CAPS = { kind: false, dismissed: false, agentName: false, prRef: false, prLive: false, sourceKey: false };
 
 test("U1: a v1 database reads as v2 with every capability false, kind work, and no comments key", () => {
 	const sb = makeSandbox();
@@ -120,13 +121,13 @@ test("U1: a v1 database reads as v2 with every capability false, kind work, and 
 	}
 });
 
-test("U2: a v2 database reports all five capabilities true", () => {
+test("U2: a v3 database reports all six capabilities true", () => {
 	const sb = makeSandbox();
 	try {
-		createBoard(sb.botsDir, { userVersion: 2, kind: true, agentName: true, prRef: true, dismissed: true, prLive: true });
+		createBoard(sb.botsDir, { userVersion: 3, kind: true, agentName: true, prRef: true, dismissed: true, prLive: true, sourceKey: true });
 		const snap = snapshotOf(sb.botsDir);
-		assert.equal(snap.board.schema, 2);
-		assert.deepEqual(snap.board.caps, { kind: true, dismissed: true, agentName: true, prRef: true, prLive: true });
+		assert.equal(snap.board.schema, 3);
+		assert.deepEqual(snap.board.caps, { kind: true, dismissed: true, agentName: true, prRef: true, prLive: true, sourceKey: true });
 	} finally {
 		sb.cleanup();
 	}
@@ -168,6 +169,7 @@ test("U4: capabilities match the columns and CHECK text present, for any subset,
 			prRef: fc.boolean(),
 			dismissed: fc.boolean(),
 			prLive: fc.boolean(),
+			sourceKey: fc.boolean(),
 			userVersion: fc.integer({ min: 1, max: 4 }),
 		});
 		fc.assert(
@@ -183,6 +185,7 @@ test("U4: capabilities match the columns and CHECK text present, for any subset,
 					agentName: cfg.agentName,
 					prRef: cfg.prRef,
 					prLive: cfg.prLive,
+					sourceKey: cfg.sourceKey,
 				});
 			}),
 			{ numRuns: 30 },
@@ -498,6 +501,41 @@ test("U9: timeline is the newest 100 of events without comment_id and comments, 
 	}
 });
 
+test("U7b: teams links: an explicit Teams link wins, a teams-thread source key builds one with the channel's tenant and team, else none", () => {
+	const sb = makeSandbox();
+	try {
+		const dbPath = createBoard(sb.botsDir, { userVersion: 3, kind: true, agentName: true, prRef: true, dismissed: true, prLive: true, sourceKey: true });
+		const channel = "19:abc-_x@thread.skype";
+		const known = `https://teams.microsoft.com/l/message/19%3Aabc-_x%40thread.skype/100?groupId=g-1&tenantId=t-1&parentMessageId=100`;
+		withDb(dbPath, (db) => {
+			insert(db, "board_cards", card({ title: "explicit", links: JSON.stringify(["https://github.com/example/x/pull/1", known]), source_key: `teams-thread:${channel}:999` }));
+			insert(db, "board_cards", card({ title: "keyed", source_key: `teams-thread:${channel}:1797228081526` }));
+			insert(db, "board_cards", card({ title: "other channel", source_key: "teams-thread:19:zzz@thread.tacv2:42" }));
+			insert(db, "board_cards", card({ title: "inbox row", source_key: "inbox-row:alfred:9475" }));
+			insert(db, "board_cards", card({ title: "unkeyed" }));
+		});
+		const teams = (t) => snapshotOf(sb.botsDir).cards.find((c) => c.title === t).teams;
+		assert.equal(teams("explicit"), known);
+		assert.equal(
+			teams("keyed"),
+			"https://teams.microsoft.com/l/message/19%3Aabc-_x%40thread.skype/1797228081526?tenantId=t-1&groupId=g-1&parentMessageId=1797228081526",
+		);
+		assert.equal(teams("other channel"), "https://teams.microsoft.com/l/message/19%3Azzz%40thread.tacv2/42?parentMessageId=42");
+		assert.equal(teams("inbox row"), null);
+		assert.equal(teams("unkeyed"), null);
+
+		// A malformed stored Teams link is skipped, never fatal: the board still reads every card.
+		withDb(dbPath, (db) => insert(db, "board_cards", card({ title: "malformed", links: JSON.stringify(["https://teams.microsoft.com/l/message/%ZZ/42"]) })));
+		const snap = snapshotOf(sb.botsDir);
+		assert.equal(snap.board.state, "ok");
+		assert.equal(snap.cards.length, 6);
+		assert.equal(snap.cards.find((c) => c.title === "malformed").teams, null);
+		assert.equal(snap.cards.find((c) => c.title === "keyed").teams, teams("keyed"));
+	} finally {
+		sb.cleanup();
+	}
+});
+
 test("U10: monitors carry the first goal line cut to 120 chars, open PRs only, and cron first-line details", () => {
 	const sb = makeSandbox();
 	try {
@@ -617,8 +655,8 @@ test("seeded board: bin/board list order, pending wake, counts, idempotent seed"
 		assert.equal(snap.board.state, "ok");
 		assert.ok(snap.board.schema >= 1 && snap.board.schema <= 3);
 		const capsAtSchema = snap.board.schema === 1
-			? { kind: false, dismissed: false, agentName: false, prRef: false, prLive: false }
-			: { kind: true, dismissed: true, agentName: true, prRef: true, prLive: true };
+			? { kind: false, dismissed: false, agentName: false, prRef: false, prLive: false, sourceKey: false }
+			: { kind: true, dismissed: true, agentName: true, prRef: true, prLive: true, sourceKey: snap.board.schema >= 3 };
 		assert.deepEqual(snap.board.caps, capsAtSchema);
 		assert.deepEqual(
 			{ open: snap.counts.open, working: snap.counts.working, waiting: snap.counts.waiting, done: snap.counts.done },

@@ -63,6 +63,7 @@ export type Card = {
 	pending: { { bot: string, eventId: number, kind: string, actor: string, at: string } },
 	agent: Agent?,
 	pr: Pr?,
+	teams: string?,
 	timeline: { TimelineEntry },
 }
 
@@ -73,6 +74,7 @@ export type JumpParams = { pane: string?, host: string, mux: string, name: strin
 export type Host = {
 	id: number,
 	name: string,
+	kind: string?,
 	address: string?,
 	state: string,
 	current: boolean,
@@ -679,6 +681,31 @@ local function numericPane(pane: string?): number?
 	return tonumber(pane)
 end
 
+-- A jump names the pane by the id its host's daemon gave it (`TERN_PANE`). A window
+-- lists a local pane by that id, but a remote one by a window id that keeps the host's
+-- slot in its top bits and packs the daemon's `session << 32 | n` as `session << 24 | n`.
+local TWO20 = 1048576
+local TWO24 = 16777216
+local TWO32 = 4294967296
+
+-- The daemon pane id a remote host's window pane id stands for.
+function model.daemonPane(windowPane: number): number
+	return (math.floor(windowPane / TWO24) % TWO20) * TWO32 + windowPane % TWO24
+end
+
+-- The window id of daemon pane `pane` among the panes `h` lists: the same id, or on a
+-- remote host the id that unpacks to it. Only listed panes match, so an id this window
+-- doesn't show never focuses another pane.
+local function paneOn(h: Host, pane: number): number?
+	for j = 1, #h.panes do
+		local w = h.panes[j]
+		if w == pane or (h.kind == "remote" and model.daemonPane(w) == pane) then
+			return w
+		end
+	end
+	return nil
+end
+
 -- The host whose `panes` lists the numeric pane, else the current host.
 local function boardHost(hosts: { Host }, linkPane: number?): Host?
 	for i = 1, #hosts do
@@ -721,10 +748,9 @@ function model.jumpPlan(p: JumpParams, hosts: { Host }, linkPane: number?): Jump
 
 	-- 1. The board's own host, when the jump names local and lists the pane there.
 	if p.mux == "tern" and p.host == "local" and pane ~= nil and board ~= nil then
-		for i = 1, #board.panes do
-			if board.panes[i] == pane then
-				return { kind = "focus", host = board.id, switch = not board.current, pane = pane }
-			end
+		local w = paneOn(board, pane)
+		if w ~= nil then
+			return { kind = "focus", host = board.id, switch = not board.current, pane = w }
 		end
 	end
 
@@ -732,10 +758,9 @@ function model.jumpPlan(p: JumpParams, hosts: { Host }, linkPane: number?): Jump
 	if p.mux == "tern" and pane ~= nil then
 		for i = 1, #hosts do
 			local h = hosts[i]
-			for j = 1, #h.panes do
-				if h.panes[j] == pane then
-					return { kind = "focus", host = h.id, switch = not h.current, pane = pane }
-				end
+			local w = paneOn(h, pane)
+			if w ~= nil then
+				return { kind = "focus", host = h.id, switch = not h.current, pane = w }
 			end
 		end
 	end
@@ -743,13 +768,17 @@ function model.jumpPlan(p: JumpParams, hosts: { Host }, linkPane: number?): Jump
 	-- 3. A connected host named by the jump, by name or by address, comparing with
 	-- `user@` and `:port` stripped from both sides. A tmux jump is not one (it must
 	-- fall through to rule 4 and attach), and non-tern mux never focuses a pane id.
+	-- A Tern pane rule 2 didn't find is gone: switching to its host would only show
+	-- whatever that host showed last.
 	if p.mux ~= "tmux" then
 		local bare = bareAddress(p.host)
-		local focusPane = if p.mux == "tern" then pane else nil
 		for i = 1, #hosts do
 			local h = hosts[i]
 			if h.state == "connected" and (bareAddress(h.address) == bare or bareAddress(h.name) == bare) then
-				return { kind = "focus", host = h.id, switch = not h.current, pane = focusPane }
+				if p.mux == "tern" and pane ~= nil then
+					return { kind = "toast", text = `Pane closed ({p.name})` }
+				end
+				return { kind = "focus", host = h.id, switch = not h.current, pane = nil }
 			end
 		end
 	end

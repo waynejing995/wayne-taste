@@ -130,6 +130,7 @@ local function card12()
 			watched = true,
 			inferred = false,
 		},
+		teams = "https://teams.microsoft.com/l/message/19%3Aabc%40thread.skype/1797?parentMessageId=1797",
 		timeline = {
 			{ type = "event", id = 1, at = "2026-12-09T08:00:00.000Z", actor = "atlas", kind = "created", text = "created by atlas", mentions = {} },
 			{ type = "comment", id = 2, at = "2026-12-09T08:10:00.000Z", actor = "atlas", kind = "comment", text = "Checked primary logs.", mentions = {} },
@@ -470,6 +471,7 @@ end)
 assert(#pills == 3, "three pills: " .. #pills)
 assert(pills[1].p.t == "open" and pills[2].p.t == "CI ✕" and pills[3].p.t == "approved", "pr, ci and review pills")
 assert(findButton(view.layer, "GitHub ↗") ~= nil, "github button")
+assert(findButton(view.layer, "Teams ↗") ~= nil and findButton(view.layer, "Teams ↗").p.actions.click == "teams", "teams button")
 assert(deepHas(view.layer, "PR #1696"), "pr line names the number")
 
 local summary = findNode(view.layer, function(n)
@@ -569,7 +571,14 @@ assert(def.key(state, { name = "g" }, cx) == true, "g jumps")
 assert(#cxr.opens == 2 and cxr.opens[2].target == want, "g opens the same jump url")
 assert(def.key(state, { name = "p" }, cx) == true, "p opens the PR")
 assert(#cxr.opens == 3 and cxr.opens[3].target == "https://github.com/devkit/widgets/pull/1696", "p opens the PR url")
-print("PASS U23 the drawer records cx:open of the jump URL and the PR URL")
+do -- the main chunk is at Luau's 200-local limit
+	local teamsUrl = "https://teams.microsoft.com/l/message/19%3Aabc%40thread.skype/1797?parentMessageId=1797"
+	def.event(state, { ev = "action", id = "layer.drawer.live.teams", act = "teams" }, cx)
+	assert(#cxr.opens == 4 and cxr.opens[4].target == teamsUrl, "Teams opens the thread url")
+	assert(def.key(state, { name = "t" }, cx) == true, "t opens the Teams thread")
+	assert(#cxr.opens == 5 and cxr.opens[5].target == teamsUrl, "t opens the same thread url")
+end
+print("PASS U23 the drawer records cx:open of the jump, PR and Teams thread URLs")
 
 -- Dismiss without caps: x records no run and shows the reason (U24).
 local runsBeforeX = #fake.runs
@@ -1150,22 +1159,77 @@ local vwStale = fake.widgets.board.render(nil)
 assert(vwStale.text == "Board offline · 1/3 bots" and vwStale.tone == "error", "a failed read marks the feed offline: " .. vwStale.text)
 reader.opts.stdout(populatedJson)
 
--- Idle host (U25): no bots directory, no reader, no pill.
+-- Feed exec (U28): a relaying window's request runs this host's bin/board with its args
+-- and answers with the raw result as an m/ link; another tool is refused without a run.
+do
+local frec = fake.cx({ pane = 77 })
+local fdef = fake.blocks.feed
+local fstate = fdef.init(frec.cx, {}, nil)
+local runsBeforeExec = #fake.runs
+local execReq = '{"rid":"q1","tool":"board","args":["comment","12","--","hi"],"timeout_ms":10000}'
+fdef.event(fstate, { ev = "action", id = "feed", act = "exec", value = execReq }, frec.cx)
+local execRun = fake.runs[#fake.runs]
+assert(#fake.runs == runsBeforeExec + 1 and execRun.argv[1] == "/fake/board" and execRun.argv[2] == "comment" and execRun.argv[5] == "hi",
+	"exec runs this host's bin/board with the args")
+local execRid, execBody = string.match(frec.opens[#frec.opens].target, "^tern%-wayne%-bot://m/(%w+)/(.+)$")
+local execResult = fake.tern.json.decode(fake.tern.base64.decode(execBody))
+assert(execRid == "q1" and execResult.status == 0 and execResult.stdout == COMMENT_OK.stdout, "the raw result answers as an m/ link")
+fdef.event(fstate, { ev = "action", id = "feed", act = "exec", value = '{"rid":"q2","tool":"sh","args":["-c","x"]}' }, frec.cx)
+local refusedBody = string.match(frec.opens[#frec.opens].target, "^tern%-wayne%-bot://m/q2/(.+)$")
+local refused = fake.tern.json.decode(fake.tern.base64.decode(refusedBody))
+assert(refused.status == -1 and #fake.runs == runsBeforeExec + 1, "another tool is refused without a run")
+end
+print("PASS U28 feed exec runs bin/board args and answers the raw result")
+
+-- Idle host (U25): no bots directory, no reader, no pill; its Board waits for the relay.
 fake.env.WAYNE_TWB_NODE = "/fake/node"
 fake.env.PATH = "/usr/bin"
 fake.fsExists[HOME .. "/.wayne/bots"] = nil
 local spawnsBeforeIdle = #fake.spawns
+fake.widgets.board = nil
 reload("host")
 assert(#fake.spawns == spawnsBeforeIdle, "an idle host spawns no reader")
-assert(fake.widgets.board.render(nil) == nil, "the idle widget renders nothing")
+assert(fake.widgets.board == nil, "an idle host offers no widget, so it cannot hide the box's pill")
 local idleRec = fake.cx()
 local idleState = fake.blocks.board.init(idleRec.cx, {}, nil)
 local idleView = fake.blocks.board.view(idleState, idleRec.cx)
-assert(deepHas(idleView, "No board on this host"), "the idle body reads No board on this host")
+assert(deepHas(idleView, "Waiting for the board feed…"), "the idle body waits for the board feed")
 assert(not deepHas(idleView, "Loading board…"), "the idle body does not read Loading board…")
+print("PASS U25 idle host: no spawns, no widget, waits for the board feed")
+
+-- Relay (U27): the window's feed document fills the idle host's Board; its bin/board
+-- commands go to the box as an x/ link without the binary, the box's raw result comes
+-- back as relay-result and runs the same callback, and bot Jump uses the box's pane.
+-- Scoped: the test chunk sits at Luau's 200-locals limit.
+do
+local rdef = fake.blocks.board
+local relayDoc = '{"health":"live","snap":' .. populatedJson .. ',"botPanes":{"atlas":4242}}'
+rdef.event(idleState, { ev = "action", id = "relay", act = "relay-snap", value = relayDoc }, idleRec.cx)
+assert(deepHas(rdef.view(idleState, idleRec.cx), "Investigate WAL stall"), "the relayed snapshot renders its cards")
+idleState.selected = 12
+assert(rdef.key(idleState, { name = "enter" }, idleRec.cx) == true, "Enter opens the drawer")
+local runsBeforeRelay = #fake.runs
+assert(rdef.key(idleState, { name = "2" }, idleRec.cx) == true, "2 asks for working")
+assert(#fake.runs == runsBeforeRelay, "a relaying host runs nothing itself")
+local xLink = idleRec.opens[#idleRec.opens].target
+local xPane, xReq = string.match(xLink, "^tern%-wayne%-bot://x/(%d+)/(.+)$")
+assert(xPane == tostring(idleRec.cx.pane), "the x link names the block's pane: " .. xLink)
+local relayReq = fake.tern.json.decode(fake.tern.base64.decode(xReq))
+assert(relayReq.tool == "board" and relayReq.args[1] == "update" and relayReq.args[2] == "12" and relayReq.args[4] == "working",
+	"the request carries bin/board's args without the binary")
+assert(idleState.pending ~= nil and idleState.pending.status == "working", "the lock holds while the box runs it")
+local relayResult = { rid = relayReq.rid, result = { status = 0, stdout = "", stderr = "", timed_out = false } }
+rdef.event(idleState, { ev = "action", id = "relay", act = "relay-result", value = fake.tern.json.encode(relayResult) }, idleRec.cx)
+assert(idleState.notice ~= nil and idleState.notice.text == "#12 → working",
+	"the box's result runs the same callback: " .. tostring(idleState.notice and idleState.notice.text))
+assert(idleRec.opens[#idleRec.opens].target == "tern-wayne-bot://refresh", "a success asks the box for a fresh snapshot")
+rdef.event(idleState, { ev = "action", act = "bot-jump", value = "atlas" }, idleRec.cx)
+assert(idleRec.opens[#idleRec.opens].target == model.jumpUrl({ pane = "4242", host = "local", mux = "tern", name = "atlas" }),
+	"bot Jump names the bot's pane on the box")
+end
 fake.fire("unload")
 fake.fsExists[HOME .. "/.wayne/bots"] = true
-print("PASS U25 idle host: no spawns, nil widget, No board on this host")
+print("PASS U27 relay: feed document renders, commands run on the box, bot jump uses the box's pane")
 
 -- Qualifying PATH node resolves to an absolute path and nvm sorts numerically.
 fake.env.WAYNE_TWB_NODE = nil

@@ -12,3 +12,8 @@ styles = ["board.css"]
 id = "board"
 title = "Board"
 icon = "kanban"
+
+[[blocks]]
+id = "feed"
+title = "Board feed"
+icon = "kanban"
