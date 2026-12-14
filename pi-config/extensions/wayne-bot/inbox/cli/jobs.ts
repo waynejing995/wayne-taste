@@ -317,7 +317,8 @@ export function dueJobs(jobs: Job[], at: Date): DueChoice[] {
  * Prepare a due job under the rules lock if its `next_fire` still equals `expected`:
  * - `"run"` on time returns `fireId(job)` unchanged
  * - `"run"` overdue writes `next_fire` to the chosen catch-up slot (`latestMissedSlot` or `minute(at)`) and returns its fire id
- * - `"missed"` advances `next_fire` past `at` and writes one `log` row `missed <slot>`
+ * - `"missed"` advances `next_fire` past `at`, sets `last` to `missed <slot>`, and writes one row for the slot: `notify`
+ *   for a job that is not quiet (as its ok run would), `log` for a quiet one
  * - `"advance"` advances `next_fire` past `at` with no row
  */
 export function prepareFire(store: InboxStore, name: string, expected: string | undefined, choice: "run" | "missed" | "advance", at: Date): string | undefined {
@@ -334,9 +335,10 @@ export function prepareFire(store: InboxStore, name: string, expected: string | 
 		}
 		if (choice === "missed") {
 			const slot = stamp(job.cron ? latestCronMatch(String(job.cron), now) : parseStamp(String(job.next_fire)));
-			recordDirect(store, "schedule", "log", `${name}:missed:${slot}`, `missed ${slot}`, "schedule", "", "", job.owner || "wayne");
+			recordDirect(store, "schedule", job.quiet ? "log" : "notify", `${name}:missed:${slot}`, `${name} missed ${slot}`, "schedule", "", "", job.owner || "wayne");
 			const next = stamp(nextFire(job, now));
-			patchRunState(store, name, (s) => (s.next_fire === expected ? { ...s, next_fire: next } : undefined));
+			const last = { status: "missed", at: stamp(now), detail: `missed ${slot}` };
+			patchRunState(store, name, (s) => (s.next_fire === expected ? { ...s, next_fire: next, last } : undefined));
 			return undefined;
 		}
 		const next = stamp(nextFire(job, now));

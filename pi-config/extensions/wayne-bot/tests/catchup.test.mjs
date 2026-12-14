@@ -19,7 +19,7 @@ const { stateDbPath } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { patchRunState, RUN_FIELDS } = await jiti.import("../state/schedule.ts");
-import { archived } from "../inbox/tests/rows.mjs";
+import { archived, live } from "../inbox/tests/rows.mjs";
 
 function seedJobs(store, list) {
 	jobs.writeJobs(store, list.map(jobs.jobDefinition));
@@ -142,7 +142,7 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 	ok(!jobs.settle(store, "hourly", f1, tHourly, { action: "notify", status: "ok", detail: "ok", text: "ok" }).startsWith("skipped:"));
 	strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-10 12:00");
 
-	// 3. Missed by 4h -> one log row missed <slot>, no run
+	// 3. Missed by 4h, not quiet -> one live notify row "late missed <slot>", last = missed <slot>, no run
 	const ranFile = join(dir, "ran4h.txt");
 	seedJobs(store, [
 		{ name: "late", enabled: true, cron: "0 10 * * *", next_fire: "2026-11-10 10:00", action: { kind: "shell", argv: ["sh", "-c", `echo ran > "${ranFile}"`] } },
@@ -150,10 +150,13 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 	const res4h = await jobs.runDue(store, { session: false }, at("2026-11-10 14:00"));
 	deepStrictEqual(res4h, ["missed late"]);
 	strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-11 10:00");
-	const missedRows = archived(store).filter((r) => r.key === "schedule:late:missed:2026-11-10 10:00");
+	strictEqual(jobs.readJobs(store)[0].last.status, "missed");
+	strictEqual(jobs.readJobs(store)[0].last.detail, "missed 2026-11-10 10:00");
+	const missedRows = live(store).filter((r) => r.key === "schedule:late:missed:2026-11-10 10:00");
 	strictEqual(missedRows.length, 1);
-	strictEqual(missedRows[0].action, "log");
-	strictEqual(missedRows[0].subject, "missed 2026-11-10 10:00");
+	strictEqual(missedRows[0].action, "notify");
+	strictEqual(missedRows[0].subject, "late missed 2026-11-10 10:00");
+	strictEqual(archived(store).filter((r) => r.key === "schedule:late:missed:2026-11-10 10:00").length, 0);
 
 	// 3b. Failure writing the missed log row keeps next_fire unadvanced so a retry records it
 	const prevWait = process.env.INBOX_LOCK_WAIT_MS;
@@ -172,7 +175,10 @@ await check("U18: cron catch-up examples (90m, 4h, skip, hourly latest slot, CAS
 		locker = undefined;
 		strictEqual(jobs.prepareFire(store, "late-retry", "2026-11-10 10:00", "missed", at("2026-11-10 14:00")), undefined);
 		strictEqual(jobs.readJobs(store)[0].next_fire, "2026-11-11 10:00");
-		strictEqual(archived(store).filter((r) => r.key === "schedule:late-retry:missed:2026-11-10 10:00").length, 1);
+		const retryRows = live(store).filter((r) => r.key === "schedule:late-retry:missed:2026-11-10 10:00");
+		strictEqual(retryRows.length, 1);
+		strictEqual(retryRows[0].action, "notify");
+		strictEqual(retryRows[0].subject, "late-retry missed 2026-11-10 10:00");
 	} finally {
 		if (locker) {
 			try {
@@ -282,8 +288,13 @@ await check("U18 property: Invariant 5 over arbitrary cron, gap, catch_up, and c
 							strictEqual(choice.fire, "missed");
 							const fire = jobs.prepareFire(s, "cj", baseJob.next_fire, "missed", tickAt);
 							strictEqual(fire, undefined);
-							const logs = archived(s).filter((r) => r.action === "log" && r.subject === `missed ${stamp(slot)}`);
-							strictEqual(logs.length, 1);
+							// baseJob is not quiet: the miss is one live notify row, and no silent archived log row
+							const notices = live(s).filter((r) => r.key === `schedule:cj:missed:${stamp(slot)}`);
+							strictEqual(notices.length, 1);
+							strictEqual(notices[0].action, "notify");
+							strictEqual(notices[0].subject, `cj missed ${stamp(slot)}`);
+							strictEqual(archived(s).length, 0);
+							strictEqual(jobs.readJobs(s)[0].last.status, "missed");
 							ok(at(jobs.readJobs(s)[0].next_fire).getTime() > tickAt.getTime());
 						}
 					}

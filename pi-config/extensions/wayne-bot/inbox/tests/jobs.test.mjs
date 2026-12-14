@@ -121,6 +121,50 @@ await check("a quiet job writes no row on success and one on failure", async () 
 	strictEqual(jobs.readJobs(store)[0].last_ok, "2026-11-10 12:00", "a failure does not move last_ok");
 });
 
+// A Friday 17:00 slot the bot slept through: evaluated two days late, past the 120-minute catch-up window.
+const MISSED_SLOT = { cron: "0 17 * * 5", next_fire: "2026-12-11 17:00" };
+const LATE_TICK = "2026-12-13 13:46";
+
+await check("a missed cron slot of a job that is not quiet notifies with its name and slot, and advances next_fire", async () => {
+	seedJobs(store, [{ name: "weekly", enabled: true, action: { kind: "shell", argv: ["echo", "x"] }, ...MISSED_SLOT }]);
+	deepStrictEqual(await jobs.runDue(store, { session: false }, at(LATE_TICK)), ["missed weekly"]);
+	strictEqual(rows().length, 1);
+	strictEqual(rows()[0].key, "schedule:weekly:missed:2026-12-11 17:00");
+	strictEqual(rows()[0].action, "notify");
+	strictEqual(rows()[0].subject, "weekly missed 2026-12-11 17:00");
+	const job = jobs.readJobs(store)[0];
+	strictEqual(job.next_fire, "2026-12-18 17:00");
+	deepStrictEqual(job.last, { status: "missed", at: LATE_TICK, detail: "missed 2026-12-11 17:00" });
+});
+
+await check("a missed cron slot of a quiet job stays a log row", async () => {
+	seedJobs(store, [{ name: "hush", enabled: true, quiet: true, action: { kind: "shell", argv: ["echo", "x"] }, ...MISSED_SLOT }]);
+	deepStrictEqual(await jobs.runDue(store, { session: false }, at(LATE_TICK)), ["missed hush"]);
+	strictEqual(rows().length, 0, "a quiet miss is not a live row");
+	const logged = archived(store).filter((r) => r.key === "schedule:hush:missed:2026-12-11 17:00");
+	strictEqual(logged.length, 1);
+	strictEqual(logged[0].action, "log");
+	strictEqual(jobs.readJobs(store)[0].last.status, "missed");
+});
+
+await check("a missed turn slot advances without opening a turn fire", async () => {
+	seedJobs(store, [{ name: "brief", enabled: true, action: { kind: "turn", text: "status" }, ...MISSED_SLOT }]);
+	deepStrictEqual(await jobs.runDue(store, { session: false }, at(LATE_TICK)), ["missed brief"]);
+	const job = jobs.readJobs(store)[0];
+	strictEqual(job.turn_fire, undefined);
+	strictEqual(job.next_fire, "2026-12-18 17:00");
+	strictEqual(job.last.status, "missed");
+});
+
+await check("schedule ls shows the missed slot until the next run settles", async () => {
+	seedJobs(store, [{ name: "weekly", enabled: true, action: { kind: "shell", argv: ["echo", "x"] }, ...MISSED_SLOT }]);
+	await jobs.runDue(store, { session: false }, at(LATE_TICK));
+	ok((await run("schedule", "ls")).includes("last missed"), await run("schedule", "ls"));
+	const lines = await jobs.runDue(store, { session: false }, at("2026-12-18 17:00"));
+	ok(lines[0].startsWith("ok weekly 2026-12-18T1700"), lines[0]);
+	ok((await run("schedule", "ls")).includes("last ok"), await run("schedule", "ls"));
+});
+
 await check("schedule add rejects --kind tool naming shell, prompt and turn", async () => {
 	await rejects(
 		() => run("schedule", "add", "x", "--every", "1", "--kind", "tool", "--action", '{"name":"teams_read","args":{}}'),
