@@ -1,0 +1,340 @@
+/* Wayne Bot Board. Every rule sits under the block's region or the widget. Colors come from Tern variables
+   only; tints are relative colors. Classes are Tern's own sf-* hooks; the twb.* roles are the block's.
+   Selectors stay flat: a nested rule is dropped by some Tern clients. */
+
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.kinds'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.kinds'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.kinds'] {
+	/* Kind tabs: wrap below 60 columns instead of clipping. */
+	flex-wrap: wrap;
+}
+
+/* Two-row list item: the label clamps at two lines, the detail truncates on one.
+   Tern's CSS has no grid-template-areas and no grid-area shorthand, so the
+   "ic label value" / "ic detail detail" areas are placed by line number. */
+/* Value sizes to the status word. Tern caps .sf-item-value at 40% of the row
+   unless max-width is none; minmax(0, 1fr) lets the label keep its 2-line clamp. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item,
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) max-content;
+	grid-template-rows: auto auto;
+	align-items: center;
+	padding: 8px 10px;
+	border-radius: var(--r-card);
+	border: 1px solid transparent;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item:hover,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item:hover,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item:hover {
+	background: var(--l1);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item.sel,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item.sel,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item.sel {
+	border-color: rgb(from var(--accent) r g b / 60%);
+	background: rgb(from var(--accent) r g b / 6%);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-ic,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-ic,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-ic,
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-ic,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-ic,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-ic {
+	grid-column: 1;
+	grid-row: 1 / 3;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-label,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-label,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-label,
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-label,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-label,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-label {
+	grid-column: 2;
+	grid-row: 1;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	line-clamp: 2;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	font-weight: 500;
+	color: var(--t1);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-detail,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-detail,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-detail,
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-detail,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-detail,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-detail {
+	grid-column: 2 / 4;
+	grid-row: 2;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-size: 12px;
+	color: var(--t3);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-value,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-value,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-value,
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-value,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-value,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-value {
+	grid-column: 3;
+	grid-row: 1;
+	font-size: 12px;
+	color: var(--t2);
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+	max-width: none;
+	overflow: visible;
+}
+/* The block sets no key hints; the keycaps stay out of the grid. Empty parts
+   (.sf-hidden) are display:none in Tern's sheet, so they never enter it either. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-hint,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-hint,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-hint,
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-hint,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-hint,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-item-hint {
+	display: none;
+}
+
+/* Drawer: the title wraps; the body scrolls; the live strip is a tinted card. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.drawer'] .sf-ov-title,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.drawer'] .sf-ov-title,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.drawer'] .sf-ov-title {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.drawer'] .sf-ov-body,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.drawer'] .sf-ov-body,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.drawer'] .sf-ov-body {
+	overflow-wrap: anywhere;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'] {
+	padding: 10px 12px;
+	border: 1px solid var(--l2);
+	border-radius: var(--r-card);
+	background: var(--card);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'][data-tone='success'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'][data-tone='success'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'][data-tone='success'] {
+	border-color: rgb(from var(--ok) r g b / 45%);
+	background: rgb(from var(--ok) r g b / 8%);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'][data-tone='warning'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'][data-tone='warning'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'][data-tone='warning'] {
+	border-color: rgb(from var(--warn) r g b / 45%);
+	background: rgb(from var(--warn) r g b / 8%);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'][data-tone='error'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'][data-tone='error'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.live'][data-tone='error'] {
+	border-color: rgb(from var(--bad) r g b / 45%);
+	background: rgb(from var(--bad) r g b / 8%);
+}
+
+/* Action row: the segmented status group stays compact; Ignore sits at its own width. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.actions'] .sf-buttons,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.actions'] .sf-buttons,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.actions'] .sf-buttons {
+	flex: 0 0 auto;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.actions'] .sf-button.on,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.actions'] .sf-button.on,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.actions'] .sf-button.on {
+	background: var(--accent-fill);
+	border-color: var(--accent-fill);
+	color: white;
+}
+
+/* Pills (state, CI, review) read as small tinted chips. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.pill'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.pill'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.pill'] {
+	border-radius: 999px;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Timeline and comments. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.timeline'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.timeline'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.timeline'] {
+	border-left: 1px solid var(--l2);
+	padding-left: 10px;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.event'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.event'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.event'] {
+	font-size: 12px;
+	color: var(--t3);
+	overflow-wrap: anywhere;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.comment'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.comment'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.comment'] {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 8px 10px;
+	border: 1px solid var(--l2);
+	border-radius: var(--r-card);
+	background: var(--card);
+	overflow-wrap: anywhere;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chips'] .sf-chip,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chips'] .sf-chip,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chips'] .sf-chip {
+	border-radius: 999px;
+}
+/* Composer @bot chips: one scrolling line of pills, each led by a presence dot drawn here
+   (tone success = online, muted = otherwise). */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chips'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chips'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chips'] {
+	flex-wrap: nowrap;
+	overflow-x: auto;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chips'] .sf-button,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chips'] .sf-button,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chips'] .sf-button {
+	flex: 0 0 auto;
+	border-radius: 999px;
+	white-space: nowrap;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chip']::before,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chip']::before,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chip']::before {
+	content: "";
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	margin-inline-end: 6px;
+	border-radius: 50%;
+	background: var(--t3);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chip'][data-tone='success']::before,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chip'][data-tone='success']::before,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.chip'][data-tone='success']::before {
+	background: var(--ok);
+}
+
+/* The bottom drawer sits over the dock. Lift its card clear of the dock's legend line so
+   the legend is whole, not cut by the rounded edge. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] .sf-overlay.side-bottom.inset > .sf-ov-card,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] .sf-overlay.side-bottom.inset > .sf-ov-card,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] .sf-overlay.side-bottom.inset > .sf-ov-card {
+	margin-bottom: 28px;
+}
+
+/* Monitor tables take exactly the pane width. Tern's table carries -7px side margins for
+   its cell padding; with a grow column the visible table ends past the pane edge. Keep the
+   table inside the pane and let the Agent/Goal/PR/Note columns shrink with ellipsis. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-table,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-table,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.mon'] .sf-table {
+	max-width: 100%;
+	overflow: hidden;
+}
+
+/* Cards toolbar sits above the scrolling list. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bar'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bar'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bar'] {
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--l2);
+	margin-bottom: 4px;
+}
+
+/* Bots tab: one two-row grid per bot, like the card list. Row 1 is name, wake badge and
+   the operations; row 2 is the meta and counts. The list stretches so every card and
+   its action row span the pane. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.botlist'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.botlist'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.botlist'] {
+	width: 100%;
+	align-items: stretch;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bot'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bot'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bot'] {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 8px 10px;
+	border-radius: var(--r-card);
+	border: 1px solid transparent;
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bot']:hover,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bot']:hover,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bot']:hover {
+	background: var(--l1);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bot'][data-mark='selected'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bot'][data-mark='selected'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.bot'][data-mark='selected'] {
+	border-color: rgb(from var(--accent) r g b / 60%);
+	background: rgb(from var(--accent) r g b / 6%);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.wakes'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.wakes'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.wakes'] {
+	border-radius: 999px;
+	border: 1px solid rgb(from var(--accent) r g b / 40%);
+	background: rgb(from var(--accent) r g b / 12%);
+	color: var(--accent-ink);
+	font-size: 11px;
+	padding-inline: 6px;
+	white-space: nowrap;
+}
+
+/* Bottom sheet and confirm: inputs fill the sheet width. */
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.botform'] input,
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.botform'] .sf-input,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.botform'] input,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.botform'] .sf-input,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.botform'] input,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.botform'] .sf-input {
+	width: 100%;
+	box-sizing: border-box;
+}
+
+/* The widget: a rounded pill tinted by its tone. */
+#widgetbar .wg[data-widget='tern-wayne-bot/board'] {
+	margin-left: auto;
+	margin-inline-start: auto;
+	border-radius: 999px;
+	padding-inline: 10px;
+	border: 1px solid var(--l2);
+	background: var(--card);
+	color: var(--t1);
+	white-space: nowrap;
+}
+#widgetbar .wg[data-widget='tern-wayne-bot/board'][data-tone='ok'] {
+	border-color: rgb(from var(--ok) r g b / 40%);
+	background: rgb(from var(--ok) r g b / 12%);
+}
+#widgetbar .wg[data-widget='tern-wayne-bot/board'][data-tone='warn'],
+#widgetbar .wg[data-widget='tern-wayne-bot/board'][data-tone='warning'] {
+	border-color: rgb(from var(--warn) r g b / 40%);
+	background: rgb(from var(--warn) r g b / 12%);
+}
+#widgetbar .wg[data-widget='tern-wayne-bot/board'][data-tone='error'],
+#widgetbar .wg[data-widget='tern-wayne-bot/board'][data-tone='bad'] {
+	border-color: rgb(from var(--bad) r g b / 40%);
+	background: rgb(from var(--bad) r g b / 12%);
+}
+#widgetbar .wg[data-widget='tern-wayne-bot/board'] .wg-ico {
+	color: var(--accent-ink);
+}

@@ -1,0 +1,16 @@
+{
+  "name": "tern-wayne-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "npm run test:node && npm run test:luau && npm run test:prop",
+    "test:node": "node --no-warnings --test test/reader.test.mjs test/watch.test.mjs test/styles.test.mjs test/guards.test.mjs",
+    "test:luau": "bun test/check.ts",
+    "test:prop": "bun test test/*.property.test.ts"
+  },
+  "devDependencies": {
+    "fast-check": "^4.11.0",
+    "luau-web": "*"
+  }
+}
