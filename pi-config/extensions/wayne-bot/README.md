@@ -13,6 +13,17 @@ The first read or write on a bot (or `wb db import`) imports legacy files per ki
 6. Start an interactive omp session in the bot folder (`omp --cwd ~/.wayne/bots/<slug>`, or `/move` into it) so `HomeBinding` attaches to that bot's inbox and delivers new ledger rows and `turn` jobs. The session only subscribes: it does not run schedules. Use `/bot` for status, `/bot ls` to list all profiles, and `/bot run <job>` to trigger a job immediately.
    - While bound, the home session keeps `$WAYNE_BOT_PEERS_DIR/<slug>.json` (default `/tmp/wayne-bot-peers`, mode 0700) current: `{ slug, name, pid, peer: "agent://<pid>", cwd, sessionId, updated_at }`, written on attach and on `/move`, removed on release only when it still names this pid. Other bot sessions read it to reach this one through omp peer chat.
 
+## Creating a new bot — file & context boundaries
+
+`wb bot new <slug>` seeds a profile under `~/.wayne/bots/<slug>/`. Five files carry context; each has one job. Do not copy a rule into a second file.
+
+| File | Owns | Does not own |
+| --- | --- | --- |
+| `AGENTS.md` | Operational rules and tool conventions. Loaded once in the OMP system prompt and kept across compaction. Imports `@SOUL.md` and `@MEMORY.md`. Include Board timeline sync and the SQLite watch CLI (`wb pr watch` / `wb agent add`). | Identity, tone, or facts. Never `@`-import an unrelated repo `CLAUDE.md`. |
+| `SOUL.md` | Identity, tone, domain ownership, and how this bot works with colleagues. Edit only when Wayne asks. | Operational checklists already in `AGENTS.md`. |
+| `MEMORY.md` | Durable facts that must survive sessions. Keep under 200 lines. | A copy of `rules.yaml` or `facts.md`. |
+| `inbox/card-note.md` (optional) | 2–3 high-frequency triggers only (reply first, delegate code edits, sync Board). Attached to every wake card, so it is paid on every row. Keep under 300 bytes. | Full rules from `AGENTS.md`. |
+| `inbox/rules.yaml` | Static routing and schedule definitions. | Dynamic PR or agent watches. Those go in `wayne-bot.sqlite` via `wb pr watch` / `wb agent add` — never hand-edit them into this file. |
 
 ## Bot and inbox commands
 
