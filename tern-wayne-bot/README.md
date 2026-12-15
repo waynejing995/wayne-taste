@@ -5,7 +5,7 @@ A Tern plugin that shows the shared wayne-bot board live in a narrow side pane: 
 need-you and asking segments are omitted at zero; asking counts only agents without a
 bound live card), a **Board** block with a full-height card queue (kind tabs, a
 **Needs you** status scope, and owner filters), a bottom-up detail drawer (status
-actions, Ignore / Reject / Restore, live agent phase with **Jump**, PR state/CI/review
+actions, a wake row, Ignore / Reject / Restore, live agent phase with **Jump**, PR state/CI/review
 pills, unified event+comment timeline with mention chips, and composer), a
 **Monitors** tab (Agents, PRs, Crons), and a **Bots** tab. **Needs you** cards stay
 pinned first under every sort and carry a warning left edge; `waiting` is muted and
@@ -82,6 +82,7 @@ Keys are partitioned by mode:
 | Drawer | Open PR on GitHub | `p` | `GitHub ↗` button |
 | Drawer | Open the card's Teams thread | `t` | `Teams ↗` button |
 | Drawer | Focus comment composer | `c` | input / `@slug` chips |
+| Drawer | Open the wake editor | `w` | `…` / `Edit` |
 | Drawer | Refresh | `r` | Refresh button |
 | Composer | Send comment | `Enter` | Send button |
 | Composer | Leave composer (keeps draft per card) | `Esc` | — |

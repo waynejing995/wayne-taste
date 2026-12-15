@@ -31,6 +31,8 @@ local SCOPES = { "active", "needs_you", "open", "working", "waiting", "done", "d
 local TABS = { "cards", "monitors", "bots" }
 local MONTABS = { "agents", "prs", "crons" }
 local DRAFT_ID = "layer.drawer.composer.draft"
+local WAKE_WHEN_ID = "layer.drawer.wake.when"
+local WAKE_NOTE_ID = "layer.drawer.wake.note"
 local BOT_FORM_SLUG_ID = "layer.botform.slugField.slug"
 local BOT_FORM_NAME_ID = "layer.botform.nameField.name"
 local BOT_FORM_ROLE_ID = "layer.botform.roleField.role"
@@ -104,7 +106,9 @@ type Notice = { text: string, tone: string?, sticky: boolean, at: number }
 -- The in-flight mutation: `status` is the status it asked for (nil for a comment) and
 -- `cb` turns true once the process callback ran. A snapshot never releases the lock
 -- before the callback.
-type Pending = { id: number, status: string?, cb: boolean }
+type Pending = { id: number, status: string?, cb: boolean, act: string?, wake: string? }
+
+type WakeEdit = { id: number, when: any, note: any, focus: string, error: string? }
 
 type BotPending = { slug: string, op: string, enabled: boolean, cb: boolean }
 
@@ -143,6 +147,7 @@ type BlockState = {
 	botSelected: string?,
 	timelinePage: number,
 	pending: Pending?,
+	wakeEdit: WakeEdit?,
 	botPending: BotPending?,
 	botForm: BotForm?,
 	botConfirm: BotConfirm?,
@@ -857,6 +862,9 @@ local function cardDetail(c: model.Card): string
 	if c.owner ~= nil and c.owner ~= "" then
 		parts[#parts + 1] = "@" .. (c.owner :: string)
 	end
+	if c.wake ~= nil then
+		parts[#parts + 1] = model.wakeBadge(c.wake :: model.WakeSchedule, os.time())
+	end
 	if c.agent ~= nil then
 		local a = c.agent :: model.Agent
 		local line = a.phase
@@ -1348,6 +1356,114 @@ local function composerNode(state: BlockState, snap: model.Snapshot, card: model
 	return ui.node("col", { key = "composer", gap = "sm" }, parts)
 end
 
+local WAKE_PRESETS = { "+30m", "+2h", "+1d", "09:00" }
+local WAKE_FIELDS = { "when", "note" }
+
+-- `at|cron|note`, or "" when the card has no wake. A wake pending releases when a
+-- later snapshot's signature differs.
+local function wakeSig(card: model.Card): string
+	local w = card.wake
+	if w == nil then
+		return ""
+	end
+	return (w.at or "") .. "|" .. (w.cron or "") .. "|" .. (w.note or "")
+end
+
+local function wakeCapable(snap: model.Snapshot, card: model.Card): boolean
+	local caps = snap.board.caps
+	if type(caps) ~= "table" or (caps :: any).wake == false then
+		return false
+	end
+	return card.status == "open" or card.status == "working" or card.status == "waiting"
+end
+
+local function wakeBusy(state: BlockState, card: model.Card): Pending?
+	local p = state.pending
+	if p ~= nil and p.id == card.id and p.wake ~= nil then
+		return p
+	end
+	return nil
+end
+
+local function wakeControl(label: string, key: string, act: string, pending: Pending?, extra: { [string]: any }?): Node
+	local props: { [string]: any } = {
+		key = key,
+		size = "sm",
+		variant = "quiet",
+		actions = { click = act },
+	}
+	if extra ~= nil then
+		for k, v in extra do
+			props[k] = v
+		end
+	end
+	if pending ~= nil then
+		if pending.act == key then
+			props.busy = true
+		else
+			props.disabled = "Busy"
+		end
+	end
+	return ui.button(label, props)
+end
+
+-- The wake row under the actions: the editor, the armed line, or the presets.
+local function wakeRowView(state: BlockState, snap: model.Snapshot, card: model.Card): Node?
+	if not wakeCapable(snap, card) then
+		return nil
+	end
+	local pending = wakeBusy(state, card)
+	local edit = state.wakeEdit
+	if edit ~= nil and edit.id == card.id then
+		local saving = pending ~= nil and pending.act == "save"
+		local children: { Node } = {
+			ui.text({ ui.span("⏰") }),
+			ui.node("input", {
+				key = "when",
+				text = edit.when.text,
+				cursor = textfield.utf16(edit.when),
+				placeholder = "+2h, 21:30, or 0 9 * * 1-5",
+				variant = "field",
+			}),
+			ui.node("input", {
+				key = "note",
+				text = edit.note.text,
+				cursor = textfield.utf16(edit.note),
+				placeholder = "What to check",
+				variant = "field",
+			}),
+			wakeControl("Save", "save", "wake-save", pending, { variant = "primary" }),
+			wakeControl("Cancel", "cancel", "wake-cancel", pending),
+		}
+		if edit.error ~= nil and edit.error ~= "" then
+			children[#children + 1] = ui.text({ ui.span(edit.error :: string, "muted") })
+		end
+		return ui.node("row", { key = "wake", role = "twb.wakeform", gap = "sm", align = "center", wrap = true }, children)
+	end
+	if card.wake ~= nil then
+		local w = card.wake :: model.WakeSchedule
+		local children: { Node } = {
+			ui.text({ ui.span(model.wakeBadge(w, os.time())) }),
+			wakeControl("Edit", "edit", "wake-edit", pending),
+			wakeControl("✕", "clear", "wake-clear", pending, { title = "Clear wake" }),
+		}
+		local rows: { Node } = {
+			ui.node("row", { key = "line", gap = "sm", align = "center", justify = "between", wrap = true }, children),
+		}
+		if w.note ~= nil and w.note ~= "" then
+			rows[#rows + 1] = ui.node("text", { key = "note", role = "twb.wakenote", spans = { ui.span(w.note :: string, "muted") } })
+		end
+		return ui.node("col", { key = "wake", role = "twb.wake", gap = "xs" }, rows)
+	end
+	local children: { Node } = { ui.text({ ui.span("⏰") }) }
+	for i = 1, #WAKE_PRESETS do
+		local preset = WAKE_PRESETS[i]
+		children[#children + 1] = wakeControl(preset, preset, "wake=" .. preset, pending)
+	end
+	children[#children + 1] = wakeControl("…", "custom", "wake-edit", pending)
+	return ui.node("row", { key = "wake", role = "twb.wake", gap = "sm", align = "center", wrap = true }, children)
+end
+
 -- The bottom drawer over the list: action row, live strip, summary, timeline, and the
 -- composer in the foot. The ✕ button is the `end` child; a press outside closes.
 local function drawerView(state: BlockState, snap: model.Snapshot, card: model.Card): Node
@@ -1360,6 +1476,11 @@ local function drawerView(state: BlockState, snap: model.Snapshot, card: model.C
 	local actionsRow: { Node } = { ui.node("buttons", { key = "statuses" }, statusBtns) }
 	actionsRow[#actionsRow + 1] = dismissButton(state, snap, card)
 	body[#body + 1] = ui.node("row", { key = "actions", role = "twb.actions", gap = "sm", align = "center", justify = "between", wrap = true }, actionsRow)
+
+	local wakeRow = wakeRowView(state, snap, card)
+	if wakeRow ~= nil then
+		body[#body + 1] = wakeRow
+	end
 
 	local live = liveStrip(card)
 	if live ~= nil then
@@ -1609,6 +1730,8 @@ local function dockView(state: BlockState, snap: model.Snapshot?): Node
 	local hasRows = false
 	if state.composer then
 		mode = "composer"
+	elseif state.wakeEdit ~= nil then
+		mode = "wakeEdit"
 	elseif state.botConfirm ~= nil then
 		mode = "botconfirm"
 	elseif state.botForm ~= nil then
@@ -1724,14 +1847,25 @@ end
 
 -- Mutations --------------------------------------------------------------------
 
-local function runMutation(state: BlockState, kind: string, argv: { string }, id: number, status: string?)
-	local p: Pending = { id = id, status = status, cb = false }
+local function runMutation(state: BlockState, kind: string, argv: { string }, id: number, status: string?, mut: { act: string?, wake: string?, inline: boolean? }?)
+	local inline = mut ~= nil and mut.inline == true
+	local p: Pending = { id = id, status = status, cb = false, act = if mut ~= nil then mut.act else nil, wake = if mut ~= nil then mut.wake else nil }
 	state.pending = p
 	clearSticky(state)
 	local opts = { env = envFor(feed.node), timeout_ms = 10000 }
 	local ok, err = pcall(runTool, state.cx, argv, opts, function(r)
 		p.cb = true
 		local result = model.parseResult(r.status, r.stdout, r.stderr, r.timed_out)
+		if inline and not result.ok then
+			-- An editor refusal stays on the error line; the dock gets no notice.
+			state.pending = nil
+			local edit = state.wakeEdit
+			if edit ~= nil and edit.id == id then
+				edit.error = result.error
+			end
+			state.cx:render()
+			return
+		end
 		local notice: Notice = model.notice(kind, id, status, result)
 		notice.at = tern.now()
 		state.notice = notice
@@ -1740,7 +1874,12 @@ local function runMutation(state: BlockState, kind: string, argv: { string }, id
 			state.pending = nil
 		else
 			refreshFeed()
-			if kind == "comment" then
+			if inline then
+				local edit = state.wakeEdit
+				if edit ~= nil and edit.id == id then
+					state.wakeEdit = nil
+				end
+			elseif kind == "comment" then
 				-- Only a sent comment consumes its draft; a successful status change
 				-- leaves the composer and any kept draft untouched. Drop the commented
 				-- card's draft even if the drawer has moved on, or the already-sent text
@@ -1812,6 +1951,36 @@ local function dismissCard(state: BlockState, card: model.Card)
 	end
 	local status = if card.status == "dismissed" then "open" else "dismissed"
 	runMutation(state, "status", model.statusArgv(BOARD_BIN, card.id, status), card.id, status)
+end
+
+local function openWakeEdit(state: BlockState, card: model.Card, cx: any)
+	local w = card.wake
+	local when = ""
+	local note = ""
+	if w ~= nil then
+		when = if w.cron ~= nil then w.cron else model.wakeStamp(w)
+		note = w.note or ""
+	end
+	state.wakeEdit = {
+		id = card.id,
+		when = textfield.new(when),
+		note = textfield.new(note),
+		focus = "when",
+		error = nil,
+	}
+	cx:frame({ { "focus", WAKE_WHEN_ID } })
+end
+
+local function saveWakeEdit(state: BlockState, card: model.Card)
+	local edit = state.wakeEdit
+	if edit == nil or edit.id ~= card.id or state.pending ~= nil or mutationDisabled() ~= nil then
+		return
+	end
+	runMutation(state, "wake", model.wakeArgv(BOARD_BIN, card.id, edit.when.text, edit.note.text), card.id, nil, {
+		act = "save",
+		wake = wakeSig(card),
+		inline = true,
+	})
 end
 
 local function sendComment(state: BlockState, card: model.Card)
@@ -2077,6 +2246,30 @@ local function onAction(state: BlockState, cx: any, act: string, value: any)
 		if card ~= nil then
 			sendComment(state, card :: model.Card)
 		end
+	elseif string.sub(act, 1, 5) == "wake=" then
+		local preset = string.sub(act, 6)
+		if card ~= nil and preset ~= "" and state.pending == nil and mutationDisabled() == nil then
+			local c = card :: model.Card
+			runMutation(state, "wake", model.wakeArgv(BOARD_BIN, c.id, preset, nil), c.id, nil, { act = preset, wake = wakeSig(c) })
+		end
+	elseif act == "wake-clear" then
+		if card ~= nil and state.pending == nil and mutationDisabled() == nil then
+			local c = card :: model.Card
+			runMutation(state, "wake", model.wakeClearArgv(BOARD_BIN, c.id), c.id, nil, { act = "clear", wake = wakeSig(c) })
+		end
+	elseif act == "wake-edit" then
+		if card ~= nil and state.pending == nil then
+			openWakeEdit(state, card :: model.Card, cx)
+		end
+	elseif act == "wake-cancel" then
+		if state.pending == nil or state.pending.act ~= "save" then
+			state.wakeEdit = nil
+			cx:frame({ { "focus", tern.json.null } })
+		end
+	elseif act == "wake-save" then
+		if card ~= nil then
+			saveWakeEdit(state, card :: model.Card)
+		end
 	elseif act == "mention" then
 		if card ~= nil and type(value) == "string" and not draftFrozen(state, (card :: model.Card).id) then
 			local draft = draftFor(state, (card :: model.Card).id) :: any
@@ -2155,9 +2348,14 @@ onSnapshotFor = function(state: BlockState, snap: model.Snapshot?)
 	local p = state.pending
 	if p ~= nil and p.cb then
 		local c = findCard(snap, p.id)
+		-- A wake releases when the card's signature differs from the one at dispatch.
 		-- A comment (no status) releases on any snapshot after the callback; a status
 		-- change only when the snapshot shows the status it asked for.
-		if p.status == nil or (c ~= nil and c.status == p.status) then
+		if p.wake ~= nil then
+			if c == nil or wakeSig(c) ~= p.wake then
+				state.pending = nil
+			end
+		elseif p.status == nil or (c ~= nil and c.status == p.status) then
 			state.pending = nil
 		end
 	end
@@ -2200,6 +2398,7 @@ tern.block.define("board", {
 			botSelected = if type(s.botSelected) == "string" then s.botSelected else nil,
 			timelinePage = if type(s.timelinePage) == "number" and s.timelinePage >= 0 then s.timelinePage else 0,
 			pending = nil,
+			wakeEdit = nil,
 			botPending = nil,
 			botForm = nil,
 			botConfirm = nil,
@@ -2298,6 +2497,56 @@ tern.block.define("board", {
 				textfield.paste(draft, key.text or "")
 			else
 				return false
+			end
+			return true
+		end
+
+		-- The wake editor takes every key after the composer. Esc closes only the
+		-- editor; Tab moves between the two fields; Enter saves.
+		if state.wakeEdit ~= nil then
+			local edit = state.wakeEdit :: WakeEdit
+			if card == nil or edit.id ~= (card :: model.Card).id then
+				state.wakeEdit = nil
+				return true
+			end
+			if name == "escape" then
+				state.wakeEdit = nil
+				cx:frame({ { "focus", tern.json.null } })
+				return true
+			end
+			if name == "tab" then
+				edit.focus = cycleValue(WAKE_FIELDS, edit.focus, key.shift == true)
+				cx:frame({ { "focus", if edit.focus == "when" then WAKE_WHEN_ID else WAKE_NOTE_ID } })
+				return true
+			end
+			if name == "enter" then
+				saveWakeEdit(state, card :: model.Card)
+				return true
+			end
+			if state.pending ~= nil and state.pending.act == "save" then
+				return true
+			end
+			local field = if edit.focus == "note" then edit.note else edit.when
+			local changed = false
+			if name == "backspace" then
+				changed = textfield.backspace(field)
+			elseif name == "delete" then
+				changed = textfield.delete(field)
+			elseif name == "left" then
+				textfield.left(field)
+			elseif name == "right" then
+				textfield.right(field)
+			elseif name == "home" then
+				textfield.line_start(field)
+			elseif name == "end" then
+				textfield.line_end(field)
+			elseif name == "paste" or (key.text ~= nil and key.text ~= "" and not key.ctrl and not key.meta) then
+				changed = textfield.paste(field, key.text or "")
+			else
+				return false
+			end
+			if changed then
+				edit.error = nil
 			end
 			return true
 		end
@@ -2427,6 +2676,12 @@ tern.block.define("board", {
 				end
 			elseif name == "c" then
 				openComposer(state, cx)
+			elseif name == "w" then
+				if snap ~= nil and wakeCapable(snap :: model.Snapshot, c) then
+					openWakeEdit(state, c, cx)
+				else
+					return false
+				end
 			else
 				return false
 			end
@@ -2602,6 +2857,17 @@ tern.block.define("board", {
 				state.monSelected = n
 			end
 			monAct(state, cx)
+		elseif ev.ev == "focus" and (id == WAKE_WHEN_ID or id == WAKE_NOTE_ID) and state.wakeEdit ~= nil then
+			local edit = state.wakeEdit :: WakeEdit
+			edit.focus = if id == WAKE_NOTE_ID then "note" else "when"
+			cx:frame({ { "focus", id } })
+		elseif (ev.ev == "change" or ev.ev == "edit") and (id == WAKE_WHEN_ID or id == WAKE_NOTE_ID) and state.wakeEdit ~= nil then
+			local edit = state.wakeEdit :: WakeEdit
+			local saving = state.pending ~= nil and state.pending.act == "save"
+			if not saving and type(ev.value) == "string" then
+				textfield.set(if id == WAKE_NOTE_ID then edit.note else edit.when, ev.value)
+				edit.error = nil
+			end
 		elseif ev.ev == "focus" and id == DRAFT_ID then
 			state.composer = true
 			cx:frame({ { "focus", DRAFT_ID } })
