@@ -1,11 +1,17 @@
 # tern-wayne-bot
 
 A Tern plugin that shows the shared wayne-bot board live in a narrow side pane: a
-**Board** widget pill with active / waiting / asking / bot counts, a **Board** block
-with a full-height card queue (kind tabs, status scope and owner filters), a
-bottom-up detail drawer (status actions, Ignore / Reject / Restore, live agent phase
-with **Jump**, PR state/CI/review pills, unified event+comment timeline with mention
-chips, and composer), a **Monitors** tab (Agents, PRs, Crons), and a **Bots** tab.
+**Board** widget pill with `n active · m need you · k asking · on/total bots` (the
+need-you and asking segments are omitted at zero; asking counts only agents without a
+bound live card), a **Board** block with a full-height card queue (kind tabs, a
+**Needs you** status scope, and owner filters), a bottom-up detail drawer (status
+actions, Ignore / Reject / Restore, live agent phase with **Jump**, PR state/CI/review
+pills, unified event+comment timeline with mention chips, and composer), a
+**Monitors** tab (Agents, PRs, Crons), and a **Bots** tab. **Needs you** cards stay
+pinned first under every sort and carry a warning left edge; `waiting` is muted and
+represents a passive external wait. The widget hover starts with
+`m need you · open · working · waiting · done` card counts. The **Needs you** status,
+including drawer key `5`, and its scope are hidden on v3 boards.
 
 The host half spawns one long-lived reader child (`node --no-warnings lib/twb.mjs
 watch`) that reads `wayne-bot.sqlite`, bot profiles, and peer files read-only and
@@ -48,10 +54,12 @@ over Tern's remote link:
 ### Bots tab
 
 The Bots tab lists every profile under `WAYNE_BOTS_DIR` with its role, uptime (or
-`offline`), last activity, owned active and waiting cards, and a wake badge when a
-wake is pending. **Jump** focuses the bot's home pane. **+ New Bot**, **Edit**,
-**Enable/Disable** and **Delete** run `bin/bot new|edit|enable|disable|rm` through
-`tern.process.run`; Delete asks first, and a refusal from the CLI stays in the sheet.
+`offline`), last activity, owned active cards and the need-you subset when nonzero
+(`n active · m need you`), plus a wake badge when a wake is pending. Widget hover
+leads with the need-you total, while Bots rows show each bot's need-you subset.
+**Jump** focuses the bot's home pane. **+ New Bot**, **Edit**, **Enable/Disable** and **Delete** run
+`bin/bot new|edit|enable|disable|rm` through `tern.process.run`; Delete asks first,
+and a refusal from the CLI stays in the sheet.
 
 ## Keys
 
@@ -68,7 +76,7 @@ Keys are partitioned by mode:
 | Card list | Refresh | `r` | Refresh button |
 | Drawer | Close drawer | `Esc` | `✕` or press outside |
 | Drawer | Move to prev / next card | `↑` `↓` | — |
-| Drawer | Set status (Open / Working / Waiting / Done) | `1`–`4` | status buttons |
+| Drawer | Set status (Open / Working / Waiting / Done / Needs you; Needs you is hidden on v3 boards) | `1`–`5` (`1`–`4` on v3) | status buttons |
 | Drawer | Ignore / Reject / Restore (`Requires board v2` on v1) | `x` | Ignore / Reject / Restore |
 | Drawer | Jump to agent pane | `g` | `↗ Jump` button |
 | Drawer | Open PR on GitHub | `p` | `GitHub ↗` button |
