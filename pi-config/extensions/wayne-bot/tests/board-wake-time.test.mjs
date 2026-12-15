@@ -58,11 +58,18 @@ check("U4: relative, clock and absolute forms resolve to exact instants", () => 
 	deepStrictEqual(at("2026-12-16T21:30:00+08:00"), { wakeAt: "2026-12-16T13:30:00.000Z", wakeCron: null });
 });
 
-check("U5: unreadable text, past instant, and both-or-neither inputs fail with the design messages", () => {
+check("U5: unreadable text, impossible dates, past instant, and both-or-neither inputs fail with the design messages", () => {
 	const hint = (text) => `can't read '${text}': try +30m, +2h, +1d, 21:30 or 2026-12-16 09:00`;
 	for (const text of ["tomorrow", "+0h", "+2x", "25:00", ""]) {
 		throwsBoard(() => resolveWake({ at: text }, NOW), hint(text));
 	}
+	for (const text of ["2027-02-31 09:00", "2027-12-16 25:00", "2027-12-16 09:60", "2027-02-29T09:00"]) {
+		throwsBoard(() => resolveWake({ at: text }, NOW), hint(text));
+	}
+	deepStrictEqual(resolveWake({ at: "2028-02-29 09:00" }, NOW), {
+		wakeAt: local(2028, 1, 29, 9, 0),
+		wakeCron: null,
+	});
 	throwsBoard(() => resolveWake({ at: "2020-01-01 00:00" }, NOW), "2020-01-01 00:00 is in the past");
 	throwsBoard(() => resolveWake({ at: "+30m", cron: "0 9 * * 1-5" }, NOW), "give only one of --wake-at and --wake-cron");
 	throwsBoard(() => resolveWake({}, NOW), "give --wake-at or --wake-cron");

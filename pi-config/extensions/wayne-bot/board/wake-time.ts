@@ -55,7 +55,23 @@ function parseAt(text: string, now: Date): Date {
 		return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, h, min);
 	}
 
-	if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(text)) return parseStamp(text.replace("T", " "));
+	const localDateTime = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+	if (localDateTime) {
+		const when = parseStamp(text.replace("T", " "));
+		const fields = localDateTime.slice(1).map(Number);
+		const [year, month, day, hour, minute, second] = fields;
+		if (
+			when.getFullYear() !== year ||
+			when.getMonth() + 1 !== month ||
+			when.getDate() !== day ||
+			when.getHours() !== hour ||
+			when.getMinutes() !== minute ||
+			(localDateTime[6] !== undefined && when.getSeconds() !== second)
+		) {
+			throw new BoardError(`can't read '${text}': try +30m, +2h, +1d, 21:30 or 2026-12-16 09:00`);
+		}
+		return when;
+	}
 
 	if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(text)) {
 		const iso = new Date(text);
