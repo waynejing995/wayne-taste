@@ -8,7 +8,7 @@
  */
 import * as fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { projectAgentCard } from "../../state/auto-cards.ts";
+import { isCurrentRecord, projectAgentCard } from "../../state/auto-cards.ts";
 import { withCardSavepoint } from "../../state/board.ts";
 import { getCursor, putCursorTx } from "../../state/cursors.ts";
 import { inboxErrors, signalChange, withBotWrite } from "../../state/db.ts";
@@ -68,8 +68,7 @@ type Seen = Pick<Observed, "phase" | "error" | "at">;
  */
 function recordChanged(prev: Seen | undefined, next: Observed, since: string | undefined): boolean {
 	if (prev === undefined || prev.phase !== next.phase || prev.error !== next.error) return true;
-	const sinceMs = since === undefined ? NaN : Date.parse(since);
-	return Number.isFinite(sinceMs) && next.at >= sinceMs && prev.at < sinceMs;
+	return !isCurrentRecord(prev.at, since) && isCurrentRecord(next.at, since);
 }
 
 /**

@@ -288,22 +288,11 @@ ALTER TABLE board_cards_v4 RENAME TO board_cards;
 CREATE UNIQUE INDEX board_cards_source_key ON board_cards(source_key) WHERE source_key IS NOT NULL;
 `;
 
-/** Copies `board_cards`'s sqlite_sequence row across the rebuild, including a missing row when the table was empty. */
-function applyMigrateV2(db: SqliteDb): void {
+/** Rebuilds `board_cards` through `tmp` and copies its sqlite_sequence row across, including a missing row when the table was empty. */
+function rebuildBoardCards(db: SqliteDb, sql: string, tmp: string): void {
 	const saved = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'board_cards'").get()?.seq;
-	db.exec(MIGRATE_V2);
-	db.prepare("DELETE FROM sqlite_sequence WHERE name = 'board_cards_v2'").run();
-	if (saved !== undefined && saved !== null) {
-		const updated = db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'board_cards'").run(saved);
-		if (updated.changes === 0) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('board_cards', ?)").run(saved);
-	}
-}
-
-/** Copies `board_cards`'s sqlite_sequence row across the v4 rebuild. */
-function applyMigrateV4(db: SqliteDb): void {
-	const saved = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'board_cards'").get()?.seq;
-	db.exec(MIGRATE_V4);
-	db.prepare("DELETE FROM sqlite_sequence WHERE name = 'board_cards_v4'").run();
+	db.exec(sql);
+	db.prepare("DELETE FROM sqlite_sequence WHERE name = ?").run(tmp);
 	if (saved !== undefined && saved !== null) {
 		const updated = db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'board_cards'").run(saved);
 		if (updated.changes === 0) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('board_cards', ?)").run(saved);
@@ -322,10 +311,10 @@ function migrate(db: SqliteDb): void {
 		const v = Number(db.prepare("PRAGMA user_version").get()?.user_version);
 		if (v < SCHEMA_VERSION) {
 			if (v < 1) db.exec(SCHEMA_V1);
-			if (v < 2) applyMigrateV2(db);
+			if (v < 2) rebuildBoardCards(db, MIGRATE_V2, "board_cards_v2");
 			if (v < 3) db.exec(MIGRATE_V3);
 			if (v < 4) {
-				applyMigrateV4(db);
+				rebuildBoardCards(db, MIGRATE_V4, "board_cards_v4");
 				const broken = db.prepare("PRAGMA foreign_key_check").all().filter((row) => row.parent === "board_cards");
 				if (broken.length > 0) throw new StateError(`foreign_key_check: ${JSON.stringify(broken)}`);
 			}

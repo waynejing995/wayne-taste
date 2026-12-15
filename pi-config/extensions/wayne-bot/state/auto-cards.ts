@@ -14,6 +14,7 @@ import {
 	agentCardFor,
 	closeAutoCard,
 	LIVE_STATUS_SQL,
+	LIVE_STATUSES,
 	prSnapshotFor,
 	setAgentCardStatus,
 	setCardHold,
@@ -210,15 +211,14 @@ export function agentPhaseStatus(
 	return current === "open" ? "open" : "waiting";
 }
 
-function currentObserved(entry: AgentEntry, observed: Observed | undefined): Observed | undefined {
-	if (!observed) return undefined;
-	const sinceMs = entry.since ? Date.parse(entry.since) : NaN;
-	if (Number.isFinite(sinceMs) && observed.at < sinceMs) return undefined;
-	return observed;
+/** Whether a record observed at `at` belongs to the dispatch that started at `since`; an older one is an earlier dispatch's. */
+export function isCurrentRecord(at: number, since: string | undefined): boolean {
+	const sinceMs = since ? Date.parse(since) : NaN;
+	return !Number.isFinite(sinceMs) || at >= sinceMs;
 }
 
 function projectedLiveStatus(entry: AgentEntry, observed: Observed | undefined, current: CardStatus): "working" | "waiting" | "needs_you" | "open" {
-	const obs = currentObserved(entry, observed);
+	const obs = observed && isCurrentRecord(observed.at, entry.since) ? observed : undefined;
 	if (!obs) return "working";
 	if (obs.phase === "gone") return "waiting";
 	return agentPhaseStatus(obs.phase, obs.error, current);
@@ -328,8 +328,6 @@ function askCommentBody(rowId: string, row: Row): string {
 	return firstLine ? `ask #${rowId}: ${row.subject} — ${firstLine}` : `ask #${rowId}: ${row.subject}`;
 }
 
-const isLiveStatus = (s: CardStatus): boolean => s === "open" || s === "working" || s === "waiting" || s === "needs_you";
-
 /**
  * Folds an `ask-wayne` row of a watched agent into that agent's live bound card [R16].
  * Returns the bound card id, or undefined when the row names no agent with a live bound card.
@@ -339,7 +337,7 @@ export function foldAgentAsk(db: SqliteDb, bot: string, rowId: string, row: Row)
 	const agent = rowAgent(db, bot, row);
 	if (!agent) return undefined;
 	const card = agentCardFor(db, bot, agent);
-	if (!card || !isLiveStatus(card.status)) return undefined;
+	if (!card || !LIVE_STATUSES[card.status]) return undefined;
 	setCardHold(db, card.id, card.hold ?? "rule");
 	addSystemComment(db, "agent-ask", card.sourceKey ?? agentKey(bot, agent), askCommentBody(rowId, row), { dedup: true });
 	return card.id;
@@ -461,10 +459,10 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			if (!explicit && r.tag === "ask-wayne" && !(isSessionAsk(r) && !isConverted(r))) {
 				const agent = rowAgent(db, bot, r);
 				const bound = agent && keyed ? agentCardFor(db, bot, agent) : undefined;
-				if (bound && isLiveStatus(bound.status)) {
+				if (bound && LIVE_STATUSES[bound.status]) {
 					const dupKey = rowKey(bot, id);
 					const dup = db.prepare("SELECT id, status FROM board_cards WHERE source_key = ?").get(dupKey) as { id: number; status: CardStatus } | undefined;
-					if (dup && isLiveStatus(dup.status)) {
+					if (dup && LIVE_STATUSES[dup.status]) {
 						plans.push({
 							op: "close",
 							key: dupKey,
@@ -503,7 +501,7 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			const obs = observedOf(bot, name);
 			if ("upsert" in plan.action) {
 				const upsertSpec = plan.action.upsert;
-				if (!plan.card || !isLiveStatus(plan.card.status)) {
+				if (!plan.card || !LIVE_STATUSES[plan.card.status]) {
 					plans.push({
 						op: "upsert",
 						key: cardKey,

@@ -266,7 +266,7 @@ function insertEvent(
 	return eventId;
 }
 
-const LIVE_STATUSES: Record<CardStatus, boolean> = {
+export const LIVE_STATUSES: Record<CardStatus, boolean> = {
 	open: true,
 	working: true,
 	waiting: true,
