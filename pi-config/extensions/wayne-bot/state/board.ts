@@ -34,6 +34,9 @@ export interface Card {
 	sourceKey: string | null;
 	sourceEventKey: string | null;
 	hold: string | null;
+	wakeAt: string | null;
+	wakeCron: string | null;
+	wakeNote: string | null;
 }
 
 export interface TxDb {
@@ -77,7 +80,22 @@ export interface Comment {
 	createdAt: string;
 }
 
-export type EventKind = "created" | "assigned" | "status" | "comment";
+export type EventKind = "created" | "assigned" | "status" | "comment" | "scheduled_wake";
+
+/** A wake write: replace the whole wake, edit the note of an armed wake, or clear it. */
+export type WakeChange =
+	| { set: { wakeAt: string; wakeCron: string | null }; note?: string | null }
+	| { note: string | null }
+	| { clear: true };
+
+/** One card `fireDueCardWakes` committed. `next` is the advanced instant for a cron, else null. */
+export interface FiredWake {
+	cardId: number;
+	eventId: number;
+	target: string;
+	cron: string | null;
+	next: string | null;
+}
 
 /** A pending wake for one target bot, joined to what happened. Kinds a newer schema adds pass through as strings. */
 export interface PendingWake {
@@ -159,13 +177,20 @@ type Row = Record<string, any>;
 
 const CARD_COLUMNS_V3 =
 	"id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key";
-const CARD_COLUMNS_V4 = `${CARD_COLUMNS_V3}, hold`;
+const NO_WAKE = "NULL AS wake_at, NULL AS wake_cron, NULL AS wake_note";
 const cardColumnsCache = new WeakMap<TxDb, string>();
 
+/** The card column list for this connection's file: a read must not migrate, so columns an older file lacks read as NULL. */
 export function cardColumns(db: TxDb): string {
 	const cached = cardColumnsCache.get(db);
 	if (cached !== undefined) return cached;
-	const columns = Number(db.prepare("PRAGMA user_version").get()?.user_version) < 4 ? `${CARD_COLUMNS_V3}, NULL AS hold` : CARD_COLUMNS_V4;
+	const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
+	const columns =
+		version < 4
+			? `${CARD_COLUMNS_V3}, NULL AS hold, ${NO_WAKE}`
+			: version < 5
+				? `${CARD_COLUMNS_V3}, hold, ${NO_WAKE}`
+				: `${CARD_COLUMNS_V3}, hold, wake_at, wake_cron, wake_note`;
 	cardColumnsCache.set(db, columns);
 	return columns;
 }
@@ -188,6 +213,9 @@ function rowToCard(row: Row): Card {
 		sourceKey: row.source_key ?? null,
 		sourceEventKey: row.source_event_key ?? null,
 		hold: row.hold ?? null,
+		wakeAt: row.wake_at ?? null,
+		wakeCron: row.wake_cron ?? null,
+		wakeNote: row.wake_note ?? null,
 	};
 }
 
@@ -678,11 +706,19 @@ export function openCardsFor(db: TxDb, bot: string): OpenCardSummary[] {
 	}));
 }
 
+/** The wake columns a create stores. Only `set` is accepted; `{ clear: true }` stores nothing. */
+function wakeForCreate(wake: WakeChange | undefined, status: CardStatus): { wakeAt: string | null; wakeCron: string | null; wakeNote: string | null } {
+	if (wake === undefined || "clear" in wake) return { wakeAt: null, wakeCron: null, wakeNote: null };
+	if (!("set" in wake)) throw new BoardError("--wake-note needs --wake-at or --wake-cron");
+	if (status === "done" || status === "dismissed") throw new BoardError(`a new card is ${status}; reopen it before setting a wake`);
+	return { wakeAt: wake.set.wakeAt, wakeCron: wake.set.wakeCron, wakeNote: optionalText(wake.note) };
+}
+
 export function createCard(
 	db: DatabaseSync,
 	bots: ReadonlySet<string>,
 	author: string,
-	input: { title: string; owner?: string; watchers?: string[]; links?: string[]; summary?: string; status?: CardStatus; kind?: CardKind; agentName?: string; prRef?: string },
+	input: { title: string; owner?: string; watchers?: string[]; links?: string[]; summary?: string; status?: CardStatus; kind?: CardKind; agentName?: string; prRef?: string; wake?: WakeChange },
 ): Change<Card> {
 	if (!input.title.trim()) throw new BoardError("title is empty");
 	const status = input.status === undefined ? "open" : requireStatus(input.status);
@@ -691,15 +727,16 @@ export function createCard(
 	const prRef = optionalText(input.prRef, requirePrRef);
 	const owner = input.owner ? requireBot(bots, input.owner, "owner") : null;
 	const watchers = requireWatchers(bots, input.watchers ?? []);
+	const wake = wakeForCreate(input.wake, status);
 	const targets = wakeTargets(author, [owner, ...watchers]);
 	const now = new Date().toISOString();
 	db.exec("BEGIN IMMEDIATE");
 	try {
 		const res = db
 			.prepare(
-				"INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, hold) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				"INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, hold, wake_at, wake_cron, wake_note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			)
-			.run(input.title, status, owner, JSON.stringify(watchers), JSON.stringify(input.links ?? []), input.summary ?? "", author, now, now, kind, agentName, prRef, status === "needs_you" ? author : null);
+			.run(input.title, status, owner, JSON.stringify(watchers), JSON.stringify(input.links ?? []), input.summary ?? "", author, now, now, kind, agentName, prRef, status === "needs_you" ? author : null, wake.wakeAt, wake.wakeCron, wake.wakeNote);
 		const id = Number(res.lastInsertRowid);
 		const eventId = insertEvent(db, { cardId: id, kind: "created", actor: author, commentId: null, payload: { owner, status, kind } }, targets, now);
 		db.exec("COMMIT");
@@ -710,7 +747,18 @@ export function createCard(
 	}
 }
 
-/** Runs `updateCard` inside the caller's transaction. */
+/** The wake columns an update stores. Undefined means the card's current wake is kept. */
+function wakeForUpdate(wake: WakeChange | undefined, current: Card, status: CardStatus): { wakeAt: string | null; wakeCron: string | null; wakeNote: string | null } | undefined {
+	if (wake === undefined) return undefined;
+	if ("clear" in wake) return { wakeAt: null, wakeCron: null, wakeNote: null };
+	if (status === "done" || status === "dismissed") throw new BoardError(`card #${current.id} is ${status}; reopen it before setting a wake`);
+	if (!("set" in wake)) {
+		if (current.wakeAt === null && current.wakeCron === null) throw new BoardError(`card #${current.id} has no wake; give --wake-at or --wake-cron`);
+		return { wakeAt: current.wakeAt, wakeCron: current.wakeCron, wakeNote: optionalText(wake.note) };
+	}
+	return { wakeAt: wake.set.wakeAt, wakeCron: wake.set.wakeCron, wakeNote: optionalText(wake.note) };
+}
+
 export function updateCardTx(
 	db: TxDb,
 	bots: ReadonlySet<string>,
@@ -726,6 +774,7 @@ export function updateCardTx(
 		kind?: CardKind;
 		agentName?: string | null;
 		prRef?: string | null;
+		wake?: WakeChange;
 	},
 ): Change<Card> {
 	if (input.title !== undefined && !input.title.trim()) throw new BoardError("title is empty");
@@ -748,10 +797,13 @@ export function updateCardTx(
 	const agentName = agentInput === undefined ? current.agentName : agentInput;
 	const prRef = prInput === undefined ? current.prRef : prInput;
 	const hold = statusInput === undefined ? current.hold : status === "needs_you" ? author : null;
+	const wake = wakeForUpdate(input.wake, current, status);
 
 	const ownerChanged = owner !== current.owner;
 	const statusChanged = status !== current.status;
 	const holdChanged = hold !== current.hold;
+	const wakeChanged =
+		wake !== undefined && (wake.wakeAt !== current.wakeAt || wake.wakeCron !== current.wakeCron || wake.wakeNote !== current.wakeNote);
 	const quietChanged =
 		title !== current.title ||
 		JSON.stringify(links) !== JSON.stringify(current.links) ||
@@ -759,7 +811,8 @@ export function updateCardTx(
 		JSON.stringify(watchers) !== JSON.stringify(current.watchers) ||
 		kind !== current.kind ||
 		agentName !== current.agentName ||
-		prRef !== current.prRef;
+		prRef !== current.prRef ||
+		wakeChanged;
 	if (!ownerChanged && !statusChanged && !holdChanged && !quietChanged) {
 		return { result: current, eventId: null, targets: [], ignoredMentions: [] };
 	}
@@ -774,9 +827,12 @@ export function updateCardTx(
 		payload = { status: [current.status, status] };
 	}
 	const targets = wakeTargets(author, [owner, ...watchers]);
+	const wakeAt = wake === undefined ? current.wakeAt : wake.wakeAt;
+	const wakeCron = wake === undefined ? current.wakeCron : wake.wakeCron;
+	const wakeNote = wake === undefined ? current.wakeNote : wake.wakeNote;
 	db.prepare(
-		"UPDATE board_cards SET title = ?, status = ?, owner = ?, watchers = ?, links = ?, summary = ?, updated_at = ?, kind = ?, agent_name = ?, pr_ref = ?, hold = ? WHERE id = ?",
-	).run(title, status, owner, JSON.stringify(watchers), JSON.stringify(links), summary, now, kind, agentName, prRef, hold, id);
+		"UPDATE board_cards SET title = ?, status = ?, owner = ?, watchers = ?, links = ?, summary = ?, updated_at = ?, kind = ?, agent_name = ?, pr_ref = ?, hold = ?, wake_at = ?, wake_cron = ?, wake_note = ? WHERE id = ?",
+	).run(title, status, owner, JSON.stringify(watchers), JSON.stringify(links), summary, now, kind, agentName, prRef, hold, wakeAt, wakeCron, wakeNote, id);
 	const eventId = eventKind === null ? null : insertEvent(db, { cardId: id, kind: eventKind, actor: author, commentId: null, payload }, targets, now);
 	return { result: readCard(db, id), eventId, targets, ignoredMentions: [] };
 }
@@ -796,6 +852,7 @@ export function updateCard(
 		kind?: CardKind;
 		agentName?: string | null;
 		prRef?: string | null;
+		wake?: WakeChange;
 	},
 ): Change<Card> {
 	return inImmediate(db, () => updateCardTx(db, bots, author, id, input));
@@ -929,15 +986,67 @@ export function showCard(
 	return { card, comments, pending, agent: shownAgent(db, card.agentName), pr: shownPr(db, card.prRef) };
 }
 
+const CLOSED: Record<string, true> = { done: true, dismissed: true };
+
+/**
+ * Fires every open card whose `wake_at` is due at `now`, one transaction per card. A card that a concurrent
+ * writer disarmed or closed between the scan and its transaction is skipped. A throw rolls that card back
+ * and is reported; the other cards still fire. `updated_at` is not touched.
+ */
+export function fireDueCardWakes(
+	db: DatabaseSync,
+	now: Date,
+	nextSlot: (cron: string, after: Date) => Date,
+	fallback: string | null,
+): { fired: FiredWake[]; failed: Array<{ cardId: number; message: string }> } {
+	const due = now.toISOString();
+	const ids = (
+		db.prepare("SELECT id FROM board_cards WHERE wake_at IS NOT NULL AND wake_at <= ? AND status NOT IN ('done', 'dismissed') ORDER BY wake_at, id").all(due) as Row[]
+	).map((row) => Number(row.id));
+	const fired: FiredWake[] = [];
+	const failed: Array<{ cardId: number; message: string }> = [];
+	for (const cardId of ids) {
+		try {
+			const one = inImmediate(db, () => {
+				const card = readCard(db, cardId);
+				if (card.wakeAt === null || card.wakeAt > due || CLOSED[card.status]) return undefined;
+				const target = card.owner ?? fallback;
+				if (target === null) throw new BoardError("no enabled bot to wake");
+				const eventId = insertEvent(
+					db,
+					{ cardId, kind: "scheduled_wake", actor: "wayne-botd", commentId: null, payload: { due: card.wakeAt, cron: card.wakeCron, note: card.wakeNote } },
+					[target],
+					due,
+				);
+				if (eventId === null) throw new BoardError("no enabled bot to wake");
+				let next: string | null = null;
+				if (card.wakeCron === null) {
+					db.prepare("UPDATE board_cards SET wake_at = NULL, wake_cron = NULL, wake_note = NULL WHERE id = ?").run(cardId);
+				} else {
+					next = nextSlot(card.wakeCron, now).toISOString();
+					db.prepare("UPDATE board_cards SET wake_at = ? WHERE id = ?").run(next, cardId);
+				}
+				return { cardId, eventId, target, cron: card.wakeCron, next };
+			});
+			if (one) fired.push(one);
+		} catch (e) {
+			failed.push({ cardId, message: e instanceof Error ? e.message : String(e) });
+		}
+	}
+	return { fired, failed };
+}
+
 export function pendingWakes(db: DatabaseSync, targetBot: string): PendingWake[] {
-	const hold = Number(db.prepare("PRAGMA user_version").get()?.user_version) < 4 ? "NULL AS hold" : "c.hold";
+	const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
+	const hold = version < 4 ? "NULL AS hold" : "c.hold";
+	const wake = version < 5 ? NO_WAKE : "c.wake_at, c.wake_cron, c.wake_note";
 	const rows = db
 		.prepare(
 			`
 			SELECT
 				w.id AS wake_id, w.event_id, w.target_bot, w.card_id,
 				e.kind, e.actor, e.payload, e.created_at AS event_at,
-				c.title, c.status, c.owner, c.watchers, c.links, c.summary, c.created_by, c.created_at AS card_created_at, c.updated_at, c.kind AS card_kind, c.agent_name, c.pr_ref, c.source_key, c.source_event_key, ${hold},
+				c.title, c.status, c.owner, c.watchers, c.links, c.summary, c.created_by, c.created_at AS card_created_at, c.updated_at, c.kind AS card_kind, c.agent_name, c.pr_ref, c.source_key, c.source_event_key, ${hold}, ${wake},
 				cm.id AS comment_id, cm.card_id AS comment_card_id, cm.author AS comment_author, cm.body AS comment_body, cm.mentions AS comment_mentions, cm.created_at AS comment_created_at
 			FROM board_wakes w
 			JOIN board_events e ON e.id = w.event_id
@@ -972,6 +1081,9 @@ export function pendingWakes(db: DatabaseSync, targetBot: string): PendingWake[]
 			source_key: row.source_key,
 			source_event_key: row.source_event_key,
 			hold: row.hold,
+			wake_at: row.wake_at,
+			wake_cron: row.wake_cron,
+			wake_note: row.wake_note,
 		}),
 		comment: row.comment_id === null ? null : rowToComment({
 			id: row.comment_id,
