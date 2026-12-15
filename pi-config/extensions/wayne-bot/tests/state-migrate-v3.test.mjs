@@ -77,8 +77,8 @@ function buildV2(root) {
 
 const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-migrate-v3-"));
 try {
-	await check("U1: fresh root migrates to user_version 4 with source_key, source_event_key, and board_cards_source_key index", () => {
-		strictEqual(SCHEMA_VERSION, 4);
+	await check("U1: fresh root migrates to SCHEMA_VERSION with source_key, source_event_key, and board_cards_source_key index", () => {
+		ok(SCHEMA_VERSION >= 3);
 		ok(typeof MIGRATE_V3 === "string" && MIGRATE_V3.includes("board_cards_source_key"));
 		const root = join(tmp, "u1");
 		const db = openState(root, { write: true });

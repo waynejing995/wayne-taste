@@ -28,7 +28,7 @@ delete process.env.WAYNE_BOT_INBOX;
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { applyInbound, drainInbound, reconcileAutoCards, threadKey } = await jiti.import("../state/auto-cards.ts");
 const { openBoard, listCards, upsertAutoCard, closeAutoCard, createCard, updateCard, bindAgentCard, showCard } = await jiti.import("../state/board.ts");
-const { MIGRATE_V2, SCHEMA_V1, openState, stateDbPath, withWrite } = await jiti.import("../state/db.ts");
+const { MIGRATE_V2, SCHEMA_V1, SCHEMA_VERSION, openState, stateDbPath, withWrite } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 
 const BOTS = new Set(["alfred", "trace-dev", "engai"]);
@@ -483,12 +483,12 @@ try {
 		strictEqual(userVersion(root), 2, "a drain must not migrate");
 	});
 
-	await check("F1: auto sync on a v2 DB migrates to v4, then drains and reconciles", async () => {
+	await check("F1: auto sync on a v2 DB migrates to SCHEMA_VERSION, then drains and reconciles", async () => {
 		const root = join(tmp, "f1-sync");
 		buildV2Root(root);
 		const out = await board(["auto", "sync"], { root });
 		strictEqual(out.status, 0, out.stderr);
-		strictEqual(userVersion(root), 4, "sync migrates the file before draining");
+		strictEqual(userVersion(root), SCHEMA_VERSION, "sync migrates the file before draining");
 		ok(out.stdout.includes("did upsert inbox-row:alfred:1"), out.stdout);
 		ok(out.stdout.includes("did upsert pr:o/r#7"), out.stdout);
 		const cards = cardsOf(root);

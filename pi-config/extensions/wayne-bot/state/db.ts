@@ -22,7 +22,7 @@ export interface BotScope {
 	readonly root: string;
 }
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 export const KEYED_SCHEMA_VERSION = 3;
 
 /** Schema v1, frozen. Versions after 1 are migration steps; a newer `user_version` is read, never downgraded. */
@@ -288,6 +288,26 @@ ALTER TABLE board_cards_v4 RENAME TO board_cards;
 CREATE UNIQUE INDEX board_cards_source_key ON board_cards(source_key) WHERE source_key IS NOT NULL;
 `;
 
+/**
+ * v4 → v5. Adds the wake columns, the due index and the disarm trigger; `applyMigrateV5` adds any missing wake column first.
+ * Any later rebuild of `board_cards` must recreate both `board_cards_wake_due` and `board_cards_wake_disarm`.
+ */
+export const MIGRATE_V5 = `
+CREATE INDEX IF NOT EXISTS board_cards_wake_due ON board_cards(wake_at) WHERE wake_at IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS board_cards_wake_disarm AFTER UPDATE OF status ON board_cards WHEN NEW.status IN ('done', 'dismissed') AND (NEW.wake_at IS NOT NULL OR NEW.wake_cron IS NOT NULL OR NEW.wake_note IS NOT NULL) BEGIN UPDATE board_cards SET wake_at = NULL, wake_cron = NULL, wake_note = NULL WHERE id = NEW.id; END;
+`;
+
+const WAKE_COLS = ["wake_at", "wake_cron", "wake_note"] as const;
+
+/** Adds any missing wake columns, then creates the due index and disarm trigger; driver errors roll back in `migrate`. */
+function applyMigrateV5(db: SqliteDb): void {
+	const cols = new Set(db.prepare("PRAGMA table_info(board_cards)").all().map((row) => String(row.name)));
+	for (const col of WAKE_COLS) {
+		if (!cols.has(col)) db.exec(`ALTER TABLE board_cards ADD COLUMN ${col} TEXT`);
+	}
+	db.exec(MIGRATE_V5);
+}
+
 /** Rebuilds `board_cards` through `tmp` and copies its sqlite_sequence row across, including a missing row when the table was empty. */
 function rebuildBoardCards(db: SqliteDb, sql: string, tmp: string): void {
 	const saved = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'board_cards'").get()?.seq;
@@ -318,6 +338,7 @@ function migrate(db: SqliteDb): void {
 				const broken = db.prepare("PRAGMA foreign_key_check").all().filter((row) => row.parent === "board_cards");
 				if (broken.length > 0) throw new StateError(`foreign_key_check: ${JSON.stringify(broken)}`);
 			}
+			if (v < 5) applyMigrateV5(db);
 			db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 		}
 		db.exec("COMMIT");

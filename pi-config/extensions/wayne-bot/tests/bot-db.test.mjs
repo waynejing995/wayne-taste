@@ -117,7 +117,7 @@ await check("U22/U23: v3 migration is lossless, constrained, sequenced, and atom
 	seed.close();
 	const migrated = openState(root, { write: true });
 	try {
-		strictEqual(migrated.prepare("PRAGMA user_version").get().user_version, 4);
+		strictEqual(migrated.prepare("PRAGMA user_version").get().user_version, SCHEMA_VERSION);
 		deepStrictEqual(migrated.prepare("SELECT id, status, hold, title, source_key FROM board_cards ORDER BY id").all().map((row) => ({ ...row })), [
 			{ id: 2, status: "needs_you", hold: "migrated", title: "waiting card", source_key: "agent:alfred:worker" },
 			{ id: 9, status: "done", hold: null, title: "done card", source_key: null },

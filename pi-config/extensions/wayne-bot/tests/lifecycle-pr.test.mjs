@@ -284,7 +284,7 @@ try {
 		strictEqual(agentCard(store, "closer").status, "done", "unwatching the last open PR of a closing agent closes its card");
 	});
 
-	await check("U12: every new state operation leaves user_version SCHEMA_VERSION on a fresh root and on a v2 fixture DB", async (store, dir) => {
+	await check("U12: every new state operation leaves SCHEMA_VERSION on a fresh root and on a v2 fixture DB", async (store, dir) => {
 		putAgentWatch(store, entryOf("seed"));
 		strictEqual(userVersion(store.root), SCHEMA_VERSION, "a fresh root migrates to SCHEMA_VERSION on the first write");
 		putAgentWatch(store, entryOf("n"));

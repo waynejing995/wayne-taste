@@ -474,7 +474,7 @@ try {
 		}
 	});
 
-	await check("U29: schema and PRAGMA user_version 4 stay identical before and after a daemon run with job, rows, and wake", async () => {
+	await check("U29: schema and PRAGMA user_version stay identical before and after a daemon run with job, rows, and wake", async () => {
 		const storeA = storeForBot(alpha);
 		readJobs(storeA);
 		const snap = () => {
