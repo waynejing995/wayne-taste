@@ -439,7 +439,7 @@ try {
 				'{"name":"worker","mux":"tern","host":"h","pane":"p","goal":"ship it","since":"2026-01-01T00:00:00.000Z"}'
 			);
 			INSERT INTO board_cards (id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key)
-			VALUES (1, 'ship it', 'working', 'alfred', '[]', '[]', '', 'alfred', 't1', 't2', 'work', 'worker', NULL, 'agent:alfred:worker', '2026-01-01T00:00:00.000Z');
+			VALUES (1, 'ship it', 'open', 'alfred', '[]', '[]', '', 'alfred', 't1', 't2', 'work', 'worker', NULL, 'agent:alfred:worker', '2026-01-01T00:00:00.000Z');
 		`);
 		seed.close();
 		const snapshot = () => {

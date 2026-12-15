@@ -537,9 +537,10 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 		// A pre-v3 file has no `source_key` column and no keyed cards, so no card is stale and no owner's card can be live [F1].
 		// A read must not migrate, so the stale-card scan and the PR owners wait for the writer's migration.
 		if (keyed) {
+			const holdCol = Number(db.prepare("PRAGMA user_version").get()?.user_version) < 4 ? "NULL AS hold" : "hold";
 			for (const card of db
 				.prepare(
-					`SELECT id, source_key, owner, status, hold FROM board_cards WHERE (status IN ${LIVE_STATUS_SQL} OR status = 'done') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')`,
+					`SELECT id, source_key, owner, status, ${holdCol} FROM board_cards WHERE (status IN ${LIVE_STATUS_SQL} OR status = 'done') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')`,
 				)
 				.all()) {
 				const key = String(card.source_key);
