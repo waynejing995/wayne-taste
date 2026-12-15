@@ -141,7 +141,7 @@ test("U2: a v3 database reports needsYou false and all other capabilities true; 
 	}
 });
 
-test("U3: missing tables read as empty lists with exit 0; user_version 3 and 4 warn nothing, user_version 5 warns naming v5", () => {
+test("U3: missing tables read as empty lists with exit 0; user_version 3, 4 and 5 warn nothing, user_version 6 warns naming v6", () => {
 	const sb = makeSandbox();
 	try {
 		createBoard(sb.botsDir, { userVersion: 2, omit: ["agent_watches", "cursors", "schedule_state", "board_events"] });
@@ -165,10 +165,15 @@ test("U3: missing tables read as empty lists with exit 0; user_version 3 and 4 w
 		assert.equal(current4.board.schema, 4);
 		assert.equal(current4.warnings.length, 0);
 
-		createBoard(sb.botsDir, { userVersion: 5, kind: true, dismissed: true, needsYou: true });
+		createBoard(sb.botsDir, { userVersion: 5, kind: true, dismissed: true, needsYou: true, wake: true });
+		const current5 = snapshotOf(sb.botsDir);
+		assert.equal(current5.board.schema, 5);
+		assert.equal(current5.warnings.length, 0);
+
+		createBoard(sb.botsDir, { userVersion: 6, kind: true, dismissed: true, needsYou: true, wake: true });
 		const newer = snapshotOf(sb.botsDir);
 		assert.equal(newer.board.state, "ok");
-		assert.equal(newer.warnings.filter((w) => w.scope === "board" && w.text.includes("v5")).length, 1);
+		assert.deepEqual(newer.warnings.filter((w) => w.scope === "board").map((w) => w.text), ["Newer board schema v6 (expected v5)"]);
 	} finally {
 		sb.cleanup();
 	}

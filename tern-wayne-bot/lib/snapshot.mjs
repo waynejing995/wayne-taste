@@ -903,8 +903,8 @@ function readBoard(boardPath, warnings, now) {
 		db.exec("PRAGMA busy_timeout = 2000");
 		schema = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
 		if (schema === 0) return missing(0);
-		if (schema > 4) {
-			warnings.push({ scope: "board", text: `Newer board schema v${schema} (expected v4)` });
+		if (schema > 5) {
+			warnings.push({ scope: "board", text: `Newer board schema v${schema} (expected v5)` });
 		}
 
 		const detected = readSchema(db);
