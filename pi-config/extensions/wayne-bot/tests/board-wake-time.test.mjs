@@ -63,11 +63,23 @@ check("U5: unreadable text, impossible dates, past instant, and both-or-neither 
 	for (const text of ["tomorrow", "+0h", "+2x", "25:00", ""]) {
 		throwsBoard(() => resolveWake({ at: text }, NOW), hint(text));
 	}
-	for (const text of ["2027-02-31 09:00", "2027-12-16 25:00", "2027-12-16 09:60", "2027-02-29T09:00"]) {
+	for (const text of [
+		"2027-02-31 09:00",
+		"2027-12-16 25:00",
+		"2027-12-16 09:60",
+		"2027-02-29T09:00",
+		"2027-02-31T09:00:00Z",
+		"2027-02-31T09:00:00+08:00",
+		"2027-02-29T09:00Z",
+	]) {
 		throwsBoard(() => resolveWake({ at: text }, NOW), hint(text));
 	}
 	deepStrictEqual(resolveWake({ at: "2028-02-29 09:00" }, NOW), {
 		wakeAt: local(2028, 1, 29, 9, 0),
+		wakeCron: null,
+	});
+	deepStrictEqual(resolveWake({ at: "2028-02-29T09:00:00+08:00" }, NOW), {
+		wakeAt: "2028-02-29T01:00:00.000Z",
 		wakeCron: null,
 	});
 	throwsBoard(() => resolveWake({ at: "2020-01-01 00:00" }, NOW), "2020-01-01 00:00 is in the past");

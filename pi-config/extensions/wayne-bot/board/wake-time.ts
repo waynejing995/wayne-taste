@@ -73,9 +73,22 @@ function parseAt(text: string, now: Date): Date {
 		return when;
 	}
 
-	if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(text)) {
-		const iso = new Date(text);
-		if (Number.isFinite(iso.getTime())) return iso;
+	const zonedDateTime = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.exec(text);
+	if (zonedDateTime) {
+		const [year, month, day, hour, minute] = zonedDateTime.slice(1, 6).map(Number);
+		const second = Number(zonedDateTime[6] ?? 0);
+		const calendarDate = new Date(Date.UTC(year, month - 1, day));
+		if (
+			calendarDate.getUTCFullYear() === year &&
+			calendarDate.getUTCMonth() + 1 === month &&
+			calendarDate.getUTCDate() === day &&
+			hour <= 23 &&
+			minute <= 59 &&
+			second <= 59
+		) {
+			const iso = new Date(text);
+			if (Number.isFinite(iso.getTime())) return iso;
+		}
 	}
 
 	throw new BoardError(`can't read '${text}': try +30m, +2h, +1d, 21:30 or 2026-12-16 09:00`);
