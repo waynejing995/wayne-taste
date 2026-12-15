@@ -77,8 +77,8 @@ function remoteCommand(offset: number): string {
 	return `f=$HOME/.wayne/inbox/agent-events.jsonl; mkdir -p "\${f%/*}"; touch "$f"; o=${offset}; [ "$(stat -c %s "$f")" -lt "$o" ] && o=0; echo "#start $o $(stat -c %i "$f")"; exec tail -c +$((o+1)) -F "$f"`;
 }
 
-/** The phase an event puts the session in. `started` keeps the phase unless the session was gone; `hb` (older reporters) and `ended` say none. */
-const PHASE: Record<string, Observed["phase"]> = { working: "working", ask: "asking", "ask-resolved": "working", idle: "idle", result: "idle", ended: "gone" };
+/** The phase an event puts the session in. `started` keeps the phase unless the session was gone; `hb` (older reporters) and `ended` set no phase. */
+const PHASE: Record<string, Observed["phase"]> = { working: "working", ask: "asking", "ask-resolved": "working", idle: "idle", result: "idle" };
 
 export class AgentTailer {
 	private readonly store: InboxStore;
@@ -398,8 +398,6 @@ export class AgentTailer {
 		const turnEnd = ev.type === "result" || ev.type === "idle";
 		const readResult = this.deps.result ?? ((entry: Entry) => resultOf(this.store, entry));
 		// Read before the record's lock is taken: it can wait on ssh. Only use a probed retro flag for the same version.
-		// An ended session is marked gone with the status of its newest RESULT, read as the probe reads it.
-		const last = ev.type === "ended" ? await readResult(first) : undefined;
 		let found;
 		if (turnEnd && ev.result?.version) {
 			const eventResult = ev.result;
@@ -421,7 +419,6 @@ export class AgentTailer {
 				delete next.error;
 				if (ev.type === "idle" && ev.error) next.error = ev.error;
 			}
-			if (ev.type === "ended") tx.markGone(entry.name, entry.since, last?.status);
 			const same = prev?.agent?.session === ev.session ? prev.agent : undefined;
 			next.agent = { pid: ev.pid, session: ev.session, sessionFile: ev.sessionFile ?? same?.sessionFile ?? "", cwd: ev.cwd ?? same?.cwd ?? "" };
 			// The session runs in another pane of its mux now (resumed there): the watch follows it. The reporter names

@@ -9,12 +9,14 @@ import { AgentTailer } from "../agents.ts";
 import { addAgent, readAgents, writeAgents } from "../cli/agents.ts";
 import { InboxError } from "../cli/ledger.ts";
 import { readObserved, updateObserved } from "../cli/observed.ts";
+import { probeAgents } from "../cli/probe.ts";
 import { openStore } from "../cli/store.ts";
 import { getCursor, putCursor } from "../../state/cursors.ts";
 import { openBoard } from "../../state/board.ts";
 import { withWrite } from "../../state/db.ts";
 import { board } from "../../board/cli.ts";
 import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
+import { live as liveRows } from "./rows.mjs";
 
 
 let failed = 0;
@@ -456,7 +458,7 @@ await check("the same RESULT version again is a no-result row, not a second resu
 	f.append(f.event("ended", 3));
 	await f.tailer.poke();
 	deepStrictEqual([...f.rows.keys()], ["agents:one:result:0000000000000001", "agents:one:session:idle:2"], "the same version is seen; the exit is no row");
-	equal(f.observed().one.phase, "gone", "an exit marks the watch gone; the exit makes no row");
+	equal(f.observed().one.phase, "idle", "an exit leaves the phase as it was; the probe is what reports the process gone");
 	f.advance(1000);
 	f.writeRules([f.watched("one", "local", f.since())]);
 	await f.tailer.poke();
@@ -760,17 +762,37 @@ await check("U6: idle with error is needs_you and keeps the error; the next work
 		equal("error" in f.observed().one, false, "a working record has no error");
 	}));
 
-// U20: an ended line marks the watch gone with the newest RESULT status (read through resultOf, injected here); a RESULT done is not gone
-for (const [status, gone] of [["partial", true], ["done", false]]) {
-	await check(`U20: ended after RESULT ${status} ${gone ? "marks" : "does not mark"} the watch gone`, () =>
-		withFixture(async (f) => {
-			await boundWatch(f);
-			f.append(f.event("ended", 1, { ts: new Date().toISOString() }));
-			await f.tailer.poke();
-			equal(agentGone(f.store, "one"), gone, "the gone mark is on the entry");
-			equal(f.observed().one.phase, "gone", "ended sets the phase gone whatever the RESULT");
-		}, { result: async () => ({ version: "v1", status, open: "", file: "", mtime: 0, retro: false }) }));
-}
+// U20: ended is not a lifecycle signal; the probe owns the gone transition when the pane has no agent.
+await check("U20: tailer ended is ignored, then the probe reports the gone row and mark", () =>
+	withFixture(async (f) => {
+		await boundWatch(f);
+		f.append(f.event("idle", 1, { ts: new Date().toISOString(), text: "done" }));
+		await f.tailer.poke();
+		const phase = f.observed().one.phase;
+		f.append(f.event("ended", 2, { ts: new Date().toISOString() }));
+		await f.tailer.poke();
+		equal(agentGone(f.store, "one"), false, "the tailer does not mark a watch gone");
+		equal(f.observed().one.phase, phase, "the tailer does not change the observed phase");
+		fs.writeFileSync(f.rules, YAML.stringify({ agents: { "*": [
+			{ when: { event: "ended", state: "gone" }, action: "notify", tag: "agent-ended" },
+			{ action: "notify", tag: "agent" },
+		] } }));
+		const logs = [];
+		await probeAgents(f.store, {
+			stallMin: 30,
+			digestMin: 30,
+			noDigest: true,
+			log: (line) => logs.push(line),
+			probe: async () => ({ alive: false, agent: "", agent_pid: 0, session: "", cwd: "", state: "", smtime: 0, waiting: false, text: "", rmtime: 0, rfile: "", rhash: "", rstatus: "", ropen_text: "", now: Date.now() / 1000 }),
+		});
+		const gone = liveRows(f.store).find((row) => row.key.startsWith("agents:one:gone:"));
+		ok(gone, "the probe writes a gone row");
+		equal(gone.key, "agents:one:gone:17");
+		equal(gone.tag, "agent-ended");
+		ok(logs.some((line) => line.startsWith("one: ended gone ->")), "the probe event is ended");
+		equal(f.observed().one.phase, "gone", "the probe changes the observed phase");
+		equal(agentGone(f.store, "one"), true, "the probe marks the watch gone");
+	}));
 
 // U8: a repeated result or started (phase and error unchanged) leaves an explicit working card as working
 await check("U8: a repeated result and a started line leave an explicit working card as working", () =>
@@ -820,9 +842,10 @@ await check("U9: a failing projection commits the cursor, leaves the card, logs 
 		equal(agentCardStatus(f.store, "one"), "needs_you", "wb board auto sync repairs the card");
 	}));
 
-await check("U9: a failing gone-mark projection commits cursor and gone mark, leaves the card, and auto sync reopens it", () =>
+await check("U9: a probe's failing gone projection commits the gone mark and auto sync repairs the card", () =>
 	withFixture(async (f) => {
 		await boundWatch(f);
+		fs.writeFileSync(f.rules, YAML.stringify({ agents: { "*": [{ action: "notify", tag: "agent" }] } }));
 		const db = openBoard({ root: f.store.root, busyTimeoutMs: 5000, create: false });
 		db.exec("CREATE TRIGGER fail_phase_card BEFORE UPDATE OF status ON board_cards BEGIN SELECT RAISE(ABORT, 'card write refused'); END");
 		db.close();
@@ -830,12 +853,14 @@ await check("U9: a failing gone-mark projection commits cursor and gone mark, le
 		const orig = console.error;
 		console.error = (...a) => logged.push(a.map(String).join(" "));
 		try {
-			f.append(f.event("ended", 1, { ts: new Date().toISOString() }));
-			await f.tailer.poke();
+			await probeAgents(f.store, {
+				stallMin: 30, digestMin: 30, noDigest: true,
+				probe: async () => ({ alive: false, agent: "", agent_pid: 0, session: "", cwd: "", state: "", smtime: 0, waiting: false, text: "", rmtime: 0, rfile: "", rhash: "", rstatus: "", ropen_text: "", now: Date.now() / 1000 }),
+			});
 		} finally {
 			console.error = orig;
 		}
-		equal(f.observed().one.phase, "gone", "the cursor committed gone");
+		equal(f.observed().one.phase, "gone", "the probe committed gone");
 		equal(agentGone(f.store, "one"), true, "the gone mark committed");
 		equal(agentCardStatus(f.store, "one"), "working", "the card is unchanged");
 		ok(logged.some((l) => l.includes("wayne-bot: auto card agent") && l.includes("failed")), logged.join("\n"));
