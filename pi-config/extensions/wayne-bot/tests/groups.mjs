@@ -85,6 +85,7 @@ export const groups = [
 	{ label: "board smoke", script: join(root, "tests", "board-smoke.test.mjs"), local: true, isolated: true },
 	{ label: "board auto", script: join(root, "tests", "board-auto.test.mjs"), local: false, isolated: true },
 	{ label: "board auto prop", script: join(root, "tests", "board-auto.prop.test.mjs"), local: false, isolated: true },
+	{ label: "board needs you prop", script: join(root, "tests", "board-needs-you.prop.test.mjs"), local: false, isolated: true },
 	{ label: "board auto rows", script: join(root, "tests", "board-auto-rows.test.mjs"), local: false, isolated: true },
 	{ label: "board auto agents", script: join(root, "tests", "board-auto-agents.test.mjs"), local: false, isolated: true },
 	{ label: "board bind", script: join(root, "tests", "board-bind.test.mjs"), local: false, isolated: true },
