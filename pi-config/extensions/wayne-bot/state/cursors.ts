@@ -4,6 +4,7 @@
  */
 import { validateGithubCursor } from "../inbox/cli/github/cursor.ts";
 import { InboxError, stamp } from "../inbox/cli/ledger.ts";
+import type { SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotWrite } from "./db.ts";
 import { parseLegacyJson, readKind, readLegacyFile, registerKind, type KindSpec } from "./legacy-import.ts";
@@ -73,15 +74,15 @@ export function getCursor<T>(store: InboxStore, name: CursorName): T | undefined
 	});
 }
 
+/** Stores `value` as JSON for `(bot, name)` inside the caller's write transaction. */
+export function putCursorTx<T>(db: SqliteDb, bot: string, name: CursorName, value: T, now = stamp(new Date(), true)): void {
+	db.prepare(
+		"INSERT INTO cursors (bot_slug, name, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(bot_slug, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+	).run(bot, name, JSON.stringify(value), now);
+}
+
 /** Stores `value` as JSON for this bot's `name` cursor in one write transaction. */
 export function putCursor<T>(store: InboxStore, name: CursorName, value: T): void {
-	const json = JSON.stringify(value);
 	const now = stamp(new Date(), true);
-	inboxErrors(() =>
-		withBotWrite(store, (db) => {
-			db.prepare(
-				"INSERT INTO cursors (bot_slug, name, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(bot_slug, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-			).run(store.slug, name, json, now);
-		}),
-	);
+	inboxErrors(() => withBotWrite(store, (db) => putCursorTx(db, store.slug, name, value, now)));
 }

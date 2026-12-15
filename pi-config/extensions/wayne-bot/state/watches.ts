@@ -149,6 +149,11 @@ function readAgentEntry(db: SqliteDb, bot: string, name: string): AgentEntry | u
 	return row === undefined ? undefined : (JSON.parse(String(row.body)) as AgentEntry);
 }
 
+/** The `since` stamp of `(bot, name)` inside the caller's transaction, or `undefined` when absent. */
+export function agentWatchSince(db: SqliteDb, bot: string, name: string): string | undefined {
+	return readAgentEntry(db, bot, name)?.since;
+}
+
 /**
  * Mark a watched session gone (without RESULT `done`) inside the caller's transaction: when the stored entry
  * `(name, since)` exists, is not `closing`, has no `gone` mark, and `resultStatus !== "done"`, sets

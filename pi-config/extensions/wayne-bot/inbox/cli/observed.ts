@@ -10,12 +10,11 @@ import * as fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { projectAgentCard } from "../../state/auto-cards.ts";
 import { withCardSavepoint } from "../../state/board.ts";
-import { getCursor } from "../../state/cursors.ts";
+import { getCursor, putCursorTx } from "../../state/cursors.ts";
 import { inboxErrors, signalChange, withBotWrite } from "../../state/db.ts";
 import { ensureBotImported } from "../../state/legacy-import.ts";
-import { markGoneTx } from "../../state/watches.ts";
-import type { SqliteDb } from "./sqlite.ts";
-import { InboxError, stamp } from "./ledger.ts";
+import { agentWatchSince, markGoneTx } from "../../state/watches.ts";
+import { InboxError } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 
 export type Phase = "working" | "asking" | "idle" | "gone";
@@ -73,12 +72,6 @@ function recordChanged(prev: Seen | undefined, next: Observed, since: string | u
 	return Number.isFinite(sinceMs) && next.at >= sinceMs && prev.at < sinceMs;
 }
 
-/** The `since` of a watch's entry, read inside the caller's transaction. */
-function sinceOf(db: SqliteDb, bot: string, name: string): string | undefined {
-	const row = db.prepare("SELECT body FROM agent_watches WHERE bot_slug = ? AND name = ?").get(bot, name);
-	return row === undefined ? undefined : (JSON.parse(String(row.body)) as { since?: string }).since;
-}
-
 /**
  * The one commit of a record change, in one `BEGIN IMMEDIATE`: the cursor, the queued gone marks, and the projection of
  * every watch whose record changed or was gone-marked. Each projection runs in its own savepoint, so a failed card write
@@ -88,16 +81,14 @@ function commitObserved(store: InboxStore, state: ObservedFile, before: Map<stri
 	const bot = store.slug;
 	inboxErrors(() =>
 		withBotWrite(store, (db) => {
-			db.prepare(
-				"INSERT INTO cursors (bot_slug, name, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(bot_slug, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-			).run(bot, "observed", JSON.stringify(state), stamp(new Date(), true));
+			putCursorTx(db, bot, "observed", state);
 			const goneNames = new Set<string>();
 			for (const g of gone) {
 				markGoneTx(db, bot, g.name, g.since, g.resultStatus);
 				goneNames.add(g.name);
 			}
 			for (const [name, watch] of Object.entries(state.watches)) {
-				if (!goneNames.has(name) && !recordChanged(before.get(name), watch, sinceOf(db, bot, name))) continue;
+				if (!goneNames.has(name) && !recordChanged(before.get(name), watch, agentWatchSince(db, bot, name))) continue;
 				withCardSavepoint(db, `agent-phase ${name}`, () => projectAgentCard(db, bot, name, watch));
 			}
 		}),
