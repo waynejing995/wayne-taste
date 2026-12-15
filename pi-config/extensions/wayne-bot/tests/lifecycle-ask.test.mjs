@@ -28,7 +28,7 @@ const { putCursor } = await jiti.import("../state/cursors.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { rowCardSpec, reconcileAutoCards } = await jiti.import("../state/auto-cards.ts");
 const { openBoard, listCards, pendingWakes, showCard, updateCard } = await jiti.import("../state/board.ts");
-const { putAgentWatch } = await jiti.import("../state/watches.ts");
+const { putAgentWatch, removeAgentWatch } = await jiti.import("../state/watches.ts");
 
 const RULES = [
 	"github:",
@@ -232,6 +232,31 @@ try {
 		strictEqual(minted.kind, "decision");
 		strictEqual(minted.status, "needs_you");
 		strictEqual(minted.hold, "rule");
+	});
+
+	await check("R16: archiving the last ask of an agent whose watch was removed releases its rule hold and re-projects the card", async (store) => {
+		const since = "2026-12-15 08:00:00";
+		putAgentWatch(store, { name: "feat-y", mux: "tern", host: "local", pane: "1", goal: "feat-y work", since });
+		putCursor(store, "observed", { watches: { "feat-y": { phase: "idle", at: Date.parse(since) + 1000, by: "event" } } });
+		const id = recordAgentRow(store, {
+			source: "agents",
+			place: "feat-y",
+			key: "agents:feat-y:s1:idle:1",
+			subject: "agent feat-y",
+			fields: ["event=idle", "state=no-result"],
+			note: "turn ended with no new RESULT. Last output: Q1",
+		}).split(" ")[1];
+		await inbox(["done", id, "--verdict", "waiting-user", "--note", "Question 1?"], store);
+		strictEqual(cardsOf(store)[0].status, "needs_you");
+		strictEqual(cardsOf(store)[0].hold, "rule");
+
+		ok(removeAgentWatch(store, "feat-y"), "the watch is removed");
+		strictEqual(cardsOf(store)[0].status, "needs_you", "removing the watch keeps the held card");
+		strictEqual(cardsOf(store)[0].hold, "rule", "removing the watch keeps the rule hold");
+
+		await inbox(["done", id, "--verdict", "nothing-pending", "--note", "answered 1"], store);
+		strictEqual(cardsOf(store)[0].hold, null, "archiving the last ask releases the rule hold");
+		strictEqual(cardsOf(store)[0].status, "done", "no PR and an absent watch: the card moves off needs_you to done");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

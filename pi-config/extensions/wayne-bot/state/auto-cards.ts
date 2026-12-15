@@ -300,17 +300,24 @@ export function keptCardStatus(
 }
 
 /**
- * The watched agent name a row belongs to, resolved from the ledger's `agents:<name>:` key prefix
- * (matching the longest watched name of `bot` when names contain `:`).
+ * The agent name a row belongs to, resolved from the ledger's `agents:<name>:` key prefix (matching the longest
+ * candidate name when names contain `:`). Candidates are the watched names of `bot`; `persisted` adds the names
+ * of its bound cards (`agent_name` or `agent:<bot>:<name>` key), so a row still resolves after its watch is removed [R16].
  */
-export function rowAgent(db: TxDb, bot: string, row: Row): string | undefined {
+export function rowAgent(db: TxDb, bot: string, row: Row, opts: { persisted?: boolean } = {}): string | undefined {
 	if (row.source !== "agents" || !row.key?.startsWith("agents:")) return undefined;
-	const names = db
-		.prepare("SELECT name FROM agent_watches WHERE bot_slug = ?")
-		.all(bot)
-		.map((r) => String(r.name))
-		.sort((a, b) => b.length - a.length);
-	for (const name of names) {
+	const names = new Set(db.prepare("SELECT name FROM agent_watches WHERE bot_slug = ?").all(bot).map((r) => String(r.name)));
+	if (opts.persisted) {
+		const prefix = agentKey(bot, "");
+		for (const r of db
+			.prepare("SELECT agent_name, source_key FROM board_cards WHERE owner = ? AND (agent_name IS NOT NULL OR source_key LIKE ?)")
+			.all(bot, `${prefix}%`)) {
+			if (r.agent_name !== null) names.add(String(r.agent_name));
+			if (r.source_key !== null && String(r.source_key).startsWith(prefix)) names.add(String(r.source_key).slice(prefix.length));
+		}
+	}
+	const sorted = [...names].sort((a, b) => b.length - a.length);
+	for (const name of sorted) {
 		if (row.key.startsWith(`agents:${name}:`)) return name;
 	}
 	return undefined;
@@ -351,12 +358,12 @@ function readBotObserved(db: TxDb, bot: string): Record<string, Observed> {
  */
 export function releaseAgentAsk(db: SqliteDb, bot: string, row: Row): void {
 	if (row.tag !== "ask-wayne") return;
-	const agent = rowAgent(db, bot, row);
+	const agent = rowAgent(db, bot, row, { persisted: true });
 	if (!agent) return;
 	for (const r of db.prepare("SELECT source, key, tag, subject, link, note FROM inbox_rows WHERE bot_slug = ? AND archived = 0 AND tag = 'ask-wayne'").all(bot)) {
 		const liveRow: Row = { source: String(r.source), key: String(r.key), tag: String(r.tag), subject: String(r.subject), link: String(r.link), note: String(r.note) };
 		if (isSessionAsk(liveRow) && !isConverted(liveRow)) continue;
-		if (rowAgent(db, bot, liveRow) === agent) return;
+		if (rowAgent(db, bot, liveRow, { persisted: true }) === agent) return;
 	}
 	const card = agentCardFor(db, bot, agent);
 	if (!card || card.hold !== "rule") return;
