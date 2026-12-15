@@ -159,8 +159,8 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 	// The row's card, in a savepoint: a card failure rolls back alone and the row write still commits [D6].
 	const openCard = (id: string, row: Row, card?: Pick<AutoCardSpec, "kind" | "status">) => {
 		if (!card && row.tag === "ask-wayne") {
-			const folded = withCardSavepoint(db, "row-fold", () => foldAgentAsk(db, slug, id, row));
-			if (folded !== undefined) return;
+			const folded = withCardSavepoint(db, "row-fold", () => foldAgentAsk(db, slug, id, row) ?? null);
+			if (folded !== null) return;
 		}
 		const spec = rowCardSpec(slug, id, row, card);
 		if (spec) withCardSavepoint(db, "row", () => upsertAutoCard(db, slug, spec));

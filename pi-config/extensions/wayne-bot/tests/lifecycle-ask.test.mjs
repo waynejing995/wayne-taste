@@ -258,6 +258,50 @@ try {
 		strictEqual(cardsOf(store)[0].hold, null, "archiving the last ask releases the rule hold");
 		strictEqual(cardsOf(store)[0].status, "done", "no PR and an absent watch: the card moves off needs_you to done");
 	});
+
+	/** A watched agent `feat-z` whose bound card is live, and one no-result row of it ready to convert. */
+	const watchedNoResult = (store) => {
+		const since = "2026-12-15 08:00:00";
+		putAgentWatch(store, { name: "feat-z", mux: "tern", host: "local", pane: "1", goal: "feat-z work", since });
+		putCursor(store, "observed", { watches: { "feat-z": { phase: "idle", at: Date.parse(since) + 1000, by: "event" } } });
+		return recordAgentRow(store, {
+			source: "agents",
+			place: "feat-z",
+			key: "agents:feat-z:s1:idle:1",
+			subject: "agent feat-z",
+			fields: ["event=idle", "state=no-result"],
+			note: "turn ended with no new RESULT. Last output: Q1",
+		}).split(" ")[1];
+	};
+
+	await check("control: a watched agent's waiting-user conversion folds into its bound card when nothing fails", async (store) => {
+		const id = watchedNoResult(store);
+		await inbox(["done", id, "--verdict", "waiting-user", "--note", "Question 1?"], store);
+		strictEqual(cardsOf(store).filter((c) => c.sourceKey?.startsWith("inbox-row:")).length, 0, "no row card minted");
+		strictEqual(cardsOf(store)[0].hold, "rule", "the bound card is held by the fold");
+	});
+
+	await check("R-fold: a fold that throws mints no inbox-row card; the row stays ask-wayne and the failure is logged", async (store) => {
+		const id = watchedNoResult(store);
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+		try {
+			db.exec("CREATE TRIGGER fold_boom BEFORE UPDATE OF hold ON board_cards WHEN NEW.hold IS NOT NULL BEGIN SELECT RAISE(ABORT, 'boom'); END");
+		} finally {
+			db.close();
+		}
+		const logged = [];
+		const realError = console.error;
+		console.error = (...args) => logged.push(args.join(" "));
+		try {
+			await inbox(["done", id, "--verdict", "waiting-user", "--note", "Question 1?"], store);
+		} finally {
+			console.error = realError;
+		}
+		strictEqual(live(store).find((r) => r.id === id).tag, "ask-wayne", "the row conversion is committed");
+		ok(logged.some((line) => line.includes("auto card row-fold failed")), `logged: ${JSON.stringify(logged)}`);
+		deepStrictEqual(cardsOf(store).filter((c) => c.sourceKey === `inbox-row:alfred:${id}`), [], "no inbox-row card is minted");
+		strictEqual(cardsOf(store)[0].hold, null, "the rolled-back fold leaves the bound card unheld");
+	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }
