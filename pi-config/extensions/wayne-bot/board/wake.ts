@@ -6,6 +6,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import type { BellReply } from "./bell.ts";
+import { localStamp } from "./wake-time.ts";
 import { markDelivered, pendingWakes, type PendingWake } from "../state/board.ts";
 
 export type WakeSend = (
@@ -15,12 +16,15 @@ export type WakeSend = (
 
 const COMMENT_LIMIT = 1500;
 
+function clipText(body: string, cardId: number): string {
+	if (body.length <= COMMENT_LIMIT) return body;
+	return `${body.slice(0, COMMENT_LIMIT)}… (wb board show ${cardId} for the rest)`;
+}
+
 function commentText(row: PendingWake): string {
 	const comment = row.comment;
 	if (comment === null) throw new Error(`comment event ${row.eventId} has no comment row`);
-	const body = comment.body;
-	if (body.length <= COMMENT_LIMIT) return body;
-	return `${body.slice(0, COMMENT_LIMIT)}… (wb board show ${row.cardId} for the rest)`;
+	return clipText(comment.body, row.cardId);
 }
 
 function describe(row: PendingWake): string {
@@ -39,6 +43,14 @@ function describe(row: PendingWake): string {
 		}
 		case "comment":
 			return `${row.actor} commented: "${commentText(row)}"`;
+		case "scheduled_wake": {
+			const due = localStamp(payload.due as string);
+			const today = localStamp(new Date().toISOString()).slice(0, 10);
+			const when = due.slice(0, 10) === today ? due.slice(11) : due;
+			const cron = payload.cron as string | null;
+			const note = payload.note as string | null;
+			return `scheduled wake (due ${when}${cron ? `, cron ${cron}` : ""})${note ? `: "${clipText(note, row.cardId)}"` : ""}`;
+		}
 		default:
 			return `event ${row.kind} by ${row.actor}`;
 	}

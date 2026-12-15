@@ -37,7 +37,9 @@ const { configureHome, syncHome, homeBot, homeError, refresh, onAgentEnd, releas
 const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { ringBell, listenBell } = await jiti.import("../board/bell.ts");
-const { openBoard, createCard, updateCard, addComment, pendingWakes } = await jiti.import("../state/board.ts");
+const { renderWake } = await jiti.import("../board/wake.ts");
+const { localStamp } = await jiti.import("../board/wake-time.ts");
+const { openBoard, createCard, updateCard, addComment, pendingWakes, fireDueCardWakes } = await jiti.import("../state/board.ts");
 const { listOwners } = await jiti.import("pi-ext-m365/lease");
 
 const BOTS = new Set(["alfred", "trace-dev"]);
@@ -456,6 +458,63 @@ try {
 		} finally {
 			db.close();
 			releaseHome();
+		}
+	});
+
+	await check("U19: renderWake formats scheduled_wake rows with due time, optional cron, optional clipped note, and date when not today", async () => {
+		reset();
+		const db = writer();
+		try {
+			const now = new Date();
+			const todayDue = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 5);
+			const yesterdayDue = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 14, 30);
+			const fireAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59);
+			const todayHHMM = localStamp(todayDue.toISOString()).slice(11);
+			const yesterdayStamp = localStamp(yesterdayDue.toISOString());
+
+			const c1 = createCard(db, BOTS, "alfred", {
+				title: "Health",
+				owner: "alfred",
+				wake: { set: { wakeAt: todayDue.toISOString(), wakeCron: null }, note: "check prod /health" },
+			}).result.id;
+			const c2 = createCard(db, BOTS, "alfred", { title: "Bare", owner: "alfred" }).result.id;
+			updateCard(db, BOTS, "alfred", c2, {
+				wake: { set: { wakeAt: todayDue.toISOString(), wakeCron: null } },
+			});
+			const c3 = createCard(db, BOTS, "alfred", {
+				title: "Nightly",
+				owner: "alfred",
+				wake: { set: { wakeAt: todayDue.toISOString(), wakeCron: "0 9 * * 1-5" }, note: "nightly CI" },
+			}).result.id;
+			const c4 = createCard(db, BOTS, "alfred", {
+				title: "Yesterday",
+				owner: "alfred",
+				wake: { set: { wakeAt: yesterdayDue.toISOString(), wakeCron: null }, note: "missed yesterday" },
+			}).result.id;
+			const longNote = "x".repeat(1600);
+			const c5 = createCard(db, BOTS, "alfred", {
+				title: "Long",
+				owner: "alfred",
+				wake: { set: { wakeAt: todayDue.toISOString(), wakeCron: null }, note: longNote },
+			}).result.id;
+
+			const res = fireDueCardWakes(db, fireAt, (_cron, after) => new Date(after.getTime() + 86_400_000), null);
+			strictEqual(res.fired.length, 5, JSON.stringify(res));
+			strictEqual(res.failed.length, 0, JSON.stringify(res));
+
+			const rows = pendingWakes(db, "alfred");
+			strictEqual(rows.length, 5);
+			const text = renderWake(rows);
+			const lines = text.split("\n");
+			strictEqual(lines[0], "Board: 5 updates for alfred");
+			strictEqual(lines[1], `#${c4} [open] "Yesterday" (owner alfred): scheduled wake (due ${yesterdayStamp}): "missed yesterday"`);
+			strictEqual(lines[2], `#${c1} [open] "Health" (owner alfred): scheduled wake (due ${todayHHMM}): "check prod /health"`);
+			strictEqual(lines[3], `#${c2} [open] "Bare" (owner alfred): scheduled wake (due ${todayHHMM})`);
+			strictEqual(lines[4], `#${c3} [open] "Nightly" (owner alfred): scheduled wake (due ${todayHHMM}, cron 0 9 * * 1-5): "nightly CI"`);
+			strictEqual(lines[5], `#${c5} [open] "Long" (owner alfred): scheduled wake (due ${todayHHMM}): "${"x".repeat(1500)}… (wb board show ${c5} for the rest)"`);
+			strictEqual(lines[6], `Read: wb board show ${c4}, ${c1}, ${c2}, ${c3}, ${c5} · Reply: wb board comment ${c4}, ${c1}, ${c2}, ${c3}, ${c5} · Change: wb board update ${c4}, ${c1}, ${c2}, ${c3}, ${c5}`);
+		} finally {
+			db.close();
 		}
 	});
 } finally {
