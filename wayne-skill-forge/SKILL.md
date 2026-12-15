@@ -165,7 +165,7 @@ Use the same model, reasoning effort, tools, task, and input artifacts on both s
 
 Start from the archetype template. Write the discovery metadata first. Then write only the core workflow or judgment. Put conditional detail in resources. Use direct, conclusion-first language. Do not copy persona blocks or global invariant blocks. If the skill has a Flowchart, expand its node IDs and do not duplicate its sequence. Complete the requirement coverage map before you cut anything.
 
-Before you draft or revise skill prose, read [instruction prose](references/instruction-prose.md). Follow its rules for each sentence by function: instruction or rationale. The rules adapt ASD-STE100 sentence rules to skill prose.
+Before you draft or revise skill prose, read [instruction prose](references/instruction-prose.md). Follow its rules for each sentence by function: instruction or rationale. The rules adapt ASD-STE100 sentence rules to skill prose. The validator in E lints the sentence form of `SKILL.md` and of every reference.
 
 Before you declare the draft done, extend the coverage map into a resource placement decision. Name the owner of every piece of detail material: the body, a one-level reference in `references/`, a script in `scripts/`, or a template in `templates/`.
 
@@ -175,14 +175,21 @@ This rule prevents a real default failure. The forge states the pressure to cut 
 
 For any proposed runtime schema or validator, name the non-AI consumer that parses it and the failure that it prevents. If the next consumer is an agent that reads Markdown, reject the mechanism. Use source-grounded AI review and behavioral eval instead. Regex, headings, keywords, counts, templates, and similarity may be evaluator observations. They never become a prose correctness gate by themselves.
 
-### E. Validate loader metadata and formatting
+### E. Validate loader metadata, prose form, and formatting
 
 ```bash
 uv run <wayne-skill-forge-dir>/scripts/validate_skill.py <skill-directory>
 npx prettier --check <skill-directory>
 ```
 
-The validator checks only the loader-level metadata that the official skill creator expects. It does not judge Markdown organization, Flowchart style, prose, or behavior. Run every bundled operational script on its real job. Check each result against that job. If the environment prevents execution, report the proof as incomplete.
+The validator does two checks:
+
+- It checks the loader-level metadata that the official skill creator expects.
+- It lints the sentence form of `SKILL.md` and of every file under `references/`. The [instruction prose](references/instruction-prose.md) reference owns the lint rules, the files that the lint skips, and the pass condition.
+
+The validator does not judge Markdown organization, Flowchart style, the meaning of the prose, or behavior. A clean lint shows that the sentences are short and plain. It does not show that the sentences are correct.
+
+Run every bundled operational script on its real job. Check each result against that job. If the environment prevents execution, report the proof as incomplete.
 
 `prettier --check` enforces the `.prettierrc` of the repository: one line for each paragraph and no hard wrapping. If the check fails, fix it with `--write`, not by hand. Hard-wrapped prose is the default that an LLM writes, and nobody chose it here. With hard wrapping, a one-word change reflows a whole paragraph, and one sentence spans three edit anchors.
 
@@ -218,7 +225,7 @@ Show the files and the eval result in plain Chinese. Write only after approval. 
 - Do not claim that a bundled script passes when you only inspected it.
 - Do not call loader validity or template agreement proof of intent fidelity.
 - Do not let a lexical rule decide prose meaning. An added AI judge does not make a semantic-proxy regex a runtime gate. The eval may report the regex result only as reviewer input.
-- Keep mechanical validation only where an actual non-AI consumer requires it.
+- Keep mechanical validation only where an actual non-AI consumer requires it. The prose lint in E is the one exception. It gates sentence form and never meaning.
 - Do not auto-forge every repeated prompt. If an existing owner can take the rule, extend that owner.
 - Do not ship a skill that inlines long branch-conditional material without a placement decision. Pressure for leanness makes this failure the default, not an unlikely case.
 - Do not hardcode volatile source line numbers or copy live source enums/code blocks into a skill or its references; anchor to module or file paths plus stable symbol, event, or key names so the agent resolves live code at runtime.

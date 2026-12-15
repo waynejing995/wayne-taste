@@ -3,12 +3,14 @@
 # requires-python = ">=3.11"
 # dependencies = ["click>=8.1", "pyyaml>=6.0"]
 # ///
-"""Validate only the loader-level Wayne skill contract."""
+"""Validate the loader-level Wayne skill contract and lint the sentence form of skill prose."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import click
@@ -18,6 +20,9 @@ import yaml
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n(.*)\Z", re.DOTALL)
 ALLOWED_FRONTMATTER = {"name", "description", "license", "allowed-tools", "metadata"}
+# ste_lint.py reports these as hard findings. They need a reader's judgment in a Wayne
+# skill: `verify` and `check`, or `modify` and `change`, name different things there.
+PROSE_REVIEW_ONLY_RULES = {"synonym-rotation"}
 
 
 def finding(code: str, message: str) -> dict[str, str]:
@@ -105,17 +110,99 @@ def validate(skill_dir: Path) -> tuple[list[dict[str, str]], dict[str, int]]:
     return findings, metrics
 
 
+def _load_ste_lint():
+    """Import the vendored linter by path, so that importing this module needs no sys.path setup."""
+
+    spec = importlib.util.spec_from_file_location("ste_lint", Path(__file__).with_name("ste_lint.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _prose_files(skill_dir: Path) -> list[Path]:
+    """SKILL.md and every reference. Templates and examples show output shapes, so they stay unlinted."""
+
+    files = [skill_dir / "SKILL.md"] if (skill_dir / "SKILL.md").is_file() else []
+    references = skill_dir / "references"
+    if references.is_dir():
+        files += sorted(references.rglob("*.md"))
+    return files
+
+
+def _gated(ste_lint, text: str, name: str) -> list[dict]:
+    # The frontmatter holds quoted trigger phrases. Blank it and keep the line numbers.
+    match = FRONTMATTER_RE.match(text)
+    if match:
+        body_start = len(text) - len(match.group(2))
+        text = "\n" * text[:body_start].count("\n") + text[body_start:]
+    found, _ = ste_lint.lint(text, filename=name)
+    return [
+        item
+        for item in found
+        if item["level"] == "advisory-free" and item["rule"] not in PROSE_REVIEW_ONLY_RULES
+    ]
+
+
+def _text_at(path: Path, revision: str) -> str | None:
+    """The file content at REVISION, or None when the file is new or not in a git repository."""
+
+    def git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(path.parent), *args], capture_output=True, text=True)
+
+    prefix = git("rev-parse", "--show-prefix")
+    if prefix.returncode != 0:
+        return None
+    shown = git("show", f"{revision}:{prefix.stdout.strip()}{path.name}")
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def lint_prose(skill_dir: Path, base: str) -> list[dict]:
+    """Lint sentence form. One row per file: its findings now and its finding count at BASE.
+
+    A file fails when it has more findings than at BASE. A new file has a base count of 0.
+    """
+
+    ste_lint = _load_ste_lint()
+    rows = []
+    for path in _prose_files(skill_dir):
+        name = path.relative_to(skill_dir).as_posix()
+        findings = _gated(ste_lint, path.read_text(encoding="utf-8"), name)
+        base_text = _text_at(path, base)
+        base_count = 0 if base_text is None else len(_gated(ste_lint, base_text, name))
+        rows.append(
+            {
+                "file": name,
+                "findings": findings,
+                "base_count": base_count,
+                "failed": len(findings) > base_count,
+            }
+        )
+    return rows
+
+
 @click.command()
 @click.argument("skill_directory", type=click.Path(path_type=Path, exists=True, file_okay=False))
 @click.option("--json-output", is_flag=True, help="Emit machine-readable JSON.")
-def main(skill_directory: Path, json_output: bool) -> None:
-    """Validate SKILL_DIRECTORY metadata required by the skill loader."""
+@click.option(
+    "--prose-base",
+    default="HEAD",
+    show_default=True,
+    help="Git revision that a file must not exceed in prose findings.",
+)
+@click.option("--all-prose", is_flag=True, help="Also list prose findings in files that pass.")
+def main(skill_directory: Path, json_output: bool, prose_base: str, all_prose: bool) -> None:
+    """Validate SKILL_DIRECTORY loader metadata, and lint SKILL.md and references/ prose."""
 
-    findings, metrics = validate(skill_directory.resolve())
+    skill_dir = skill_directory.resolve()
+    findings, metrics = validate(skill_dir)
+    prose = lint_prose(skill_dir, prose_base)
+    failed = [row for row in prose if row["failed"]]
+    metrics["prose_findings"] = sum(len(row["findings"]) for row in prose)
+    metrics["prose_files_failed"] = len(failed)
     if json_output:
         print(
             json.dumps(
-                {"metrics": metrics, "findings": findings},
+                {"metrics": metrics, "findings": findings, "prose": prose},
                 indent=2,
                 ensure_ascii=False,
             )
@@ -124,11 +211,23 @@ def main(skill_directory: Path, json_output: bool) -> None:
         print(
             f"{skill_directory}: {metrics['errors']} error(s), 0 warning(s); "
             f"{metrics['description_chars']} description chars, "
-            f"{metrics['lines']} lines, {metrics['words']} words"
+            f"{metrics['lines']} lines, {metrics['words']} words; "
+            f"prose: {metrics['prose_findings']} finding(s) in {len(prose)} file(s), "
+            f"{len(failed)} file(s) failed"
         )
         for item in findings:
             print(f"[ERROR] {item['code']}: {item['message']}")
-    if findings:
+        for row in prose:
+            if not (row["failed"] or (all_prose and row["findings"])):
+                continue
+            label = "ERROR" if row["failed"] else "NOTE"
+            print(
+                f"[{label}] prose: {row['file']} has {len(row['findings'])} finding(s), "
+                f"{row['base_count']} at {prose_base}"
+            )
+            for item in row["findings"]:
+                print(f"  {row['file']}:{item['line']}:{item['col']} {item['rule']}: {item['message']}")
+    if findings or failed:
         raise SystemExit(1)
 
 

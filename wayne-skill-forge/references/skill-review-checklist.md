@@ -43,6 +43,7 @@ Use this for a deep review after loader metadata validation. Report findings by 
 - **major** — no fact is duplicated between body, reference, template, or sibling skill.
 - **minor** — a reference past the table's TOC threshold has a table of contents.
 - **minor** — `prettier --check` passes: prose is one line per paragraph, not hard-wrapped.
+- **major** — the prose lint of `validate_skill.py` passes for `SKILL.md` and for every reference.
 
 ## 4. Archetype fit
 
