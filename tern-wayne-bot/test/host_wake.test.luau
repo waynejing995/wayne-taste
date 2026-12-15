@@ -303,5 +303,51 @@ assert(def.key(u27, { name = "w" }, u27Rec.cx) == false, "U27 w without caps.wak
 u27View = def.view(u27, u27Rec.cx)
 assert(roleNode(u27View.layer, "twb.wake") == nil, "U27 no wake row without caps.wake")
 assert(u27ListItem(u27View, 42).p.detail == "@atlas", "U27 no badge when unarmed: " .. tostring(u27ListItem(u27View, 42).p.detail))
+
+-- T3: Esc closes the editor first, then the drawer.
+u27Reader.opts.stdout(u27Snap({ u27Open() }))
+if not u27.drawer then
+	assert(def.key(u27, { name = "enter" }, u27Rec.cx) == true, "T3 open drawer")
+end
+def.event(u27, { ev = "action", act = "wake-edit" }, u27Rec.cx)
+assert(def.key(u27, { name = "escape" }, u27Rec.cx) == true, "T3 first Esc handled")
+assert(u27.wakeEdit == nil and u27.drawer == true, "T3 first Esc closes only editor")
+assert(def.key(u27, { name = "escape" }, u27Rec.cx) == true, "T3 second Esc handled")
+assert(u27.wakeEdit == nil and u27.drawer == false, "T3 second Esc closes drawer")
+print("PASS T3 Esc closes editor then drawer")
+
+-- T2: snapshots that make the card no longer wake-capable clear the live editor.
+for _, closedStatus in { "done", "dismissed" } do
+	local openCard = u27Open()
+	u27Reader.opts.stdout(u27Snap({ openCard }))
+	if not u27.drawer then
+		assert(def.key(u27, { name = "enter" }, u27Rec.cx) == true, "T2 open drawer for " .. closedStatus)
+	end
+	def.event(u27, { ev = "action", act = "wake-edit" }, u27Rec.cx)
+	openCard.status = closedStatus
+	u27Reader.opts.stdout(u27Snap({ openCard }))
+	assert(u27.wakeEdit == nil, "T2 " .. closedStatus .. " snapshot clears wake editor")
+	u27View = def.view(u27, u27Rec.cx)
+	assert(not deepHas(u27View.dock, "Tab next · Enter save · Esc cancel"), "T2 " .. closedStatus .. " snapshot restores non-editor legend")
+	local t2Runs = #fake.runs
+	def.key(u27, { name = "enter" }, u27Rec.cx)
+	assert(#fake.runs == t2Runs, "T2 " .. closedStatus .. " Enter does not run board update")
+end
+
+-- T1: closing the drawer also closes the wake editor and returns keys to the list.
+u27Reader.opts.stdout(u27Snap({ u27Open() }))
+if not u27.drawer then
+	assert(def.key(u27, { name = "enter" }, u27Rec.cx) == true, "T1 open drawer")
+end
+def.event(u27, { ev = "action", act = "wake-edit" }, u27Rec.cx)
+def.event(u27, { ev = "change", id = "layer.drawer.wake.when", value = "+2h" }, u27Rec.cx)
+def.event(u27, { ev = "action", act = "close" }, u27Rec.cx)
+assert(u27.wakeEdit == nil, "T1 close action clears wake editor")
+u27View = def.view(u27, u27Rec.cx)
+assert(not deepHas(u27View.dock, "Tab next · Enter save · Esc cancel"), "T1 close action restores list legend")
+local t1Runs = #fake.runs
+assert(def.key(u27, { name = "enter" }, u27Rec.cx) == true, "T1 list handles Enter")
+assert(#fake.runs == t1Runs, "T1 list Enter does not run board update")
+
 fake.fire("unload")
 print("PASS U27 list badge, drawer wake row, editor and busy lock")

@@ -1377,6 +1377,11 @@ local function wakeCapable(snap: model.Snapshot, card: model.Card): boolean
 	return card.status ~= "done" and card.status ~= "dismissed"
 end
 
+local function wakeEditActive(state: BlockState, snap: model.Snapshot, card: model.Card?): boolean
+	local edit = state.wakeEdit
+	return state.drawer and edit ~= nil and card ~= nil and edit.id == card.id and wakeCapable(snap, card)
+end
+
 local function wakeBusy(state: BlockState, card: model.Card): Pending?
 	local p = state.pending
 	if p ~= nil and p.id == card.id and p.wake ~= nil then
@@ -1733,7 +1738,7 @@ local function dockView(state: BlockState, snap: model.Snapshot?): Node
 	local hasRows = false
 	if state.composer then
 		mode = "composer"
-	elseif state.wakeEdit ~= nil then
+	elseif snap ~= nil and findCard(snap :: model.Snapshot, state.selected) ~= nil and wakeEditActive(state, snap :: model.Snapshot, findCard(snap :: model.Snapshot, state.selected)) then
 		mode = "wakeEdit"
 	elseif state.botConfirm ~= nil then
 		mode = "botconfirm"
@@ -2224,6 +2229,7 @@ local function onAction(state: BlockState, cx: any, act: string, value: any)
 	elseif act == "close" then
 		state.drawer = false
 		state.composer = false
+		state.wakeEdit = nil
 	elseif act == "status" then
 		if card ~= nil and type(value) == "string" then
 			chooseStatus(state, card :: model.Card, value)
@@ -2342,12 +2348,20 @@ onSnapshotFor = function(state: BlockState, snap: model.Snapshot?)
 	if state.drawer and findCard(snap, state.selected) == nil then
 		state.drawer = false
 		state.composer = false
+		state.wakeEdit = nil
 		state.notice = {
 			text = "#" .. tostring(state.selected) .. " no longer in view",
 			tone = "warning",
 			sticky = true,
 			at = tern.now(),
 		}
+	end
+	local edit = state.wakeEdit
+	if edit ~= nil then
+		local editedCard = findCard(snap, edit.id)
+		if editedCard == nil or not wakeCapable(snap, editedCard) then
+			state.wakeEdit = nil
+		end
 	end
 	local p = state.pending
 	if p ~= nil and p.cb then
@@ -2507,12 +2521,11 @@ tern.block.define("board", {
 
 		-- The wake editor takes every key after the composer. Esc closes only the
 		-- editor; Tab moves between the two fields; Enter saves.
+		if state.wakeEdit ~= nil and (snap == nil or card == nil or not wakeEditActive(state, snap :: model.Snapshot, card :: model.Card)) then
+			state.wakeEdit = nil
+		end
 		if state.wakeEdit ~= nil then
 			local edit = state.wakeEdit :: WakeEdit
-			if card == nil or edit.id ~= (card :: model.Card).id then
-				state.wakeEdit = nil
-				return true
-			end
 			if name == "escape" then
 				if state.pending ~= nil and state.pending.act == "save" then
 					return true
@@ -2648,6 +2661,7 @@ tern.block.define("board", {
 			if name == "escape" then
 				clearSticky(state)
 				state.drawer = false
+				state.wakeEdit = nil
 			elseif name == "up" or name == "down" then
 				clearSticky(state)
 				if snap ~= nil then
