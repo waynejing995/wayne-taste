@@ -101,16 +101,30 @@ function assertInvariants(db, cardId, ref, branchEntries, wasClosed, scheduledBe
 	strictEqual(wakeCount, ref.wakeCount);
 }
 
-function runDrain(db, branchEntries, sent, persist) {
+function runDrain(db, branchEntries, sent, persist, ref, cardId) {
 	const seenFn = () => wakeIdsInBranch(branchEntries);
+	const findWake = db.prepare(
+		"SELECT w.id AS wakeId, w.card_id AS cardId, e.kind, c.status FROM board_wakes w JOIN board_events e ON e.id = w.event_id JOIN board_cards c ON c.id = w.card_id WHERE w.id = ?",
+	);
 	return drainWakes(
 		db,
 		"alfred",
 		(msg, options) => {
 			strictEqual(msg.customType, "board-wake");
 			strictEqual(options.triggerTurn, true);
+			for (const wakeId of msg.details.wakeIds) {
+				const w = findWake.get(wakeId);
+				ok(w !== undefined, `missing wake row ${wakeId}`);
+				if (w.kind === "scheduled_wake") {
+					strictEqual(w.cardId, cardId);
+					ok(ref.status !== "done" && ref.status !== "dismissed", `scheduled_wake ${wakeId} drained while ref.status is ${ref.status}`);
+					ok(w.status !== "done" && w.status !== "dismissed", `scheduled_wake ${wakeId} drained while db status is ${w.status}`);
+					ok(w.wakeId > ref.lastCloseWakeId, `scheduled_wake ${wakeId} created at/before last close ${ref.lastCloseWakeId}`);
+				}
+			}
 			if (persist) {
 				branchEntries.push({ type: "custom_message", customType: msg.customType, details: msg.details });
+				for (const eventId of msg.details.eventIds) ref.unpersistedScheduledEvents.delete(eventId);
 			}
 		},
 		sent,
@@ -142,6 +156,9 @@ try {
 						mode: null,
 						oneShotFiredInSet: 0,
 						scheduledAtSet: 0,
+						lastCloseWakeId: 0,
+						unpersistedScheduledEvents: new Set(),
+						settledWithoutSend: 0,
 					};
 
 					assertInvariants(db, cardId, ref, branchEntries, false, 0);
@@ -204,6 +221,11 @@ try {
 								ref.mode = null;
 								ref.eventCount += 1;
 								ref.wakeCount += 1;
+								if (!wasClosed) {
+									ref.settledWithoutSend += ref.unpersistedScheduledEvents.size;
+									ref.unpersistedScheduledEvents.clear();
+								}
+								ref.lastCloseWakeId = db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM board_wakes WHERE card_id = ?").get(cardId).m;
 							} else {
 								strictEqual(out.eventId, null);
 							}
@@ -231,6 +253,7 @@ try {
 								ref.eventCount += 1;
 								ref.wakeCount += 1;
 								ref.scheduledWakeCount += 1;
+								ref.unpersistedScheduledEvents.add(fired.eventId);
 								if (ref.wakeCron === null) {
 									strictEqual(fired.next, null);
 									ref.oneShotFiredInSet += 1;
@@ -249,7 +272,7 @@ try {
 								strictEqual(out.fired.length, 0);
 							}
 						} else if (op.t === "drain") {
-							runDrain(db, branchEntries, sent, op.persist);
+							runDrain(db, branchEntries, sent, op.persist, ref, cardId);
 						} else if (op.t === "restart") {
 							sent = new Set();
 						} else if (op.t === "reopenDb") {
@@ -260,12 +283,12 @@ try {
 						assertInvariants(db, cardId, ref, branchEntries, wasClosed, scheduledBefore);
 					}
 
-					// Final recovery drain: restarting and draining twice persists and acknowledges every wake once.
+					// Final recovery drain: restarting and draining twice persists and acknowledges every non-settled wake once.
 					sent = new Set();
-					runDrain(db, branchEntries, sent, true);
-					runDrain(db, branchEntries, sent, true);
+					runDrain(db, branchEntries, sent, true, ref, cardId);
+					runDrain(db, branchEntries, sent, true, ref, cardId);
 					strictEqual(pendingWakes(db, "alfred").length, 0);
-					strictEqual(wakeIdsInBranch(branchEntries).size, ref.wakeCount);
+					strictEqual(wakeIdsInBranch(branchEntries).size, ref.wakeCount - ref.settledWithoutSend);
 					assertInvariants(db, cardId, ref, branchEntries, ref.status === "done" || ref.status === "dismissed", countScheduled(db, cardId));
 				} finally {
 					db?.close();

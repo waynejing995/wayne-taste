@@ -37,7 +37,7 @@ const { configureHome, syncHome, homeBot, homeError, refresh, onAgentEnd, releas
 const { settleBoardAuto } = await jiti.import("../bots/board-auto-child.ts");
 const { createBot, findBot, leaseIds } = await jiti.import("../bots/registry.ts");
 const { ringBell, listenBell } = await jiti.import("../board/bell.ts");
-const { renderWake } = await jiti.import("../board/wake.ts");
+const { drainWakes, renderWake, wakeIdsInBranch } = await jiti.import("../board/wake.ts");
 const { localStamp } = await jiti.import("../board/wake-time.ts");
 const { openBoard, createCard, updateCard, addComment, pendingWakes, fireDueCardWakes } = await jiti.import("../state/board.ts");
 const { listOwners } = await jiti.import("pi-ext-m365/lease");
@@ -513,6 +513,125 @@ try {
 			strictEqual(lines[4], `#${c3} [open] "Nightly" (owner alfred): scheduled wake (due ${todayHHMM}, cron 0 9 * * 1-5): "nightly CI"`);
 			strictEqual(lines[5], `#${c5} [open] "Long" (owner alfred): scheduled wake (due ${todayHHMM}): "${"x".repeat(1500)}… (wb board show ${c5} for the rest)"`);
 			strictEqual(lines[6], `Read: wb board show ${c4}, ${c1}, ${c2}, ${c3}, ${c5} · Reply: wb board comment ${c4}, ${c1}, ${c2}, ${c3}, ${c5} · Change: wb board update ${c4}, ${c1}, ${c2}, ${c3}, ${c5}`);
+		} finally {
+			db.close();
+		}
+	});
+
+	await check("F1a: closing a card done settles any pending one-shot scheduled_wake while keeping lifecycle wakes", async () => {
+		reset();
+		const db = writer();
+		try {
+			const due = "2026-06-15T10:00:00.000Z";
+			const fireAt = new Date("2026-06-15T10:05:00.000Z");
+			const cardId = createCard(db, BOTS, "alfred", {
+				title: "One-shot close",
+				owner: "alfred",
+				wake: { set: { wakeAt: due, wakeCron: null }, note: "one-shot check" },
+			}).result.id;
+			const fired = fireDueCardWakes(db, fireAt, (_c, after) => after, null);
+			strictEqual(fired.fired.length, 1);
+			const scheduledEventId = fired.fired[0].eventId;
+			const commentOut = addComment(db, BOTS, "trace-dev", cardId, "please check @alfred");
+			const closeOut = updateCard(db, BOTS, "trace-dev", cardId, { status: "done" });
+			ok(closeOut.eventId !== null);
+
+			const drained = [];
+			const branch = [];
+			const sentIds = new Set();
+			const send = (message, options) => {
+				drained.push({ message, options });
+				branch.push({ type: "custom_message", customType: message.customType, details: message.details });
+			};
+			const first = drainWakes(db, "alfred", send, sentIds, () => wakeIdsInBranch(branch));
+			strictEqual(first.state, "delivered");
+			strictEqual(drained.length, 1);
+			ok(!drained[0].message.details.eventIds.includes(scheduledEventId), `scheduled_wake leaked: ${drained[0].message.content}`);
+			ok(!drained[0].message.content.includes("scheduled wake"), drained[0].message.content);
+			ok(drained[0].message.details.eventIds.includes(commentOut.eventId), "comment wake delivered");
+			ok(drained[0].message.details.eventIds.includes(closeOut.eventId), "close status wake delivered");
+
+			const ack = drainWakes(db, "alfred", send, sentIds, () => wakeIdsInBranch(branch));
+			strictEqual(ack.state, "idle-empty");
+			strictEqual(pendingWakes(db, "alfred").length, 0);
+		} finally {
+			db.close();
+		}
+	});
+
+	await check("F1b: dismissing a card settles any pending recurring cron scheduled_wake while keeping lifecycle wakes", async () => {
+		reset();
+		const db = writer();
+		try {
+			const due = "2026-06-15T10:00:00.000Z";
+			const fireAt = new Date("2026-06-15T10:05:00.000Z");
+			const cardId = createCard(db, BOTS, "alfred", {
+				title: "Recurring dismiss",
+				owner: "alfred",
+				wake: { set: { wakeAt: due, wakeCron: "*/10 * * * *" }, note: "cron check" },
+			}).result.id;
+			const fired = fireDueCardWakes(db, fireAt, (_c, after) => new Date(after.getTime() + 600_000), null);
+			strictEqual(fired.fired.length, 1);
+			const scheduledEventId = fired.fired[0].eventId;
+			const commentOut = addComment(db, BOTS, "trace-dev", cardId, "ping @alfred");
+			const closeOut = updateCard(db, BOTS, "trace-dev", cardId, { status: "dismissed" });
+			ok(closeOut.eventId !== null);
+
+			const drained = [];
+			const branch = [];
+			const sentIds = new Set();
+			const send = (message, options) => {
+				drained.push({ message, options });
+				branch.push({ type: "custom_message", customType: message.customType, details: message.details });
+			};
+			const first = drainWakes(db, "alfred", send, sentIds, () => wakeIdsInBranch(branch));
+			strictEqual(first.state, "delivered");
+			strictEqual(drained.length, 1);
+			ok(!drained[0].message.details.eventIds.includes(scheduledEventId), `scheduled_wake leaked: ${drained[0].message.content}`);
+			ok(!drained[0].message.content.includes("scheduled wake"), drained[0].message.content);
+			ok(drained[0].message.details.eventIds.includes(commentOut.eventId), "comment wake delivered");
+			ok(drained[0].message.details.eventIds.includes(closeOut.eventId), "dismiss status wake delivered");
+
+			const ack = drainWakes(db, "alfred", send, sentIds, () => wakeIdsInBranch(branch));
+			strictEqual(ack.state, "idle-empty");
+			strictEqual(pendingWakes(db, "alfred").length, 0);
+		} finally {
+			db.close();
+		}
+	});
+
+	await check("F1c: reopening a closed card never revives a scheduled_wake settled at close", async () => {
+		reset();
+		const db = writer();
+		try {
+			const due = "2026-06-15T10:00:00.000Z";
+			const fireAt = new Date("2026-06-15T10:05:00.000Z");
+			const cardId = createCard(db, BOTS, "alfred", {
+				title: "Reopen after settle",
+				owner: "alfred",
+				wake: { set: { wakeAt: due, wakeCron: null }, note: "old wake" },
+			}).result.id;
+			const fired = fireDueCardWakes(db, fireAt, (_c, after) => after, null);
+			strictEqual(fired.fired.length, 1);
+			updateCard(db, BOTS, "alfred", cardId, { status: "done" });
+			updateCard(db, BOTS, "alfred", cardId, { status: "open" });
+
+			const drained = [];
+			const branch = [];
+			const sentIds = new Set();
+			const reply = drainWakes(
+				db,
+				"alfred",
+				(message, options) => {
+					drained.push({ message, options });
+					branch.push({ type: "custom_message", customType: message.customType, details: message.details });
+				},
+				sentIds,
+				() => wakeIdsInBranch(branch),
+			);
+			strictEqual(reply.state, "idle-empty");
+			strictEqual(drained.length, 0);
+			strictEqual(pendingWakes(db, "alfred").length, 0);
 		} finally {
 			db.close();
 		}

@@ -90,9 +90,14 @@ function buildV3(root, extraSql = "") {
 
 const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-migrate-v4-"));
 try {
-	await check("U1 (fresh): fresh root migrates to user_version 4 with wake columns, board_cards_wake_due, and board_cards_wake_disarm", () => {
+	await check("U1 (fresh): fresh root migrates to user_version 4 with wake columns, board_cards_wake_due, board_cards_wake_disarm, and board_cards_wake_settle", () => {
 		strictEqual(SCHEMA_VERSION, 4);
-		ok(typeof MIGRATE_V4 === "string" && MIGRATE_V4.includes("board_cards_wake_due") && MIGRATE_V4.includes("board_cards_wake_disarm"));
+		ok(
+			typeof MIGRATE_V4 === "string" &&
+				MIGRATE_V4.includes("board_cards_wake_due") &&
+				MIGRATE_V4.includes("board_cards_wake_disarm") &&
+				MIGRATE_V4.includes("board_cards_wake_settle"),
+		);
 		const root = join(tmp, "u1-fresh");
 		const db = openState(root, { write: true });
 		ok(db, "openState returned nothing");
@@ -113,6 +118,11 @@ try {
 				.get();
 			ok(trig, "missing board_cards_wake_disarm trigger");
 			ok(trig.sql.includes("AFTER UPDATE OF status ON board_cards"), trig.sql);
+			const settle = db
+				.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name = 'board_cards_wake_settle'")
+				.get();
+			ok(settle, "missing board_cards_wake_settle trigger");
+			ok(settle.sql.includes("AFTER UPDATE OF status ON board_cards"), settle.sql);
 		} finally {
 			db.close();
 		}
@@ -140,6 +150,7 @@ try {
 			strictEqual(Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'board_cards'").get().seq), seq);
 			ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'board_cards_wake_due'").get());
 			ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'board_cards_wake_disarm'").get());
+			ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'board_cards_wake_settle'").get());
 
 			// No table rebuild: SQLite ALTER TABLE ADD COLUMN appends columns to the v3 table SQL.
 			const newSql = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'board_cards'").get().sql;
@@ -190,6 +201,7 @@ try {
 			deepStrictEqual(rows(db, "SELECT id, wake_at, wake_cron, wake_note FROM board_cards ORDER BY id"), beforeWakes);
 			ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'board_cards_wake_due'").get());
 			ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'board_cards_wake_disarm'").get());
+			ok(db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'board_cards_wake_settle'").get());
 		} finally {
 			db.close();
 		}

@@ -289,17 +289,19 @@ CREATE UNIQUE INDEX board_cards_source_key ON board_cards(source_key) WHERE sour
 `;
 
 /**
- * v4 → v5. Adds the wake columns, the due index and the disarm trigger; `applyMigrateV5` adds any missing wake column first.
- * Any later rebuild of `board_cards` must recreate both `board_cards_wake_due` and `board_cards_wake_disarm`.
+ * v4 → v5. Adds the wake columns, the due index, the disarm trigger and the wake-settle trigger; `applyMigrateV5` adds any missing wake column first.
+ * Any later rebuild of `board_cards` must recreate `board_cards_wake_due`, `board_cards_wake_disarm`, and `board_cards_wake_settle`.
  */
 export const MIGRATE_V5 = `
 CREATE INDEX IF NOT EXISTS board_cards_wake_due ON board_cards(wake_at) WHERE wake_at IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS board_cards_wake_disarm AFTER UPDATE OF status ON board_cards WHEN NEW.status IN ('done', 'dismissed') AND (NEW.wake_at IS NOT NULL OR NEW.wake_cron IS NOT NULL OR NEW.wake_note IS NOT NULL) BEGIN UPDATE board_cards SET wake_at = NULL, wake_cron = NULL, wake_note = NULL WHERE id = NEW.id; END;
+-- Settled rows were never sent; closing marks pending scheduled_wake rows delivered so they never wake the bot.
+CREATE TRIGGER IF NOT EXISTS board_cards_wake_settle AFTER UPDATE OF status ON board_cards WHEN NEW.status IN ('done', 'dismissed') AND OLD.status NOT IN ('done', 'dismissed') BEGIN UPDATE board_wakes SET delivered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE card_id = NEW.id AND delivered_at IS NULL AND event_id IN (SELECT id FROM board_events WHERE card_id = NEW.id AND kind = 'scheduled_wake'); END;
 `;
 
 const WAKE_COLS = ["wake_at", "wake_cron", "wake_note"] as const;
 
-/** Adds any missing wake columns, then creates the due index and disarm trigger; driver errors roll back in `migrate`. */
+/** Adds any missing wake columns, then creates the due index and wake triggers; driver errors roll back in `migrate`. */
 function applyMigrateV5(db: SqliteDb): void {
 	const cols = new Set(db.prepare("PRAGMA table_info(board_cards)").all().map((row) => String(row.name)));
 	for (const col of WAKE_COLS) {
