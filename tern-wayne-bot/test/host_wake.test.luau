@@ -206,6 +206,26 @@ assert(u27.pending ~= nil and u27.pending.act == "09:00" and u27.pending.wake ==
 u27Reader.opts.stdout(u27Snap({ armed }))
 assert(u27.pending == nil, "U27 09:00 releases when the wake signature changes")
 
+-- A focused wake input owns the keyboard, even when the composer was active.
+def.event(u27, { ev = "focus", id = "layer.drawer.composer.draft" }, u27Rec.cx)
+assert(u27.composer == true, "U27 focusing the draft activates the composer")
+local wakeRunsBeforeFocus = #fake.runs
+def.event(u27, { ev = "action", act = "wake-edit" }, u27Rec.cx)
+assert(u27.composer == false, "U27 opening the wake editor deactivates the composer")
+def.event(u27, { ev = "change", id = "layer.drawer.wake.when", value = "+2h" }, u27Rec.cx)
+fake.runResults.update = { status = 1, stdout = "", stderr = "Error: focus check", timed_out = false }
+assert(def.key(u27, { name = "enter" }, u27Rec.cx) == true, "U27 Enter saves the focused wake editor")
+assert(#fake.runs == wakeRunsBeforeFocus + 1, "U27 focused wake Enter records only one mutation")
+local wakeFocusRun = fake.runs[#fake.runs]
+assert(wakeFocusRun.argv[1] == "/fake/board" and wakeFocusRun.argv[2] == "update" and wakeFocusRun.argv[3] == "--wake-at" and wakeFocusRun.argv[4] == "+2h" and wakeFocusRun.argv[#wakeFocusRun.argv] == "42", "U27 focused wake Enter runs board update --wake-at +2h ... 42: " .. table.concat(wakeFocusRun.argv, " "))
+def.event(u27, { ev = "focus", id = "layer.drawer.composer.draft" }, u27Rec.cx)
+assert(u27.composer == true, "U27 focusing the draft takes keyboard ownership back")
+def.event(u27, { ev = "focus", id = "layer.drawer.wake.when" }, u27Rec.cx)
+assert(u27.composer == false, "U27 focusing the wake input deactivates the composer again")
+def.event(u27, { ev = "action", act = "wake-cancel" }, u27Rec.cx)
+assert(u27.wakeEdit == nil, "U27 focus handoff test leaves the editor closed")
+fake.runResults.update = { status = 0, stdout = "updated #42\nwake 2026-12-16 21:30\n", stderr = "", timed_out = false }
+
 -- w / … / Edit open the editor with a prefill; Tab moves focus; Esc closes only the editor.
 armed.wake = u27Wake("2026-12-16T21:30:00.000Z", "0 9 * * 1-5", "nightly CI")
 u27Reader.opts.stdout(u27Snap({ armed }))
@@ -233,6 +253,18 @@ assert(u27.wakeEdit ~= nil and u27.wakeEdit.error == "can't read 'bogus'", "U27 
 assert(u27.wakeEdit.when.text == "0 9 * * 1-5bogus", "U27 Save failure keeps the text")
 assert(u27.notice == noticeBefore, "U27 Save failure posts no dock notice")
 assert(u27.pending == nil, "U27 a failed save releases at once")
+
+-- Esc waits for a pending Save so its refusal can stay in the editor.
+fake.deferRuns = true
+local pendingSaveRuns = #fake.runs
+assert(def.key(u27, { name = "enter" }, u27Rec.cx) == true, "U27 pending Save handles Enter")
+assert(#fake.runs == pendingSaveRuns + 1 and u27.pending ~= nil and u27.pending.act == "save", "U27 Save is pending before Esc")
+local pendingSave = fake.runs[#fake.runs]
+assert(def.key(u27, { name = "escape" }, u27Rec.cx) == true, "U27 Esc is consumed during Save")
+assert(u27.wakeEdit ~= nil, "U27 Esc during Save keeps the editor open")
+pendingSave.cb({ status = 1, stdout = "", stderr = "Error: save refused", timed_out = false })
+assert(u27.wakeEdit ~= nil and u27.wakeEdit.error == "save refused", "U27 pending Save refusal stays in the editor: " .. tostring(u27.wakeEdit and u27.wakeEdit.error))
+fake.deferRuns = false
 
 -- Save success closes the editor and posts the wake notice.
 fake.runResults.update = { status = 0, stdout = "updated #42\nwake 2026-12-16 21:30\n", stderr = "", timed_out = false }

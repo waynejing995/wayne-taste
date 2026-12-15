@@ -1957,6 +1957,7 @@ local function dismissCard(state: BlockState, card: model.Card)
 end
 
 local function openWakeEdit(state: BlockState, card: model.Card, cx: any)
+	state.composer = false
 	local w = card.wake
 	local when = ""
 	local note = ""
@@ -2513,6 +2514,9 @@ tern.block.define("board", {
 				return true
 			end
 			if name == "escape" then
+				if state.pending ~= nil and state.pending.act == "save" then
+					return true
+				end
 				state.wakeEdit = nil
 				cx:frame({ { "focus", tern.json.null } })
 				return true
@@ -2861,6 +2865,7 @@ tern.block.define("board", {
 			end
 			monAct(state, cx)
 		elseif ev.ev == "focus" and (id == WAKE_WHEN_ID or id == WAKE_NOTE_ID) and state.wakeEdit ~= nil then
+			state.composer = false
 			local edit = state.wakeEdit :: WakeEdit
 			edit.focus = if id == WAKE_NOTE_ID then "note" else "when"
 			cx:frame({ { "focus", id } })

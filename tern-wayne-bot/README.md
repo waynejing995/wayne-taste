@@ -86,6 +86,9 @@ Keys are partitioned by mode:
 | Drawer | Refresh | `r` | Refresh button |
 | Composer | Send comment | `Enter` | Send button |
 | Composer | Leave composer (keeps draft per card) | `Esc` | — |
+| Wake editor | Save wake | `Enter` | Save button |
+| Wake editor | Next field | `Tab` / `⇧Tab` | — |
+| Wake editor | Close the editor | `Esc` | Cancel button |
 | Monitors | Switch Agents / PRs / Crons | `1`–`3` | sub-tab click |
 | Monitors | Select row | `↑` `↓` | row click |
 | Monitors | Jump to agent / open PR | `Enter` | row click |
@@ -101,7 +104,7 @@ is still there.
 | --- | --- | --- |
 | `WAYNE_BOTS_DIR` | the board store (`wayne-bot.sqlite`) and one `<slug>/bot.yaml` profile folder per bot | `~/.wayne/bots` |
 | `WAYNE_BOT_PEERS_DIR` | peer presence records, one JSON file per bot session | `/tmp/wayne-bot-peers` |
-| `WAYNE_BOARD_BIN` | the mutation CLI used for comments and status changes | `$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/board`, else `$HOME/wayne-skills/pi-config/extensions/wayne-bot/bin/board` |
+| `WAYNE_BOARD_BIN` | the mutation CLI used for comments, status changes and wakes | `$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/board`, else `$HOME/wayne-skills/pi-config/extensions/wayne-bot/bin/board` |
 | `WAYNE_BOT_BIN` | the bot-profile CLI used by the Bots tab (new / edit / enable / disable / rm) | `$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/bot`, else `$HOME/wayne-skills/pi-config/extensions/wayne-bot/bin/bot` |
 | `WAYNE_TWB_NODE` | the Node binary the reader runs on | resolution below |
 
