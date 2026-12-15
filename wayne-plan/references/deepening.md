@@ -1,30 +1,43 @@
 # Deepening
 
-Loaded from SKILL.md node DP, on the `F -> G` edge. Standard path only; a lite plan never deepens.
+`SKILL.md` node DP loads this file on the `F -> G` edge. Deepening is for the standard path only. A lite plan never deepens.
 
-Review asks what is **wrong**. It is adversarial and finding-driven, so a plan that breaks no rule passes. Deepening asks what is **thin** — a decision stated without its rationale, a unit whose Approach restates its Goal, a test scenario that says "validates correctly", a pattern cited in Context that no unit ever follows. None of those is a finding. All of them cost a `wayne-work` agent real time.
+A review asks what is wrong. It is adversarial and it reports findings, so a plan that breaks no rule passes. Deepening asks what is thin. Examples of thin text are:
 
-It runs before the voices deliberately: the one review round is then the quality gate on what deepening changed. Running it after G would ship bytes no voice read.
+- a decision with no rationale
+- a unit whose Approach restates its Goal
+- a test scenario that says "validates correctly"
+- a pattern that Context cites and no unit follows
+
+None of these is a finding. Each one costs a `wayne-work` agent real time.
+
+Deepening runs before the voices on purpose. The one review round is then the quality gate on what deepening changed. If deepening ran after G, the plan would ship bytes that no voice read.
 
 ## 1. Score
 
-Per section: **trigger count** (checklist hits below) **+1** when the topic is high-risk and this section is materially part of that risk **+1** when it is one of the five sections below. A section is a candidate at **2 points**, or at **1 point** when the domain is high-risk and the section is materially important.
+Score each section of the plan:
 
-The count of candidates decides what happens next, and there are three outcomes — not one:
+- Start with the trigger count: the number of checklist items in section 2 that the section hits.
+- Add 1 if the topic is high-risk and the section is materially part of that risk.
+- Add 1 if the section is one of the five sections that have a checklist.
+
+A section is a candidate at 2 points. If the domain is high-risk and the section is materially important, the section is a candidate at 1 point.
+
+The number of candidates selects one of three outcomes:
 
 | Candidates | Outcome |
 | --- | --- |
-| **0** | The plan is already strong. Go straight to G; deepening spends nothing. |
-| **1-5** | Deepen those sections. |
-| **more than 5**, or any single critical section hitting most of its checklist | **The plan is not deepenable. Return to F and redraft.** |
+| 0 | The plan is already strong. Go to G. Deepening spends nothing. |
+| 1 to 5 | Deepen those sections. |
+| more than 5, or one critical section that hits most of its checklist | The plan is not deepenable. Return to F and redraft. |
 
-That third row is the one that matters. A plan where everything is thin was not finished at F, and neither deepening nor review is the right instrument for it: strengthening five sections still leaves the rest thin, and spending the one review round on it buys a findings list that says what the author already knows. Say which sections failed and what they are missing, and redraft. A plan too thin to deepen is too thin to review.
+The third outcome is the important one. A plan in which every section is thin was not finished at F. Deepening and review are both the wrong tool for it. If you strengthen five sections, the other sections stay thin. If you spend the one review round on it, the findings list says what the author already knows. Say which sections failed and what each one lacks, then redraft. A plan too thin to deepen is too thin to review.
 
-When the plan is deepenable, take the top 2-5 and no more. If it already carries `deepened:`, prefer sections not yet strengthened when scores are close.
+If the plan already carries `deepened:` and two scores are close, prefer the section that is not yet strengthened.
 
 ## 2. Checklists
 
-Five sections carry checklists. The others in the template are structural (`Sources & References`, `File Structure`, `Scope Boundaries`) or thin by design — strengthen one only when it is materially load-bearing for this plan's risk.
+Five sections have checklists. The other template sections are structural (`Sources & References`, `File Structure`, `Scope Boundaries`) or thin by design. Strengthen one of those only if it is materially load-bearing for the risk of this plan.
 
 **Key Technical Decisions**
 
@@ -40,7 +53,7 @@ Five sections carry checklists. The others in the template are structural (`Sour
 - a file path or test path that should be explicit is missing
 - a unit is too large, too vague, or split into micro-steps
 - Approach is thin, or names no existing pattern to follow
-- test scenarios are vague, skip a category the unit warrants (no error path for a unit with failure modes, no integration scenario for a unit crossing layers), or are disproportionate to the unit
+- test scenarios are vague, disproportionate to the unit, or skip a category the unit warrants. Skipped categories are: no error path for a unit with failure modes, and no integration scenario for a unit crossing layers.
 - a behavior-bearing unit has no U row
 - Verification names no observable result, only a command
 
@@ -65,46 +78,68 @@ Five sections carry checklists. The others in the template are structural (`Sour
 - a resolved question has no basis in repository evidence or an upstream decision
 - a deferred item is too vague to act on later
 
-**Cross-check, always.** Use the plan's own `Context` and `Sources & References` as evidence: a pattern, lesson, or risk cited there that never reaches a decision, a unit, or a verification is itself a confidence gap in the section that should have used it.
+**Cross-check, always.** Use the `Context` and the `Sources & References` of the plan as evidence. Look for a pattern, a lesson, or a risk that those sections cite and that reaches no decision, unit, or verification. Each such item is a confidence gap in the section that had to use it.
 
 ## 3. Report, then dispatch
 
-State the selection before spending anything:
+State the selection before you spend anything:
 
 ```
 Strengthening <sections> — <one reason each, naming the triggers that fired>
 ```
 
-Then dispatch **one read-only subagent per selected section**, in parallel, **1-3 per section and at most 8 in total**. There are no persona files: seed a generic subagent with the section's checklist, and give it
+Then dispatch read-only subagents in parallel: 1 to 3 for each selected section, and 8 at most in total. No persona files exist. Seed a generic subagent with the checklist of the section, and give it these items:
 
-- a short summary of the plan,
-- the section's exact current text,
-- which triggers fired and why the section was selected,
-- one specific question to answer.
+- a short summary of the plan
+- the exact current text of the section
+- which triggers fired and why the section was selected
+- one specific question to answer
 
-Require it to return findings that change planning quality — stronger rationale, sequencing, verification, risk treatment, or a repository reference — and forbid it implementation code, shell commands, and edits of any kind. Prefer repository and `WAYNE_KB_DIR` evidence over external sources; go external only when the gap cannot be closed from the repository. When two agents conflict, repository-grounded evidence beats generic advice and official documentation beats a secondary summary; a real remaining tradeoff is recorded in the plan rather than resolved silently.
+Rules for each subagent:
 
-Keep the returns inline. Only when the selection is large enough that inline returns would crowd the context, have each agent write one compact file into a fresh `mktemp -d` directory and return a one-line summary — outside the repository and never under `<state>`, so the scope proof still holds.
+- It returns findings that change planning quality: stronger rationale, sequencing, verification, risk treatment, or a repository reference.
+- It writes no implementation code and no shell commands, and it makes no edits of any kind.
+- It prefers evidence from the repository and from `WAYNE_KB_DIR`. It uses an external source only if the repository cannot close the gap.
+
+If two subagents conflict, evidence from the repository beats generic advice, and official documentation beats a secondary summary. If a real tradeoff remains, record it in the plan. Do not resolve it silently.
+
+Keep the returns inline. If the selection is so large that inline returns crowd the context, each subagent writes one compact file and returns a one-line summary. The files go into a fresh `mktemp -d` directory, outside the repository and never under `<state>`. The scope proof then still holds.
 
 ## 4. Strengthen
 
-Only the selected sections, and only what an agent's finding supports.
+Change only the selected sections, and only what a subagent finding supports.
 
-**Tighten as well as grow.** A section is strengthened by cutting: collapse a sentence carrying two ideas, drop hedges, and delete superseded text outright rather than leaving it struck through or stacking a resolutions layer on top of it. A shorter contradiction-free section is a stronger one.
+**Tighten as well as grow.** A cut can strengthen a section. Collapse a sentence that carries two ideas. Remove hedges. Delete superseded text completely: do not leave it struck through, and do not add a layer of resolutions above it. A shorter section with no contradiction is a stronger section.
 
-**Strengthen at the owning entry.** A rule owned by an `R<number>` or a decision gains its evidence and precision at that entry; a sibling section that needs it cites the owning ID. Deleting an unlinked restatement found in a strengthened section is itself a valid tightening move. Synthesis folds findings back section by section, which is exactly where duplicate restatements creep in.
+**Strengthen at the owning entry.** If an `R<number>` or a decision owns a rule, add the evidence and the precision at that entry. A sibling section that needs the rule cites the owning ID. If a strengthened section contains a restatement with no link to its owner, you may delete the restatement. That deletion is a valid way to tighten. Synthesis folds findings back section by section, and duplicate restatements enter there.
 
-Allowed: tighter prose; stronger decision rationale; reordering or splitting units when sequencing is weak; missing pattern references, paths, or observable verification results; expanded impact, risk, or rollout treatment; reclassifying an open question between resolved and deferred; setting `deepened: YYYY-MM-DD`.
+Allowed:
 
-Not allowed: implementation code, git or test command recipes, a generic "research insights" subsection, rewriting the plan from scratch, or inventing a requirement, scope change, or success criterion without surfacing it. A product-level ambiguity found here is recorded under `Open Questions` and routed upstream — never decided here.
+- tighter prose
+- stronger decision rationale
+- reordered or split units, when the sequencing is weak
+- missing pattern references, paths, or observable verification results
+- expanded impact, risk, or rollout treatment
+- an open question reclassified between resolved and deferred
+- `deepened: YYYY-MM-DD` in the frontmatter
 
-**IDs never move.** Reordering units preserves their existing `I<number>` and `U<number>`; splitting keeps the original number on the original concept and gives the new unit the next unused one; a deletion leaves its number unused. `wayne-work` and `wayne-checkpoint` reference these numbers, and deepening is the likeliest place to renumber them by accident, because the new order always looks tidier numbered sequentially.
+Not allowed:
+
+- implementation code
+- git or test command recipes
+- a generic "research insights" subsection
+- a rewrite of the plan from the start
+- an invented requirement, scope change, or success criterion that the plan does not surface
+
+If you find a product-level ambiguity here, record it under `Open Questions` and route it upstream. Never decide it here.
+
+**IDs never move.** When you reorder, split, or delete units, follow [the plan contract](plan-contract.md) section 3.7.
 
 ## 5. Check the output before G
 
-The three voices are the quality gate on this work, but two failures are structurally invisible to them, so the main agent checks those itself against the pre-deepening bytes:
+The voices are the quality gate on this work. Two failures are invisible to them, because no voice compares the plan with its previous revision. The main agent checks those two itself against the bytes from before deepening:
 
-1. **Every `I<number>` and `U<number>` survives with its number unchanged.** Both voices pass a renumbered plan — source-fidelity still sees the obligation carried, execution-readiness still sees an internally consistent plan. Neither compares against the previous revision.
-2. **`## Review Adjudication` and every decision trace line only grew.** A finding recorded `stands` is permanently non-blocking _because that row exists_; deleting it makes the plan look cleaner and silently re-arms the finding.
+1. **Every `I<number>` and every `U<number>` keeps its number.** The voices pass a renumbered plan. Source-fidelity still sees each obligation carried. Execution-readiness still sees a plan that is consistent with itself.
+2. **`## Review Adjudication` and every decision trace line only grew.** A finding recorded `stands` is permanently non-blocking because that row exists. If you delete the row, the plan looks cleaner and the finding blocks again.
 
-Either check failing rolls the strengthening back. It is not a finding and does not enter adjudication — deepening produces no findings, and nothing it wrote may reach `## Review Adjudication`.
+If either check fails, roll the strengthening back. The failure is not a finding and does not enter adjudication. Deepening produces no findings, and nothing that it wrote may reach `## Review Adjudication`.

@@ -1,40 +1,40 @@
 # Lite planning
 
-Loaded from SKILL.md node S when this run has **no decision log**. It replaces nodes A, B, E, and F; everything from the review gate onward is unchanged.
+`SKILL.md` node S loads this file when the run has no decision log. This file replaces nodes A, B, E, and F. Everything from the review gate onward is unchanged.
 
-No decision log means no design run just handed off, so there are no `R<number>`s to trace, no U-SEED rows to re-author, and no decisions to map. The standard path exists to carry those obligations forward. Without them its template is thirteen empty sections, and empty sections are finding noise, not rigor.
+A run with no decision log has no design run behind it. It has no `R<number>` requirements to trace, no U-SEED rows to re-author, and no decisions to map. The standard path exists to carry those obligations forward. Without them, the standard template is thirteen empty sections, and an empty section adds noise to the findings and no rigor.
 
-This is the proportionate path for a converged direct request — a logic error, a small feature, a contained fix. It is **not** a lower standard: the same U rows, the same E contract, the same reviews, the same downstream owners. What it drops is bookkeeping for obligations that do not exist.
+This path fits a converged direct request: a logic error, a small feature, or a contained fix. It is not a lower standard. The U rows, the E contract, the reviews, and the downstream owners are the same. The path drops only the bookkeeping for obligations that do not exist.
 
 ## What still applies
 
-|  |  |
+| Item | Rule |
 | --- | --- |
 | Node C | An active conflict still returns `PLAN_CONFLICT`. |
-| Node D | E ownership is still required: an owned E table, or the literal `E2E: none — <reason>`. Nest `wayne-test-design` when there is no matrix. |
-| Unit rules | Read [the plan contract](plan-contract.md) § 4 before writing units. Its rules on unit size, dependencies, interface definitions, and the unit graph apply to lite units. |
-| Node G onward | Reviews, ADJ, N, present, checkpoint handoff — unchanged. |
-| Boundary | Planning writes only the new plan under `<state>/plans/`; the repository does not change. |
+| Node D | E ownership is still necessary: an owned E table, or the literal `E2E: none — <reason>`. If no matrix exists, nest `wayne-test-design`. |
+| Units | Read [the plan contract](plan-contract.md) section 3 before you write units. Its rules on unit size (3.1), dependencies (3.3), the unit graph (3.4), and interface definitions (3.5) apply to lite units. |
+| Node G onward | The reviews, ADJ, N, the presentation, and the checkpoint handoff are unchanged. |
+| Boundary | Planning writes only the new plan under `<state>/plans/`. The repository does not change. |
 
-A living spec may exist even with no decision log — an old topic getting a small change. Read it as context and cite it; do not trace every `R<number>` in it, and do not amend it. Because it exists, the design-conformance voice applies.
+A living spec can exist with no decision log, for example when an old topic gets a small change. Read the spec as context and cite it. Do not trace every `R<number>` in it, and do not amend it. Because the spec exists, the design-conformance voice applies.
 
-## Research — three fixed lanes, dispatched together
+## Research: three fixed lanes, dispatched together
 
-This is where a lite plan earns its keep. The failure this path exists to prevent is changing something and discovering its other callers afterwards, so research is the one step that gets **more** attention here, not less.
+A lite plan fails when it changes a surface and finds the other callers of that surface afterwards. Research prevents that failure. This path therefore gives research more attention than any other step.
 
-Dispatch these three as parallel subagents in one batch. They are fixed: do not expand the set by judgment, and do not skip one because the change "looks contained" — that judgment is the thing being checked.
+Dispatch these three lanes as parallel subagents in one batch. The set is fixed. Do not add a lane by judgment. Do not skip a lane because the change looks contained: that judgment is what the lane checks.
 
-1. **Blast radius.** Who calls or consumes the surface being changed — direct callers, and indirect consumers such as jobs, scripts, CLI entry points, APIs, and other repositories. Classify each as dead, legacy, or shared. Report exact `path::symbol` plus how it consumes the surface.
-2. **Existing test coverage.** Which tests already exercise this behavior, whether any currently asserts the wrong expectation, and whether the seam is mocked past the real chain. This decides where RED comes from: an existing failing test, an updated one, or a new one.
-3. **Pattern to follow.** How the repository already does this kind of thing, named as a concrete `path::symbol` to mirror.
+1. **Blast radius.** Find who calls or consumes the surface that changes. Include the direct callers and the indirect consumers, such as jobs, scripts, CLI entry points, APIs, and other repositories. Classify each one as dead, legacy, or shared. Report the exact `path::symbol` and how it consumes the surface.
+2. **Existing test coverage.** Find which tests already exercise this behavior. Report whether a test asserts the wrong expectation now. Report whether a mock at the seam replaces the real chain. This lane decides where RED comes from: an existing failing test, an updated test, or a new test.
+3. **Pattern to follow.** Find how the repository already does this kind of work. Name a concrete `path::symbol` to mirror.
 
-Each lane returns findings and evidence only; none of them edits anything. Their output lands directly in the plan's second and third sections.
+Each lane returns findings and evidence only. No lane edits anything. The output of the lanes goes directly into the second and third sections of the plan.
 
-If lane 1 finds a consumer whose compatibility policy is not already decided — a deletion, a deprecation, a migration — that is an unresolved product choice. Return to node C; do not pick delete, preserve, or deprecate here.
+Lane 1 can find a consumer whose compatibility policy is not decided: a deletion, a deprecation, or a migration. That is an unresolved product choice. Return to node C. Do not select delete, preserve, or deprecate here.
 
-## The plan — four sections
+## The plan: four sections
 
-Same frontmatter and filename convention as the standard template. Four sections, and nothing that would be empty:
+Use the same frontmatter and filename convention as the standard template. Write four sections, and write no section that would be empty:
 
 ```markdown
 ## What changes
@@ -80,12 +80,13 @@ E2E: none — <reason>
 - Repository evidence: <`path::symbol` the research lanes returned>
 ```
 
-`Design conformance: none — <reason>` goes in `## Sources` when no living spec exists.
+If no living spec exists, put `Design conformance: none — <reason>` in `## Sources`.
 
-Add a section only when it carries something a `wayne-work` agent cannot execute without. Never add one to look thorough.
+Add a section only if a `wayne-work` agent cannot execute without its content. Never add a section to look thorough.
 
 ## Boundaries of this path
 
-- **Do not** open a decision log, write to `docs/specs/`, or run a decision DAG. If the WHAT is not settled, this is not a lite plan and not a standard plan — it is `wayne-mind-explode`, and this run stops and says so.
-- **Do not** invent `R<number>`s. Requirements are minted only in a spec's `## Requirements`; a lite plan traces to the request itself.
-- **Do not** skip node D. A small change with a user-visible effect still needs its E row, and one with none still needs to say so.
+- Do not open a decision log, write to `docs/specs/`, or run a decision DAG. If the WHAT is not settled, the work is neither a lite plan nor a standard plan. It belongs to `wayne-mind-explode`. Stop this run and say so.
+- Do not invent an `R<number>`. Only the `## Requirements` section of a spec creates requirements. A lite plan traces to the request itself.
+- Keep the request of the user in the working context. Do not convert it into a synthetic schema.
+- Do not skip node D. A small change with a user-visible effect still needs its E row. A change with no user-visible effect still needs to say so.

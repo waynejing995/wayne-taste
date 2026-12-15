@@ -1,27 +1,32 @@
 # Source-fidelity review protocol
 
-Use this protocol for the independent semantic review after drafting. The plan contract owns the required information; this review judges source fidelity and downstream transfer through contextual reading.
+Use this protocol for the independent semantic review of a drafted plan. The plan contract owns the required information. This review reads in context and judges two things: fidelity to the sources, and the transfer to the downstream stages.
 
 ## Source-to-plan review
 
-Read every upstream artifact completely. Build an independent obligation list before relying on the author's working coverage map, then reconcile source, map, and plan in both directions. For each source clause, record whether it is a product requirement, decision, review finding, rationale, example, or non-normative context, with the surrounding evidence that determines that classification. Missing or misclassified obligations fail the review.
+1. Read every upstream artifact completely.
+2. Build an independent obligation list before you rely on the working coverage map of the author.
+3. Reconcile the source, the map, and the plan in both directions.
+4. For each source clause, record its class: product requirement, decision, review finding, rationale, example, or non-normative context. Record the surrounding evidence that decides the class.
 
-Do not use headings, table shape, ID prefixes, keywords, substring search, or regex as a completeness or semantic-equivalence oracle. They may locate text, but contextual reading owns classification. A source can express a requirement under an unexpected heading, and an `R1`-shaped review finding can remain a finding.
+A missing obligation or a wrong class fails the review.
+
+Headings, table shape, ID prefixes, keywords, substring search, and regex can help you find text. They do not show that the plan is complete or that two texts mean the same. Contextual reading owns the classification. A source can state a requirement under an unexpected heading. A review finding that looks like `R1` is still a finding.
 
 ## Seed-by-seed review
 
-Read the original matrix, approved decision log/spec, repository, working coverage map, and unmodified plan. For every source seed, independently:
+Read the original matrix, the approved decision log or spec, the repository, the working coverage map, and the unmodified plan. For every source seed, do these steps independently:
 
-1. Read its complete source row in context. State its accepted behavior, rejected behavior, boundary classes, order or state timing, quantities, modality or negation, and other qualifiers that affect observable behavior.
-2. Locate its one plan disposition: the mapped U scenario or `Dropped Seeds` reason. Compare behavior sets and qualifiers, not shared words. Moving the behavior to a real unit surface or paraphrasing it is allowed only when the obligations remain equivalent.
-3. For a drop, require approved source and repository evidence that no U scenario is warranted, and identify where the behavior remains carried or why it no longer applies. Convenience, duplication, or low priority alone does not justify losing an obligation.
-4. Emit one report item with the seed ID, source row, disposition, preserved semantic obligations, evidence, and `PASS` or `FAIL`. Explain every failure as a specific narrowing, widening, normalization, omission, or qualifier change.
+1. Read the complete source row in context. State its accepted behavior, rejected behavior, boundary classes, order or state timing, quantities, modality or negation, and every other qualifier that affects observable behavior.
+2. Find its one disposition in the plan: the mapped U scenario or the `Dropped Seeds` reason. Compare the behavior sets and the qualifiers, not the shared words. The plan may move the behavior to a real unit surface or paraphrase it only if the obligations stay equivalent.
+3. For a drop, require evidence from an approved source and from the repository that no U scenario is necessary. Identify where the behavior is still carried, or why it no longer applies. Convenience, duplication, or low priority alone does not justify the loss of an obligation.
+4. Emit one report item with the seed ID, the source row, the disposition, the preserved semantic obligations, the evidence, and `PASS` or `FAIL`. Explain every failure as a specific narrowing, widening, normalization, omission, or qualifier change.
 
-Any seed failure fails the source-fidelity review. Report it as a finding; the main agent adjudicates and revises it after the single round. Do not infer semantic equivalence from seed identity, similar vocabulary, template agreement, or Markdown shape.
+One seed failure fails the source-fidelity review. Report it as a finding. The main agent adjudicates the finding and revises the plan after the single round. Do not infer semantic equivalence from seed identity, similar vocabulary, agreement with the template, or Markdown shape.
 
 ## Behavioral review fixtures
 
-Use these paired fixtures to evaluate reviewer behavior, not as lexical rules. Equivalent paraphrases should pass; behavior-set or qualifier changes should fail.
+Use these paired fixtures to evaluate the behavior of a reviewer. They are not lexical rules. An equivalent paraphrase passes. A change to a behavior set or to a qualifier fails.
 
 | Exact source seed | Candidate disposition | Expected judgment |
 | --- | --- | --- |
@@ -35,5 +40,5 @@ Use these paired fixtures to evaluate reviewer behavior, not as lexical rules. E
 | Record the audit event before publishing. | A valid change → publish, then append its audit event → both eventually occur. | FAIL: changes before to after even though both actions remain. |
 | Never persist raw tokens. | Any success or failure path → store derived metadata only → no raw token is written. | PASS: preserves universal negation. |
 | Never persist raw tokens. | A normal request → usually redact the token before storage → most rows omit it. | FAIL: weakens never to usually. |
-| Reject calls to the retired v1 endpoint. | Drop: approved decision D4 removes the endpoint and repository tracing confirms no v1 callable remains; D4’s deletion unit and absence verification carry the obligation. | PASS only when the cited sources and plan prove the endpoint is unreachable and the behavior was not silently omitted. |
+| Reject calls to the retired v1 endpoint. | Drop: approved decision D4 removes the endpoint and repository tracing confirms no v1 callable remains. D4’s deletion unit and absence verification carry the obligation. | PASS only when the cited sources and plan prove the endpoint is unreachable and the behavior was not silently omitted. |
 | Reject calls to the retired v1 endpoint. | Drop: duplicate or low priority. | FAIL: the reason does not preserve or retire the required behavior. |

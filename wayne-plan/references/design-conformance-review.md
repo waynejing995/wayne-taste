@@ -1,47 +1,47 @@
 # Design-conformance review protocol
 
-Use this protocol for the independent design review after drafting. The [source-fidelity protocol](source-fidelity-review.md) owns whether every upstream obligation survived; the [execution-readiness protocol](execution-readiness-review.md) owns whether a fresh agent could execute the plan. This review asks one question only: **is the plan building THIS design?**
+Use this protocol for the independent design review of a drafted plan. The [source-fidelity protocol](source-fidelity-review.md) owns whether every upstream obligation reached the plan. The [execution-readiness protocol](execution-readiness-review.md) owns whether a fresh agent can execute the plan. This review asks one question: does the plan build this design?
 
-A plan can satisfy every requirement and every decision and still build a different system — state under a different owner, a seam in a different place, a flow that skips a component the spec's diagram routes through. The obligations survive; the architecture does not. That drift is invisible to the other two voices by construction: one checks clauses, the other judges the plan as written.
+A plan can satisfy every requirement and every decision and still build a different system. Examples: state under a different owner, a seam in a different place, or a flow that skips a component of the spec diagram. The obligations survive, and the architecture does not. The other two voices cannot see that drift: one voice checks clauses, and the other voice judges the plan as written.
 
-Read the living spec (or the `wayne-auto-design-task` `design.md` that is the plan's origin), the decision log, and the plan. The spec's diagrams, interface blocks, ownership statements, and technology constraints are the design; the plan is a claim about how it will be built. Compare them.
+Read the living spec, the decision log, and the plan. If the origin of the plan is a `wayne-auto-design-task` `design.md`, read that file as the spec. The design is the diagrams, the interface blocks, the ownership statements, and the technology constraints of the spec. The plan is a claim about how the design will be built. Compare the two.
 
 ## When this voice does not apply
 
-This review needs a design to compare the plan against. When the plan's origin is a converged direct request with no living spec and no auto-design `design.md`, there is nothing to compare and this voice does not run — do not promote the request's own prose into a substitute design and then check the plan against it, which only confirms the plan agrees with itself.
+This review needs a design to compare the plan against. If the origin is a converged direct request with no living spec and no auto-design `design.md`, this voice does not run. Do not make the prose of the request into a substitute design and check the plan against it. That check only confirms that the plan agrees with itself.
 
-That is a declared not-applicable, never a silent omission and never a downgraded review: the plan records `Design conformance: none — <reason>` so a reader can challenge whether the origin really had no design surface. A missing or failed execution of an applicable voice is a different thing and returns `REVIEW_UNAVAILABLE`.
+The voice is then declared as not applicable. It is not silently omitted, and the review is not downgraded. The plan records `Design conformance: none — <reason>`, so a reader can challenge whether the origin really had no design surface. An applicable voice that is missing or that failed is a different case: it returns `REVIEW_UNAVAILABLE`.
 
 ## Component and ownership
 
-- Every unit names the spec component, interface, or ownership surface it realizes, or says it is cleanup with none. A unit naming a surface the spec does not have is unapproved design.
-- State the spec assigns to one owner is written by that owner in the plan. A second writer, a cache the plan invents, or a value resolved from somewhere else is the SSoT drift class and is a BLOCKER.
-- A component the spec names and no unit realizes is unbuilt design. A component the plan introduces and the spec does not name is unapproved design. Both are findings, and the second is worse because it looks like progress.
+- Every unit names the spec component, interface, or ownership surface that it realizes, or says that it is cleanup with none. A unit that names a surface that the spec does not have is unapproved design.
+- If the spec assigns state to one owner, that owner writes the state in the plan. A second writer, a cache that the plan invents, or a value resolved from another place is SSoT drift. It is a BLOCKER.
+- A component that the spec names and no unit realizes is unbuilt design. A component that the plan adds and the spec does not name is unapproved design. Both are findings. The second is worse, because it looks like progress.
 
 ## Interfaces and flow
 
-- Signatures, parameters, return shapes, and errors match the spec's interface blocks. A widened, narrowed, renamed, or re-owned surface is a finding even when every requirement still passes through it.
-- Trace each spec `sequenceDiagram` through the plan's units. Name any step the plan drops, reorders, or routes through a different component.
-- The `## Technology and frameworks` constraints — version floors, platform limits, licences, costs — are carried, not re-decided. A plan choosing a different library has made a product decision it does not own.
+- Signatures, parameters, return shapes, and errors match the interface blocks of the spec. A surface that is widened, narrowed, renamed, or re-owned is a finding, although every requirement still passes through it.
+- Trace each `sequenceDiagram` of the spec through the units of the plan. Name each step that the plan drops, reorders, or routes through a different component.
+- The plan carries the `## Technology and frameworks` constraints and does not decide them again. Those constraints are version floors, platform limits, licences, and costs. A plan that selects a different library made a product decision that it does not own.
 
 ## Declared deviation
 
-A plan may deviate where it declares the deviation and its reason against the named spec surface. Judge the declaration:
+A plan may deviate if it declares the deviation and the reason against the named spec surface. Judge the declaration:
 
-- a HOW-level reason — a repository constraint the design did not know about — is acceptable; report it as informational so the user still sees it;
-- a WHAT-level reason is an unapproved design change: it needs a decision, not a sentence in a plan;
-- an undeclared deviation is a BLOCKER whatever its merit.
+- A HOW-level reason is acceptable. An example is a repository constraint that the design did not know. Report it as informational, so the user still sees it.
+- A WHAT-level reason is an unapproved design change. It needs a decision, not a sentence in a plan.
+- An undeclared deviation is a BLOCKER, whatever its merit.
 
 ## When the sources disagree
 
-The spec's `## Decisions` and its architecture surfaces are in force together. Where they contradict each other, that is a finding against the upstream sources and not licence for the plan to pick a side. Report it and name both.
+The `## Decisions` of the spec and its architecture surfaces are in force together. If they contradict each other, that is a finding against the upstream sources. It does not permit the plan to select one side. Report the contradiction and name both sides.
 
-Do not judge whether the design is good — that was settled upstream, and re-opening it here is the failure the product voice already owns at design time. A conviction that the design itself is wrong is a challenge to a decision: report it as exactly that and let adjudication route it to the user.
+Do not judge whether the design is good. That question was settled upstream. The product voice owns it at design time, and to reopen it here is a failure. If you are convinced that the design itself is wrong, that conviction challenges a decision. Report it as a challenge to a decision, and adjudication routes it to the user.
 
 ## Non-oracles
 
-Matching vocabulary, a unit named after a component, and a plan that reads plausibly are not conformance. Two different designs describe the same feature with the same nouns. Compare what owns what and what calls what.
+These items are not conformance: matching vocabulary, a unit with the name of a component, and a plan that reads plausibly. Two different designs can describe the same feature with the same nouns. Compare what owns what and what calls what.
 
 ## Reporting
 
-Every finding cites the spec surface and the plan surface it compares and quotes both. An ownership violation, an undeclared deviation, or an unrealized component is a BLOCKER; a declared HOW-level deviation is informational. Return the harness-provided JSON object; add no prose wrapper and no compliments.
+Every finding cites the spec surface and the plan surface that it compares, and quotes both. An ownership violation, an undeclared deviation, or an unrealized component is a BLOCKER. A declared HOW-level deviation is informational. Return the JSON object that the harness provides, with no prose around it and no compliments.

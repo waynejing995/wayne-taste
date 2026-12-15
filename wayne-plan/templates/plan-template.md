@@ -3,8 +3,8 @@ title: <Plan title>
 type: <feat|fix|refactor>
 status: active
 date: YYYY-MM-DD
-origin: <repo-relative source path or none — converged direct request>
-decisions: <repo-relative decision-log path or none — no decision log exists>
+origin: <repo-relative spec path, absolute <state>/runs/<topic>/design.md path from wayne-auto-design-task, or none — converged direct request>
+decisions: <absolute <state>/runs/<topic>/decision-log.jsonl path or none — no decision log exists>
 ---
 
 # <Plan title>
@@ -39,7 +39,7 @@ decisions: <repo-relative decision-log path or none — no decision log exists>
 
 ### Applicable Lessons
 
-- <Project or Wayne lesson and concrete mitigation, or exact sentinel with reason.>
+- <Project or Wayne lesson and concrete mitigation, or `none — <reason>`.>
 
 ## Key Technical Decisions
 
@@ -177,8 +177,8 @@ none — control flow is fully specified by the approach
 
 | Finding | Disposition | Decision | Evidence | Action | User outcome |
 | --- | --- | --- | --- | --- | --- |
-| F1 (engineering) | CARRIER_LOSS | D12 | <the bytes the classification rests on> | <revision made> | n/a |
-| F2 (product) | CHALLENGES_DECISION | D7 | <what the reviewer had that D7 did not> | none — non-blocking | stands |
+| F1 (execution-readiness) | CARRIER_LOSS | D12 | <the bytes the classification rests on> | <revision made> | n/a |
+| F2 (design-conformance) | CHALLENGES_DECISION | D7 | <what the reviewer had that D7 did not> | none — non-blocking | stands |
 
 ## Sources & References
 

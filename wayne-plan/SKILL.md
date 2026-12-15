@@ -9,12 +9,13 @@ Produce an English implementation plan that a fresh `wayne-work` agent can execu
 
 ## Boundary
 
-- Preserve the ownership chain: `wayne-test-design` owns E rows, this skill owns U rows and the plan, `wayne-work` owns `☐` transitions, `wayne-verify` owns `⬜` transitions, and `wayne-checkpoint` owns handoff packaging.
-- An approved decision log is upstream read-only. Do not restore the retired `plan-complete` writeback or add a plan link there; the plan and checkpoint carry that relationship without creating a second state writer.
-- Stop on unresolved product behavior or compatibility policy; do not silently choose it. Do not brainstorm, design the test matrix, implement code, run the feature, commit, or ship.
-- The main session writes and revises the plan file itself, at every node. Subagents in this skill only read and report: research lanes, deepening agents, and review voices. Never dispatch a subagent to draft, revise, or strengthen the plan. The plan is where this session's reading of the sources becomes design; a worker that did not do that reading writes units that state intent and leave the design to `wayne-work`.
-- Never invoke or depend on `gstack` or a `gstack`-named skill. Review criteria and reviewer templates stay provider-agnostic and independent of the authoring context; only the dispatch mechanism may be host-specific.
-- Before the final checkpoint handoff, planning may change only the new plan file under `<state>/plans/`. The repository must not change. `wayne-checkpoint` separately owns its checkpoint artifacts under `<state>/checkpoints/`. `wayne-context-init` is a separate stage that runs before planning starts and owns its task file and its checks; planning reads that file and never writes it. If source artifacts or unrelated files need edits, stop and ask the user to fix or expand scope first.
+- **Owners.** `wayne-test-design` owns E rows. This skill owns U rows and the plan. `wayne-work` owns `☐` transitions. `wayne-verify` owns `⬜` transitions. `wayne-checkpoint` owns handoff packaging.
+- **The main session writes the plan.** The main session writes and revises the plan file at every node. Subagents in this skill only read and report. They are the research lanes, the deepening agents, and the review voices. Do not dispatch a subagent to draft, revise, or strengthen the plan. The plan is where the reading of the sources becomes design. A worker that did not read the sources writes units that state intent and leave the design to `wayne-work`.
+- **Planning writes one file.** Before the checkpoint handoff, planning changes only the new plan file under `<state>/plans/`. The repository must not change. `wayne-checkpoint` owns its own artifacts under `<state>/checkpoints/`. If a source artifact or an unrelated file needs an edit, stop. Ask the user to fix the source or to expand the scope.
+- **Upstream files are read-only.** An approved decision log is read-only. Do not restore the retired `plan-complete` writeback, and do not add a plan link to the decision log. The plan and the checkpoint carry that relationship, so no second state writer exists. `wayne-context-init` is a separate stage that runs before planning. It owns the task context file and its checks. Planning reads that file and never writes it.
+- **Product choices go upstream.** If product behavior or compatibility policy is unresolved, stop. Do not choose it silently. Do not brainstorm, design the test matrix, implement code, run the feature, commit, or ship.
+- **Read for meaning.** Headings, section order, table shape, ID prefixes, keywords, substring checks, regex, scripts, and agreement with the template can help you find text. They never prove what a source means or that a plan is complete.
+- **No `gstack`.** Never invoke or depend on `gstack` or a `gstack`-named skill. Review criteria and reviewer templates stay provider-agnostic and independent of the authoring context. Only the dispatch mechanism may be host-specific.
 
 ## Flow
 
@@ -59,7 +60,7 @@ flowchart TB
     E --> F
     F --> DP
     DP -->|"no weak section"| G
-    DP -->|"2-5 weak"| DS
+    DP -->|"1-5 weak"| DS
     DP -->|"too thin to deepen"| F
     DS --> G
     G -->|"yes"| J
@@ -82,105 +83,182 @@ flowchart TB
 
 ### S. Pick the path
 
-- Read `../_shared/pipeline-id-contract.md` completely, then resolve `<state>` with `../_shared/scripts/wayne-state-dir.sh` (`STATE=$(bash <skill-dir>/../_shared/scripts/wayne-state-dir.sh)`). If the resolver fails, report that and stop; never fall back to a repo-local `.wayne/` or `/tmp`. The plan is written to `$STATE/plans/`. Then answer one structural question before reading anything expensive: **does this run carry a decision log?**
-- **Yes** — a design run just handed off. Continue at A: there are `R<number>`s, decisions, and U-SEED rows that must be traced forward, and the standard path exists to carry them.
-- **No** — a converged direct request. Load [lite planning](references/lite-planning.md) and follow it; it replaces A, B, E, and F, and rejoins at C. Do not read the standard template or build a working coverage map — there are no upstream obligations to map.
-- This is a fact about the run's inputs, not a size judgment, so it cannot be argued either way. A living spec with no decision log is still the lite path: read the spec as context, cite it, amend nothing.
-- Either way, if the WHAT is unsettled, neither path applies — stop and route to `wayne-mind-explode`.
-- On both paths, if the repository has a `GLOSSARY.md`, read it and use its terms in the plan, so units, names, and the spec share one vocabulary.
-- On both paths, before reading anything else: if `$STATE/runs/<topic>/context.md` does not exist, run `wayne-context-init` for this topic as its own stage, wait for it to return, then start planning. Read that file and `$STATE/context.md`; do not edit either. Every unit's verification command comes from the task file's `## Run` section; a command the plan needs that is not there goes in the unit as a planned output, not into the file. A unit whose proof needs an `## Unknown` line closed depends on the unit that closes it ([context model](../_shared/context-model.md)).
+Do these steps on both paths, before you read anything else:
+
+1. Read `../_shared/pipeline-id-contract.md` completely.
+2. Resolve `<state>` with `STATE=$(bash <skill-dir>/../_shared/scripts/wayne-state-dir.sh)`. If the resolver fails, report the failure and stop. Never fall back to a repo-local `.wayne/` or to `/tmp`. The plan goes in `$STATE/plans/`.
+3. If `$STATE/runs/<topic>/context.md` does not exist, run `wayne-context-init` for this topic as its own stage. Wait for it to return.
+4. Read `$STATE/runs/<topic>/context.md` and `$STATE/context.md`. Do not edit them.
+5. If the repository has a `GLOSSARY.md`, read it and use its terms in the plan. The units, the names, and the spec then share one vocabulary.
+
+Then answer one question before you read anything expensive: does this run carry a decision log?
+
+- **Yes.** A design run handed off. Continue at A. The `R<number>` requirements, the decisions, and the U-SEED rows must be traced forward. The standard path exists to carry them.
+- **No.** The input is a converged direct request. Load [lite planning](references/lite-planning.md) and follow it. It replaces A, B, E, and F, and it rejoins at C. Do not read the standard template or build a working coverage map. No upstream obligations exist to map.
+
+The answer is a fact about the inputs of the run. It is not a judgment about size, so nobody can argue it. A living spec with no decision log is still the lite path: read the spec as context, cite it, and amend nothing.
+
+On both paths, if the WHAT is not settled, neither path applies. Stop and route to `wayne-mind-explode`.
+
+The task context file also governs verification ([context model](../_shared/context-model.md)):
+
+- The verification command of every unit comes from the `## Run` section of the task context file.
+- If the plan needs a command that is not in that section, put the command in the unit as a planned output. Do not add it to the file.
+- If the proof of a unit needs an `## Unknown` line closed, that unit depends on the unit that closes the line.
 
 ### A. Discover sources
 
-- Select inputs in priority order: decision log, spec, then an already-converged direct request. When present, the decision log is the WHAT-level source of truth; HOW detail belongs to the plan.
-- A small, unambiguous direct request is a complete standalone Plan input; it does not require Mind Explode, a decision log, or a spec. Route upstream only when a missing WHAT choice would change scope, behavior, risk, or compatibility.
-- Read `../_shared/pipeline-id-contract.md` completely. Preserve upstream bytes: map legacy numeric decision rows to `D<number>` only in the working coverage map. Use source meaning and artifact ownership—not headings, prefixes, keywords, or regex—to distinguish requirements, decisions, and review findings.
-- Follow references to the original test matrix. Read its complete E contract and provisional U-SEED information regardless of headings or table layout, plus relevant repository files and tests, all active plans that touch the work, and applicable project or Wayne lessons.
-- Read each candidate lesson's trigger and decide applicability semantically. For every match, carry its title/path, trigger, prevention, and a concrete mitigation into `Applicable Lessons`; do not turn a non-match into a constraint. Record an explicit reason when none apply or an upstream decision dismissed the recall.
-- Read [the plan contract](references/plan-contract.md) completely before authoring. It defines semantic ownership and review expectations, not a Markdown grammar.
+- Select the inputs in this priority order: decision log, spec, converged direct request. When a decision log is present, it is the source of truth for WHAT. HOW detail belongs to the plan.
+- A small, unambiguous direct request is a complete input. It does not need Mind Explode, a decision log, or a spec. Route upstream only if a missing WHAT choice changes scope, behavior, risk, or compatibility.
+- Keep the upstream bytes unchanged. Map a legacy numeric decision row to `D<number>` only in the working coverage map.
+- Classify each clause as a requirement, a decision, or a review finding. Use the meaning of the clause and the owner of its artifact.
+- Follow the references to the original test matrix. Read its complete E contract and its provisional U-SEED information, in any heading or table layout.
+- Read the relevant repository files and tests, every active plan that touches the work, and the applicable project lessons and Wayne lessons.
+- Read the trigger of each candidate lesson. Decide from its meaning whether the lesson applies.
+- For each lesson that applies, put its title or path, its trigger, its prevention, and a concrete mitigation into `Applicable Lessons`. Do not make a constraint from a lesson that does not apply.
+- If no lesson applies, or an upstream decision dismissed the recall, record the reason.
+- Read [the plan contract](references/plan-contract.md) completely before you write the plan.
 
 ### B. Bind evidence and context
 
-- Record the starting `git rev-parse HEAD` and `git status --short`. Use them at review time to prove that the repository did not change (the plan lives under `<state>/plans/`, outside the repo); do not inventory, recursively read, or hash the repository tree.
-- Build a temporary working coverage map from the actual decision log, spec, and matrix. Its shape is free: it exists to help the agent trace requirements, decisions, U-SEED rows, E ownership, exact literals, and forbidden alternatives. Read every source completely and classify obligations in context; never use a parser, headings, IDs, keywords, or regex to claim semantic completeness.
-- Trace each requirement and decision forward to planned units. Inspect architecture, real files and symbols, similar implementation and test patterns, and active-plan assumptions. Compare clauses governing the same behavior and stop upstream when they conflict. Do not ask for information discoverable from these sources.
+- Record the starting `git rev-parse HEAD` and `git status --short`. The reviews use them to prove that the repository did not change. Do not inventory, recursively read, or hash the repository tree.
+- Build a temporary working coverage map from the decision log, the spec, and the matrix. Its shape is free. It helps you trace requirements, decisions, U-SEED rows, E ownership, exact literals, and forbidden alternatives.
+- Read every source completely and classify each obligation in context. A parser cannot show that the map is complete.
+- Trace each requirement and each decision forward to planned units.
+- Inspect the architecture, the real files and symbols, similar implementation and test patterns, and the assumptions of active plans.
+- Compare the clauses that govern the same behavior. If two clauses conflict, stop and return the conflict upstream.
+- Do not ask the user for information that these sources contain.
 
 ### C. Gate active conflicts
 
-- Compare the requested change with every relevant active plan and recorded decision. A contradiction, duplicate ownership, or unresolved product choice is an active conflict; implementation uncertainty is not.
-- On conflict, create no plan. Return the `PLAN_CONFLICT` blocker described by the contract with the conflicting artifacts, owner, and concise Chinese explanation.
+- Compare the requested change with every relevant active plan and recorded decision.
+- An active conflict is a contradiction, duplicate ownership, or an unresolved product choice. Implementation uncertainty is not an active conflict.
+- If an active conflict exists, create no plan. Return the `PLAN_CONFLICT` blocker from plan contract section 6, with the conflicting artifacts, the owner, and a concise Chinese explanation.
 
 ### D. Gate E ownership
 
-- Require the source matrix to contain either an owned E table or the approved literal `E2E: none — <reason>`. Do not invent, drop, normalize, reorder, or status-change E content.
-- For a converged standalone direct request with no matrix, invoke `wayne-test-design` as a nested owner and resume here with its returned artifact; do not invoke Mind Explode or author the matrix yourself. For other inputs, or if test design cannot establish E ownership, create no plan. Return the `MISSING_E2E` blocker with the affected artifacts, owner, and explanation.
+- The source matrix must contain an owned E table or the approved literal `E2E: none — <reason>`. Do not invent, drop, normalize, reorder, or status-change E content.
+- If the input is a converged standalone direct request with no matrix, invoke `wayne-test-design` as a nested owner. Resume here with the artifact that it returns. Do not invoke Mind Explode, and do not write the matrix yourself.
+- For other inputs, or if test design cannot establish E ownership, create no plan. Return the `MISSING_E2E` blocker with the affected artifacts, the owner, and the explanation.
 
 ### E. Trace cleanup surfaces
 
-- Identify replaced functions, routes, jobs, configuration, and public interfaces; trace their callers and external consumers. Classify each surface as dead, legacy, or shared.
-- Carry approved cleanup into units. If compatibility behavior has no upstream decision, return to C instead of selecting delete, preserve, or deprecate policy.
+- Identify the replaced functions, routes, jobs, configuration, and public interfaces. Trace their callers and their external consumers.
+- Classify each surface as dead, legacy, or shared.
+- Carry approved cleanup into units.
+- If compatibility behavior has no upstream decision, return to C. Do not select a delete, preserve, or deprecate policy.
 
 ### F. Draft the canonical plan
 
-- Use [the plan template](templates/plan-template.md) as a readable starting point, not a grammar. Choose the next unused filename for the current date under `$STATE/plans/`; keep implementation paths repository-relative and the prose English. Adapt headings or grouping when that makes the plan clearer without losing required information.
-- Right-size detail to the actual dependency graph and risk. A small standalone change may use one or a few compact units; cross-cutting or high-risk work needs enough detail to close its real interfaces and failure paths. Never add units, prose, or review work to satisfy a size/depth quota.
-- Order units by dependency. Give every unit closed inputs/outputs, files and symbols, concrete control logic, test ownership, E coverage, verification, and source traces so another agent can implement it from the plan plus repository.
-- Cut and connect the units by [the plan contract](references/plan-contract.md) § 4. It owns what a unit carries, how large a unit is, what counts as a dependency, and the `## Unit Graph` that closes the cut. `wayne-work` runs in parallel only what that graph leaves independent.
-- When a unit adds or changes a gate, validator, or classifier, close the producer-to-judge boundary inside that unit: the author's instructions generated from the judge's own constant, the rule's literal example round-tripped through the judge, and a pinned snapshot of what the judge receives. See `../_shared/cybernetics-lens.md` §4a.
-- Preserve the complete E contract without changing its meaning, rows, IDs, or status. Re-author every source seed against a real `path::symbol` without changing its semantic obligations, map or drop each seed once with evidence, add any new U coverage explicitly, and bind every U scenario to one unit. Keep both statuses under their downstream owners.
-- **PR slicing — vertical features, NEVER by line count or horizontal layers:** Default to **one PR per cohesive vertical feature** that works end-to-end when merged. NEVER slice a feature by an arbitrary LOC quota (e.g., ~200–500 LOC) or by horizontal layers (backend vs frontend vs docs, schema-only without consumers, half-wired UI) that leave intermediate merges unusable until stitched together later. Add a `## PR Stack Plan` ONLY when there is a real natural boundary: (1) a genuine hot-deploy expand/contract safety seam where phase 1 must run in production before phase 2, (2) a cross-repo boundary, or (3) multiple genuinely independent vertical capabilities where each PR delivers a complete, usable, end-to-end working increment on its own (compiles, passes tests/lint, hot-deploy-safe).
+- Start from [the plan template](templates/plan-template.md). Choose the next unused filename for the current date under `$STATE/plans/`.
+- Write the prose in English. Keep implementation paths repository-relative.
+- You may adapt headings or grouping if the plan becomes clearer and loses no required information.
+- Match the detail to the real dependency graph and the real risk. A small standalone change may use one unit or a few compact units. Cross-cutting or high-risk work needs enough detail to close its real interfaces and failure paths.
+- Never add units, prose, or review work to meet a size quota or a depth quota.
+- Cut and connect the units by [the plan contract](references/plan-contract.md) section 3. That section owns the unit size, the unit fields, the dependencies, the unit graph, the interfaces, the files, and the identifiers. Another agent must be able to implement each unit from the plan and the repository.
+- Carry the E contract and write the U rows by plan contract section 4. That section owns the E copy, the U rows, and the source seeds.
+- If a unit adds or changes a gate, a validator, or a classifier, close the producer-to-judge boundary inside that unit. The unit generates the instructions of the author from the constant of the judge. The unit passes the literal example of the rule through the judge. The unit pins a snapshot of what the judge receives. See `../_shared/cybernetics-lens.md` §4a.
+
+PR slicing:
+
+- The default is one PR for each cohesive vertical feature that works end-to-end when it merges.
+- Never slice a feature by a line-count quota, for example 200 to 500 lines.
+- Never slice a feature by horizontal layers. Examples are backend versus frontend versus docs, a schema with no consumers, and a half-wired UI. Such slices leave intermediate merges unusable until a later PR joins them.
+- Add a `## PR Stack Plan` only for a real natural boundary. The three boundaries are:
+  1. a hot-deploy expand/contract safety seam, where phase 1 must run in production before phase 2
+  2. a cross-repo boundary
+  3. several independent vertical capabilities, where each PR delivers a complete, usable, end-to-end increment by itself: it compiles, passes tests and lint, and is hot-deploy-safe
 
 ### DP/DS. Score and strengthen before review
 
-- Standard path only; a lite plan skips this and goes straight to G. Read [deepening](references/deepening.md), which owns the scoring, the section checklists, and the post-strengthening check.
-- Review asks what is wrong and only fires on a finding. This asks what is **thin** — a decision with no rationale, an Approach that restates its Goal, a test scenario that names no input. None of those breaks a rule, so no voice reports them.
-- Score every section, then take one of three exits: no weak section goes straight to G; two to five go to DS; **more than five, or one critical section failing most of its checklist, returns to F.** A plan too thin to deepen is too thin to review — do not spend the one review round confirming what the author already knows.
-- Strengthening dispatches read-only subagents per selected section, and may cut as well as add. Its output is **not** a finding: it never enters ADJ or `## Review Adjudication`, because nothing here came from a reviewer.
-- It runs on this edge and nowhere else. G is the only review round, so deepening after it would ship unreviewed bytes.
+- This node is for the standard path only. A lite plan skips it and goes to G.
+- Read [deepening](references/deepening.md). It owns the scoring, the section checklists, the three exits, and the check after strengthening.
+- A review asks what is wrong, and it reports only findings. Deepening asks what is thin. Thin text breaks no rule, so no voice reports it.
+- Strengthening output is not a finding. It never enters ADJ or `## Review Adjudication`, because no reviewer produced it.
+- Deepening runs on this edge and nowhere else. G is the only review round, so deepening after G ships bytes that no voice read.
 
 ### G. Run independent reviews
 
-- Dispatch three reviews in fresh, isolated contexts. Voice A carries the [source-fidelity protocol](references/source-fidelity-review.md); voice B carries the [execution-readiness protocol](references/execution-readiness-review.md); voice C carries the [design-conformance protocol](references/design-conformance-review.md). Those three files own the review criteria and stay provider-agnostic.
-- A and B must land on different model families — they argue about the same plan, so a shared family collapses them into one opinion. C asks a question neither of them asks, against a source neither of them compares to, so its independence comes from a fresh isolated context rather than a different family; it may share a family with A or B.
-- The dispatch mechanism is one native read-only subagent per voice, each carrying exactly one protocol path and nothing else, over the same frozen artifact set: every decision log, spec, matrix, the working coverage map, and the plan. No reviewer may edit the repository. A strict reviewer verdict is input to ADJ, not the gate: a findings list that is not empty routes to adjudication, never straight to a revision.
-- Source-fidelity reverse-checks every source obligation and U seed, E ownership, scope, decisions, rationale, and intended behavior in both directions.
-- Execution-readiness independently checks dependency closure, interfaces, real files/symbols, unit ownership, U coverage, E advancement, cleanup, placeholders, and whether a fresh `wayne-work` agent could execute each unit without product redesign or inventing behavior.
-- Design-conformance independently checks that the plan builds the approved architecture: component realization, state ownership, interface signatures, flow order, carried technology constraints, and whether every deviation is declared. A plan can satisfy every obligation and still build a different system, and neither other voice sees that — one reads clauses, the other judges the plan as written. It applies when the origin has a living spec or a `wayne-auto-design-task` `design.md` to compare against; a converged direct request with neither records `Design conformance: none — <reason>` in the plan and dispatches two voices.
-- Every review compares the starting HEAD/status, the agent's write history, and the current diff before checkpoint handoff. Any mutation of the repository fails the scope review. The plan lives under `<state>/plans/` and is not a git artifact. Git evidence is sufficient; do not scan unrelated files.
-- No reviewer may substitute headings, section order, table shape, keywords, substring checks, regex, a script, or template agreement for contextual reading. Provider/tool termination before a report is invalid and must be rerun.
-- Every **applicable** voice must actually execute, and A and B must not collapse onto one model family. A missing mechanism, a failed or empty voice, or that collapse returns `REVIEW_UNAVAILABLE`; never claim a review that did not run, simulate a voice locally, or drop an applicable voice. A declared not-applicable voice is not a downgrade: it is written into the plan with its reason, where a reader can challenge it. Silently omitting one is.
-- A requested model is not a routed model. After the run, read the actual model of each reviewer execution from the host's run metadata. If a voice fell back to the session default, or A and B resolved to one family, the run is void: return `REVIEW_UNAVAILABLE` rather than reporting its gate.
+Dispatch the applicable voices in fresh, isolated contexts. The three protocol files own the review criteria and stay provider-agnostic.
+
+| Voice | Protocol | Question |
+| --- | --- | --- |
+| A | [source-fidelity](references/source-fidelity-review.md) | Did every source obligation and every U seed reach the plan with the same meaning? |
+| B | [execution-readiness](references/execution-readiness-review.md) | Can a fresh `wayne-work` agent execute each unit without product redesign or invented behavior? |
+| C | [design-conformance](references/design-conformance-review.md) | Does the plan build the approved design? |
+
+Which voices apply:
+
+- A and B always apply.
+- C applies if the origin has a living spec or a `wayne-auto-design-task` `design.md`. If the origin has neither, record `Design conformance: none — <reason>` in the plan and dispatch two voices.
+- A declared voice that does not apply is not a downgrade. Its reason is in the plan, where a reader can challenge it. A voice that is silently omitted is a downgrade.
+
+How to dispatch:
+
+- Use one native read-only subagent for each voice. Each subagent carries exactly one protocol path and nothing else.
+- Every voice reads the same frozen artifact set: every decision log, the spec, the matrix, the working coverage map, and the plan.
+- No reviewer may edit the repository.
+- A and B must run on different model families. They argue about the same plan, so a shared family makes them one opinion.
+- C may share a family with A or B. C asks a different question against a different source, so a fresh isolated context makes it independent.
+
+What makes a round valid:
+
+- Every applicable voice executed, on its own routed model, and returned a report.
+- A requested model is not a routed model. After the run, read the actual model of each reviewer execution from the run metadata of the host.
+- If the provider or the tool stops before a report, that execution is invalid. Rerun it.
+- Return `REVIEW_UNAVAILABLE` immediately, and do not report the gate of the run, in each of these cases:
+  - a dispatch mechanism is missing
+  - a voice failed or returned nothing
+  - a voice fell back to the session default
+  - A and B resolved to one model family
+- A run that returns `REVIEW_UNAVAILABLE` is not the one review round. It counts as nothing, and a later run is a new round.
+- Never claim a review that did not run, simulate a voice locally, or drop an applicable voice.
+
+What the round feeds:
+
+- Every review compares the starting HEAD and status, the write history of the agent, and the current diff. A mutation of the repository fails the scope review.
+- Git evidence is sufficient for the scope review. Do not scan unrelated files or repair permissions to prove scope.
+- A strict reviewer verdict is input to ADJ. It is not the gate. A findings list that is not empty goes to adjudication, never directly to a revision.
 
 ### ADJ. Adjudicate findings
 
-- Read [the adjudication contract](../_shared/finding-adjudication.md) completely; it owns the dispositions, the challenge route, and the gate. A reviewer judges the plan's bytes and has no standing over the decisions behind them, so classifying findings against the decision log is this node's job and no reviewer's. Any non-empty findings set arrives here whatever verdict the voices returned; only two valid executions reporting zero findings skip this node.
-- Classify every finding before any plan byte changes. `CARRIER_LOSS` and `REAL_DEFECT` go to H; an undecided product question goes to C; absent E ownership goes to D; a finding contradicting a decision still in force goes to N.
-- Record each finding's disposition, its owning `D<number>`, the evidence, the action, and the user outcome in the plan's review record. Create no separate artifact.
-- Proceed to J once every finding is resolved by a revision or non-blocking. A finding the user already rejected never re-blocks.
+- Read [the adjudication contract](../_shared/finding-adjudication.md) completely. It owns the dispositions, the challenge route, and the gate.
+- A reviewer judges the bytes of the plan. A reviewer has no authority over the decisions behind those bytes. This node, and no reviewer, classifies findings against the decision log.
+- Every findings set that is not empty arrives here, whatever verdict the voices returned. Skip this node only if every applicable voice was valid and reported zero findings.
+- Classify every finding before you change any byte of the plan.
+- `CARRIER_LOSS` and `REAL_DEFECT` go to H. An undecided product question goes to C. Absent E ownership goes to D. A finding that contradicts a decision in force goes to N.
+- Record these items for each finding in `## Review Adjudication`: the disposition, the owning `D<number>`, the evidence, the action, and the user outcome. Create no separate artifact.
+- Go to J when each finding is resolved by a revision or is non-blocking. A finding that the user rejected never blocks again.
 
 ### N. Ask about the challenged decision
 
-- Ask the user one question carrying the `D<number>` and what it decided, the finding verbatim, and what evidence or risk the reviewer has that was not on the table when the decision was made. Never edit the plan to make the finding go away.
-- If the decision stands, record the rejection and return to ADJ with that finding permanently non-blocking.
-- If the user reopens it, stop. Reversal is a new decision record naming the old one in `supersedes`, and this skill may not write the decision log: return `PLAN_CONFLICT` naming the decision and route the reversal upstream.
+- Ask the user one question. The question carries the `D<number>` and what it decided, the finding verbatim, and the new evidence or risk. New means that it was not available when the decision was made.
+- Never edit the plan to remove the finding.
+- If the decision stands, record the rejection. Return to ADJ with that finding permanently non-blocking.
+- If the user reopens the decision, stop. A reversal is a new decision record that names the old one in `supersedes`, and this skill may not write the decision log. Return `PLAN_CONFLICT` that names the decision, and route the reversal upstream.
 
 ### H. Revise from findings
 
-- Only findings ADJ classified `CARRIER_LOSS` or `REAL_DEFECT` reach this node.
-- Fix the smallest owning surface: upstream gap, plan content, template guidance, or coverage-map transcription. Never change an upstream source inside this procedure.
-- Preserve the intended owner/member and semantic obligation; do not weaken a requirement or rename a surface merely to make text look consistent.
-- **One valid round, no re-review.** A round is one dispatch of every applicable voice, and it counts only if it was valid: every applicable voice actually executed, on its own routed model, and returned a report. Anything that returns `REVIEW_UNAVAILABLE` — a missing mechanism, a failed or empty voice, a voice that fell back to the session default, or A and B resolving to one model family — is not a round: rerun it and count nothing.
-- After the one valid round, apply every H revision, then the main agent checks each revision against the finding it answers: the finding is closed, and no unit, U row, E row, or trace outside that finding changed. Record that check in the finding's adjudication row and go to J. Do not dispatch the voices again.
-- If a finding exposes an unresolved product decision or absent E ownership, follow C or D instead of inventing a default. Ask the user only when repository evidence cannot close a required choice.
+- Only findings that ADJ classified `CARRIER_LOSS` or `REAL_DEFECT` reach this node.
+- Fix the smallest surface that owns the defect: an upstream gap, plan content, template guidance, or a transcription error in the coverage map. Never change an upstream source inside this procedure.
+- Keep the intended owner, the intended member, and the semantic obligation. Do not weaken a requirement or rename a surface only to make the text look consistent.
+- One valid round is the only round. After it, apply every H revision. Do not dispatch the voices again.
+- The main agent then checks each revision against its finding. The finding must be closed. No unit, U row, E row, or trace outside that finding may change.
+- Record that check in the adjudication row of the finding, and go to J.
+- If a finding exposes an unresolved product decision or absent E ownership, follow C or D. Do not invent a default. Ask the user only if repository evidence cannot close a required choice.
 
 ### J. Approve and present the plan
 
-- Approve without waiting for the user: once the one valid round is adjudicated and its revisions are applied, set plan status from `active` to `approved` and confirm the repository still has no planning-time mutation. The user's checkpoints in this stage are only N (a challenged decision) and a required choice that H could not close; nothing else pauses for approval.
-- Unless the caller supplied an exact response contract, summarize the approved plan and evidence concisely in Chinese while the plan file remains English. Report its absolute path; discard temporary working notes after the review record no longer needs them.
+- Approve without waiting for the user. When the one valid round is adjudicated and its revisions are applied, set the plan status from `active` to `approved`. Confirm that the repository still has no planning-time mutation.
+- The user decides only two things in this stage: a challenged decision at N, and a required choice that H could not close. Nothing else waits for approval.
+- Unless the caller supplied an exact response contract, summarize the approved plan and the evidence concisely in Chinese. The plan file stays English. Report its absolute path.
+- Discard the temporary working notes when the review record no longer needs them.
 
 ### L. Checkpoint handoff and launch
 
-- Unless the caller explicitly requested return-only or no-checkpoint evaluation, invoke `wayne-checkpoint` in handoff mode with the plan and Test Matrix, `next_agent: wayne-work`, and `trigger: launch`. Checkpoint writes the packet and opens `wayne-work` in a fresh `omp --goal` session (tern → herdr → tmux); it never runs `wayne-work` in this session.
-- Carry the exact authoritative run-scoped test-matrix path. The E block inside the plan is a read-only `⬜` snapshot; no downstream stage may use it as E Status SoT.
-- Report the packet path and the launched session (backend, name, target), then stop. If checkpoint reports that no terminal backend was available, report that blocker with the packet path; the user starts the stage from the packet.
-- Return-only ends after presentation and must not write a packet or launch anything.
+- If the caller requested return-only or no-checkpoint evaluation, end after the presentation. Do not write a packet or launch anything.
+- Otherwise invoke `wayne-checkpoint` in handoff mode with the plan and the Test Matrix, `next_agent: wayne-work`, and `trigger: launch`.
+- Checkpoint writes the packet and opens `wayne-work` in a fresh `omp --goal` session (tern → herdr → tmux). It never runs `wayne-work` in this session.
+- Carry the exact path of the authoritative run-scoped test matrix. The E block inside the plan is a read-only `⬜` snapshot. No downstream stage may use it as the source of truth for E status.
+- Report the packet path and the launched session (backend, name, target), then stop.
+- If checkpoint reports that no terminal backend was available, report that blocker with the packet path. The user starts the stage from the packet.

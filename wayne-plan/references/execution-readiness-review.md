@@ -1,52 +1,64 @@
 # Execution-readiness review protocol
 
-Use this protocol for the independent execution review after drafting. The [plan contract](plan-contract.md) owns the required information and the [source-fidelity protocol](source-fidelity-review.md) owns upstream faithfulness. This review asks one question only: could a fresh `wayne-work` agent execute this plan from the plan plus the repository, without redesigning the product or inventing behavior?
+Use this protocol for the independent execution review of a drafted plan. The [plan contract](plan-contract.md) owns the required information. The [source-fidelity protocol](source-fidelity-review.md) owns faithfulness to the upstream sources. This review asks one question: can a fresh `wayne-work` agent execute this plan from the plan and the repository, without product redesign or invented behavior?
 
-Judge the plan as written. Do not repair it in your head, do not assume the author knows something the plan omits, and do not accept a reasonable-sounding unit whose inputs, symbols, or decisions do not exist yet.
+Judge the plan as written:
+
+- Do not repair the plan in your head.
+- Do not assume that the author knows something that the plan omits.
+- Do not accept a unit that sounds reasonable if its inputs, symbols, or decisions do not exist yet.
 
 ## Dependency closure
 
-Read the units in order and simulate execution.
+Read the units in order and simulate the execution.
 
-- Every input a unit consumes is either already present in the repository or produced by an earlier unit in this plan. A forward reference is a failure.
-- Every output a unit produces has a named consumer, or an explicit statement that it is terminal. An orphan output is dead state.
-- Ordering reflects real data and control dependencies, not narrative convenience. If unit N reads what unit N+2 writes, the order fails.
+- Every input that a unit consumes is already in the repository, or an earlier unit in this plan produces it. A forward reference is a failure.
+- Every output that a unit produces has a named consumer, or the plan states that the output is terminal. An orphan output is dead state.
+- The order follows real data dependencies and control dependencies, not the order of the narrative. If unit N reads what unit N+2 writes, the order fails.
 
 ## Unit shape
 
-Check every unit against [the plan contract](plan-contract.md) § 4: its size, what it names as a dependency, whether independent units share a file, and how it defines each interface it creates or changes. Recompute the `## Unit Graph` from the units' dependency lines; a graph that disagrees with them fails.
+Read [the plan contract](plan-contract.md) section 3 and check every unit against it:
+
+- the size of the unit (3.1)
+- what the unit names as a dependency, and whether two independent units share a file (3.3)
+- how the unit defines each interface that it creates or changes (3.5)
+
+Compute the `## Unit Graph` again from the dependency lines of the units (3.4). A graph that disagrees with those lines fails.
 
 ## Real files and symbols
 
-- Every `path::symbol` resolves in the repository at the reviewed revision, or the plan states plainly that the unit creates it and where.
-- A renamed, moved, or already-deleted surface cited as if it still exists fails.
-- Interface changes name their callers and external consumers. An unlisted caller that the repository shows is a failure, not a detail.
+- Every `path::symbol` resolves in the repository at the reviewed revision, or the plan states that the unit creates it and where.
+- A surface that was renamed, moved, or deleted, and that the plan cites as if it exists, fails.
+- An interface change names its callers and its external consumers. If the repository shows a caller that the plan does not list, that is a failure, not a detail.
 
 ## Closed control logic
 
-- Each unit states concrete behavior: the branch conditions, the error and failure paths, the ordering or state timing that matters, and what is deliberately out of scope.
-- Vague direction is not executable. "Handle errors appropriately", "update the relevant callers", "refactor as needed", and "wire it up" are failures, because two implementers would produce different systems from the same words.
-- Where the plan silently picks a product behavior that no approved source decided, that is an upstream gap, not a plan detail. Report it as a decision the plan is not allowed to make.
+- Each unit states concrete behavior: the branch conditions, the error paths, the failure paths, and the ordering or state timing that matters. Each unit also states what is out of scope on purpose.
+- Vague direction is not executable. "Handle errors appropriately", "update the relevant callers", "refactor as needed", and "wire it up" are failures. Two implementers would build different systems from those words.
+- The plan can silently select a product behavior that no approved source decided. That is an upstream gap, not a plan detail. Report it as a decision that the plan may not make.
 
 ## Ownership and coverage
 
-- Every unit owns its test work explicitly, and every U scenario in the plan binds to exactly one unit. An unbound scenario and a shared scenario are both failures.
+- Every unit owns its test work explicitly.
+- Every U scenario in the plan binds to exactly one unit. A scenario with no unit fails, and a scenario shared by two units fails.
 - The E block is a read-only snapshot. A plan that advances, edits, or re-owns E status fails.
-- Verification per unit is observable: the reader can tell what to run or inspect and what result means done.
+- At least one unit advances each E row, unless the source owns a decision that no E contract applies.
+- The verification of each unit is observable. The reader can tell what to run or inspect, and which result means done.
 
 ## Cleanup and placeholders
 
-- Replaced functions, routes, jobs, configuration, and public interfaces are classified dead, legacy, or shared, with the classification traceable to the repository rather than asserted.
-- No placeholder survives: no `TBD`, no unnamed file, no unresolved alternative, no "decide during implementation".
+- The plan classifies each replaced function, route, job, configuration, and public interface as dead, legacy, or shared. The repository must support the classification. An assertion is not sufficient.
+- No placeholder remains: no `TBD`, no unnamed file, no unresolved alternative, and no "decide during implementation".
 
 ## Scope evidence
 
-Compare the freeze-time git state against the declared allowed mutation paths. Any authored change to the repository is a scope failure. The plan lives under `<state>/plans/`, outside the object store. Git evidence is sufficient; do not scan unrelated files.
+Compare the git state at freeze time with the declared allowed mutation paths. An authored change to the repository is a scope failure. The plan is under `<state>/plans/`, outside the object store. Git evidence is sufficient. Do not scan unrelated files.
 
 ## Non-oracles
 
-Headings, section order, table shape, ID prefixes, keyword or substring matching, regex, scripts, and agreement with the template are never evidence of readiness. A plan can satisfy every heading and still be unexecutable, and a plan can reorder or merge sections and still be complete. Read for meaning.
+These items are never evidence of readiness: headings, section order, table shape, ID prefixes, keyword or substring matches, regex, scripts, and agreement with the template. A plan can have every heading and still be unexecutable. A plan can reorder or merge sections and still be complete. Read for meaning.
 
 ## Reporting
 
-Report each defect at the smallest surface that owns it: upstream gap, plan content, template guidance, or coverage-map transcription. Severity follows the harness definitions — a unit a fresh agent cannot execute as written is a BLOCKER. Return the harness-provided JSON object; add no prose wrapper.
+Report each defect at the smallest surface that owns it: an upstream gap, plan content, template guidance, or a transcription error in the coverage map. Severity follows the harness definitions. A unit that a fresh agent cannot execute as written is a BLOCKER. Return the JSON object that the harness provides, with no prose around it.
