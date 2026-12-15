@@ -93,6 +93,9 @@ export type BridgeRequest =
 			kind?: string;
 			agentName?: string;
 			prRef?: string;
+			wakeAt?: string;
+			wakeCron?: string;
+			wakeNote?: string;
 		}
 	| {
 			verb: "update";
@@ -107,6 +110,10 @@ export type BridgeRequest =
 			kind?: string;
 			agentName?: string;
 			prRef?: string;
+			wakeAt?: string;
+			wakeCron?: string;
+			wakeNote?: string;
+			wakeClear?: boolean;
 		}
 	| { verb: "comment"; from?: string; id: number; body: string }
 	| {
@@ -235,7 +242,7 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 			return { verb: "show", ...(from !== undefined ? { from } : {}), id };
 		}
 		case "create": {
-			assertAllowedKeys(obj, { from: true, title: true, owner: true, watchers: true, links: true, summary: true, status: true, kind: true, agentName: true, prRef: true });
+			assertAllowedKeys(obj, { from: true, title: true, owner: true, watchers: true, links: true, summary: true, status: true, kind: true, agentName: true, prRef: true, wakeAt: true, wakeCron: true, wakeNote: true });
 			const title = requireNonEmptyString(obj.title, "title");
 			const owner = optionalString(obj.owner, "owner");
 			const watchers = optionalStringArray(obj.watchers, "watchers");
@@ -245,6 +252,9 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 			const kind = optionalString(obj.kind, "kind");
 			const agentName = optionalString(obj.agentName, "agentName");
 			const prRef = optionalString(obj.prRef, "prRef");
+			const wakeAt = optionalString(obj.wakeAt, "wakeAt");
+			const wakeCron = optionalString(obj.wakeCron, "wakeCron");
+			const wakeNote = optionalString(obj.wakeNote, "wakeNote", true);
 			return {
 				verb: "create",
 				...(from !== undefined ? { from } : {}),
@@ -257,10 +267,13 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 				...(kind !== undefined ? { kind } : {}),
 				...(agentName !== undefined ? { agentName } : {}),
 				...(prRef !== undefined ? { prRef } : {}),
+				...(wakeAt !== undefined ? { wakeAt } : {}),
+				...(wakeCron !== undefined ? { wakeCron } : {}),
+				...(wakeNote !== undefined ? { wakeNote } : {}),
 			};
 		}
 		case "update": {
-			assertAllowedKeys(obj, { from: true, id: true, title: true, status: true, owner: true, watchers: true, links: true, summary: true, kind: true, agentName: true, prRef: true });
+			assertAllowedKeys(obj, { from: true, id: true, title: true, status: true, owner: true, watchers: true, links: true, summary: true, kind: true, agentName: true, prRef: true, wakeAt: true, wakeCron: true, wakeNote: true, wakeClear: true });
 			const id = requirePositiveInt(obj.id, "id");
 			const title = obj.title === undefined ? undefined : requireNonEmptyString(obj.title, "title");
 			const status = optionalString(obj.status, "status");
@@ -271,6 +284,10 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 			const kind = optionalString(obj.kind, "kind", false);
 			const agentName = optionalString(obj.agentName, "agentName", true);
 			const prRef = optionalString(obj.prRef, "prRef", true);
+			const wakeAt = optionalString(obj.wakeAt, "wakeAt");
+			const wakeCron = optionalString(obj.wakeCron, "wakeCron");
+			const wakeNote = optionalString(obj.wakeNote, "wakeNote", true);
+			const wakeClear = optionalBoolean(obj.wakeClear, "wakeClear");
 			return {
 				verb: "update",
 				...(from !== undefined ? { from } : {}),
@@ -284,6 +301,10 @@ export function parseRequest(verb: string, body: unknown): BridgeRequest {
 				...(kind !== undefined ? { kind } : {}),
 				...(agentName !== undefined ? { agentName } : {}),
 				...(prRef !== undefined ? { prRef } : {}),
+				...(wakeAt !== undefined ? { wakeAt } : {}),
+				...(wakeCron !== undefined ? { wakeCron } : {}),
+				...(wakeNote !== undefined ? { wakeNote } : {}),
+				...(wakeClear !== undefined ? { wakeClear } : {}),
 			};
 		}
 		case "comment": {
@@ -381,6 +402,9 @@ export function boardArgv(req: Exclude<BridgeRequest, { verb: "whoami" | "ask" }
 			if (req.kind !== undefined) argv.push("--kind", req.kind);
 			if (req.agentName !== undefined) argv.push("--agent", req.agentName);
 			if (req.prRef !== undefined) argv.push("--pr", req.prRef);
+			if (req.wakeAt !== undefined) argv.push("--wake-at", req.wakeAt);
+			if (req.wakeCron !== undefined) argv.push("--wake-cron", req.wakeCron);
+			if (req.wakeNote !== undefined) argv.push("--wake-note", req.wakeNote);
 			argv.push("--author", author, "--", req.title);
 			return argv;
 		}
@@ -397,6 +421,10 @@ export function boardArgv(req: Exclude<BridgeRequest, { verb: "whoami" | "ask" }
 			if (req.kind !== undefined) argv.push("--kind", req.kind);
 			if (req.agentName !== undefined) argv.push("--agent", req.agentName);
 			if (req.prRef !== undefined) argv.push("--pr", req.prRef);
+			if (req.wakeAt !== undefined) argv.push("--wake-at", req.wakeAt);
+			if (req.wakeCron !== undefined) argv.push("--wake-cron", req.wakeCron);
+			if (req.wakeNote !== undefined) argv.push("--wake-note", req.wakeNote);
+			if (req.wakeClear === true) argv.push("--wake-clear");
 			argv.push("--author", author, "--", String(req.id));
 			return argv;
 		}

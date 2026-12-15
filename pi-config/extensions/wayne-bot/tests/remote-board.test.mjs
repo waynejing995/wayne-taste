@@ -5,7 +5,7 @@
  * Runs under `unshare -rn` (loopback is brought up below). State lives under a mkdtemp root that HOME and
  * WAYNE_BOTS_DIR point at; nothing touches ~/.wayne.
  */
-import { ok, match, strictEqual } from "node:assert/strict";
+import { deepStrictEqual, ok, match, strictEqual } from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
@@ -199,6 +199,44 @@ try {
 		match(exitIs(await client(["update", id, "--pr", ""], base), 0).stdout, new RegExp(`^updated #${id}$`, "m"));
 		const afterClear = exitIs(await client(["show", id], base), 0).stdout;
 		ok(afterClear.split("\n").includes("pr: -"), afterClear);
+	});
+
+	await check("U23: --wake-at, --wake-cron, --wake-note and update --wake-clear send wakeAt, wakeCron, wakeNote and wakeClear: true", async () => {
+		const bodies = [];
+		const capture = net.createServer((sock) => {
+			const chunks = [];
+			let done = false;
+			sock.on("error", () => {});
+			sock.on("data", (c) => {
+				if (done) return;
+				chunks.push(c);
+				const buf = Buffer.concat(chunks);
+				const sep = buf.indexOf("\r\n\r\n");
+				if (sep < 0) return;
+				const length = Number(/content-length:\s*(\d+)/i.exec(buf.subarray(0, sep).toString("latin1"))?.[1] ?? 0);
+				if (buf.length < sep + 4 + length) return;
+				done = true;
+				bodies.push(JSON.parse(buf.subarray(sep + 4, sep + 4 + length).toString("utf8")));
+				const payload = JSON.stringify({ stdout: "ok\n" });
+				sock.end(
+					`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\nConnection: close\r\n\r\n${payload}`,
+				);
+			});
+		});
+		await new Promise((r) => capture.listen(0, "127.0.0.1", r));
+		try {
+			const env = { WAYNE_BRIDGE_URL: `http://127.0.0.1:${capture.address().port}`, WAYNE_BRIDGE_TOKEN_FILE: tokenFile };
+			exitIs(await client(["create", "--wake-at", "+2h", "--wake-cron", "0 9 * * *", "--wake-note", "n", "--", "T"], env), 0);
+			exitIs(await client(["update", "9", "--wake-clear"], env), 0);
+			exitIs(await client(["update", "9", "--wake-at", "+2h", "--wake-note", ""], env), 0);
+			deepStrictEqual(bodies, [
+				{ title: "T", wakeAt: "+2h", wakeCron: "0 9 * * *", wakeNote: "n" },
+				{ id: 9, wakeClear: true },
+				{ id: 9, wakeAt: "+2h", wakeNote: "" },
+			]);
+		} finally {
+			await new Promise((r) => capture.close(r));
+		}
 	});
 
 	await check("U17: an unreachable bridge exits 3 with the tunnel diagnostic on stderr, nothing on stdout, and no outcome-unknown line when nothing was sent", async () => {

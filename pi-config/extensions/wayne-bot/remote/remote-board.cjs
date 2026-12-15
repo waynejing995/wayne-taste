@@ -32,14 +32,14 @@ const VERBS = {
 	},
 	show: { usage: "show <id> [--from [HOST:]LABEL]", opts: { from: "value" }, min: 1, max: 1 },
 	create: {
-		usage: "create <title> [--owner SLUG] [--watchers a,b] [--link REF]... [--summary T] [--status S] [--kind K] [--agent NAME] [--pr OWNER/REPO#N] [--from [HOST:]LABEL]",
-		opts: { from: "value", owner: "value", watchers: "value", link: "multi", summary: "value", status: "value", kind: "value", agent: "value", pr: "value" },
+		usage: "create <title> [--owner SLUG] [--watchers a,b] [--link REF]... [--summary T] [--status S] [--kind K] [--agent NAME] [--pr OWNER/REPO#N] [--wake-at T] [--wake-cron EXPR] [--wake-note T] [--from [HOST:]LABEL]",
+		opts: { from: "value", owner: "value", watchers: "value", link: "multi", summary: "value", status: "value", kind: "value", agent: "value", pr: "value", "wake-at": "value", "wake-cron": "value", "wake-note": "value" },
 		min: 1,
 		max: 1,
 	},
 	update: {
-		usage: "update <id> [--title T] [--status S] [--owner SLUG|\"\"] [--watchers a,b] [--link REF]... [--summary T] [--kind K] [--agent NAME|\"\"] [--pr OWNER/REPO#N|\"\"] [--from [HOST:]LABEL]",
-		opts: { from: "value", title: "value", status: "value", owner: "value", watchers: "value", link: "multi", summary: "value", kind: "value", agent: "value", pr: "value" },
+		usage: "update <id> [--title T] [--status S] [--owner SLUG|\"\"] [--watchers a,b] [--link REF]... [--summary T] [--kind K] [--agent NAME|\"\"] [--pr OWNER/REPO#N|\"\"] [--wake-at T] [--wake-cron EXPR] [--wake-note T] [--wake-clear] [--from [HOST:]LABEL]",
+		opts: { from: "value", title: "value", status: "value", owner: "value", watchers: "value", link: "multi", summary: "value", kind: "value", agent: "value", pr: "value", "wake-at": "value", "wake-cron": "value", "wake-note": "value", "wake-clear": "flag" },
 		min: 1,
 		max: 1,
 	},
@@ -155,6 +155,9 @@ function buildBody({ verb, opts, links, pos }, label, env) {
 			copyDefined(opts, body, ["owner", "summary", "status", "kind"]);
 			if (opts.agent !== undefined) body.agentName = opts.agent;
 			if (opts.pr !== undefined) body.prRef = opts.pr;
+			if (opts["wake-at"] !== undefined) body.wakeAt = opts["wake-at"];
+			if (opts["wake-cron"] !== undefined) body.wakeCron = opts["wake-cron"];
+			if (opts["wake-note"] !== undefined) body.wakeNote = opts["wake-note"];
 			if (opts.watchers !== undefined) body.watchers = listArg(opts.watchers);
 			if (links.length > 0) body.links = links;
 			break;
@@ -163,6 +166,10 @@ function buildBody({ verb, opts, links, pos }, label, env) {
 			copyDefined(opts, body, ["title", "status", "owner", "summary", "kind"]);
 			if (opts.agent !== undefined) body.agentName = opts.agent;
 			if (opts.pr !== undefined) body.prRef = opts.pr;
+			if (opts["wake-at"] !== undefined) body.wakeAt = opts["wake-at"];
+			if (opts["wake-cron"] !== undefined) body.wakeCron = opts["wake-cron"];
+			if (opts["wake-note"] !== undefined) body.wakeNote = opts["wake-note"];
+			if (opts["wake-clear"] === true) body.wakeClear = true;
 			if (opts.watchers !== undefined) body.watchers = listArg(opts.watchers);
 			if (links.length > 0) body.links = links;
 			break;

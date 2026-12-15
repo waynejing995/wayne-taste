@@ -569,6 +569,44 @@ try {
 		}
 	});
 
+	await check("U23: wake fields parse on create and update; boardArgv puts --wake-* before --author; wakeClear must be a boolean; unknown wake keys are refused", () => {
+		const author = "devbox:fix-demo";
+		const upd = parseRequest("update", { id: 9, wakeAt: "+2h", wakeNote: "x" });
+		deepStrictEqual(boardArgv(upd, author), ["board", "update", "--wake-at", "+2h", "--wake-note", "x", "--author", author, "--", "9"]);
+		deepStrictEqual(boardArgv(parseRequest("update", { id: 9, wakeClear: true }), author), [
+			"board",
+			"update",
+			"--wake-clear",
+			"--author",
+			author,
+			"--",
+			"9",
+		]);
+		deepStrictEqual(boardArgv(parseRequest("create", { title: "Wake", wakeCron: "0 9 * * *" }), author), [
+			"board",
+			"create",
+			"--wake-cron",
+			"0 9 * * *",
+			"--author",
+			author,
+			"--",
+			"Wake",
+		]);
+		deepStrictEqual(parseRequest("update", { id: 9, wakeNote: "" }).wakeNote, "");
+		throws(
+			() => parseRequest("update", { id: 9, wakeClear: "yes" }),
+			(e) => e instanceof BridgeRefusal && e.status === 400 && e.message.includes("wakeClear must be a boolean"),
+		);
+		throws(
+			() => parseRequest("update", { id: 9, wakeFoo: "x" }),
+			(e) => e instanceof BridgeRefusal && e.status === 400,
+		);
+		throws(
+			() => parseRequest("create", { title: "x", wakeAt: "" }),
+			(e) => e instanceof BridgeRefusal && e.status === 400 && e.message.includes("wakeAt must be non-empty"),
+		);
+	});
+
 	await check("U11: spawnBoard strips WAYNE_BOT, stores '--status done' as title, maps exit 1 to 422 and code 2 / SIGKILL to 500", async () => {
 		const srv = await serveBridge({
 			port: 0,
