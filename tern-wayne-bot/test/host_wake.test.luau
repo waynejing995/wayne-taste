@@ -150,9 +150,9 @@ assert(deepHas(wakeRow, "⏰"), "U27 unarmed row leads with the clock")
 local runsBeforePreset = #fake.runs
 local def = fake.blocks.board
 assert(def.event ~= nil, "U27 board event exists")
--- Press +2h through its click action.
+-- Press +2h through Tern's split click action shape.
 local plus2 = findButton(wakeRow, "+2h")
-def.event(u27, { ev = "action", id = "layer.drawer.wake", act = plus2.p.actions.click, value = plus2.p.actions.click }, u27Rec.cx)
+def.event(u27, { ev = "action", id = "layer.drawer.wake", act = "wake", value = "+2h" }, u27Rec.cx)
 assert(#fake.runs == runsBeforePreset + 1, "U27 +2h records one run")
 local presetRun = fake.runs[#fake.runs]
 assert(presetRun.argv[1] == "/fake/board" and presetRun.argv[2] == "update" and presetRun.argv[3] == "--wake-at" and presetRun.argv[4] == "+2h", "U27 +2h argv: " .. table.concat(presetRun.argv, " "))
@@ -162,7 +162,7 @@ u27View = def.view(u27, u27Rec.cx)
 wakeRow = roleNode(u27View.layer, "twb.wake")
 plus2 = findButton(wakeRow, "+2h")
 assert(plus2 ~= nil and plus2.p.busy == true, "U27 the pressed preset is busy")
-assert(findButton(wakeRow, "+30m").p.disabled ~= nil, "U27 other presets disabled while busy")
+assert(findButton(wakeRow, "+30m").p.disabled ~= nil and findButton(wakeRow, "+1d").p.disabled ~= nil and findButton(wakeRow, "09:00").p.disabled ~= nil and findButton(wakeRow, "…").p.disabled ~= nil, "U27 every other wake control is disabled while busy")
 assert(findButton(u27View.layer, "Open").p.disabled == "Busy", "U27 status buttons disabled while a wake is in flight")
 -- A snapshot with the old signature keeps the lock.
 u27Reader.opts.stdout(u27Snap({ u27Open() }))
@@ -191,6 +191,17 @@ assert(clearRun.argv[3] == "--wake-clear" and clearRun.argv[#clearRun.argv] == "
 assert(u27.pending ~= nil and u27.pending.act == "clear" and u27.pending.wake == u27Sig(armed.wake), "U27 clear pending keeps the armed signature")
 u27Reader.opts.stdout(u27Snap({ u27Open() }))
 assert(u27.pending == nil, "U27 clear releases when the signature changes")
+
+-- 09:00 also uses Tern's split click action shape.
+runsBeforePreset = #fake.runs
+def.event(u27, { ev = "action", id = "layer.drawer.wake", act = "wake", value = "09:00" }, u27Rec.cx)
+assert(#fake.runs == runsBeforePreset + 1, "U27 09:00 records one run")
+presetRun = fake.runs[#fake.runs]
+assert(presetRun.argv[1] == "/fake/board" and presetRun.argv[2] == "update" and presetRun.argv[3] == "--wake-at" and presetRun.argv[4] == "09:00", "U27 09:00 argv: " .. table.concat(presetRun.argv, " "))
+assert(presetRun.argv[#presetRun.argv] == "42", "U27 09:00 targets the card")
+assert(u27.pending ~= nil and u27.pending.act == "09:00" and u27.pending.wake == "", "U27 09:00 pending records the pressed preset")
+u27Reader.opts.stdout(u27Snap({ armed }))
+assert(u27.pending == nil, "U27 09:00 releases when the wake signature changes")
 
 -- w / … / Edit open the editor with a prefill; Tab moves focus; Esc closes only the editor.
 armed.wake = u27Wake("2026-12-16T21:30:00.000Z", "0 9 * * 1-5", "nightly CI")

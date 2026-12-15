@@ -2246,10 +2246,10 @@ local function onAction(state: BlockState, cx: any, act: string, value: any)
 		if card ~= nil then
 			sendComment(state, card :: model.Card)
 		end
-	elseif string.sub(act, 1, 5) == "wake=" then
-		local preset = string.sub(act, 6)
-		if card ~= nil and preset ~= "" and state.pending == nil and mutationDisabled() == nil then
+	elseif act == "wake" then
+		if card ~= nil and type(value) == "string" and value ~= "" and state.pending == nil and mutationDisabled() == nil then
 			local c = card :: model.Card
+			local preset = value
 			runMutation(state, "wake", model.wakeArgv(BOARD_BIN, c.id, preset, nil), c.id, nil, { act = preset, wake = wakeSig(c) })
 		end
 	elseif act == "wake-clear" then
