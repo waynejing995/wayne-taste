@@ -41,6 +41,7 @@ function createBoard(dir, cfg = {}) {
 	if (cfg.agentName) cardCols.push("agent_name TEXT");
 	if (cfg.prRef) cardCols.push("pr_ref TEXT");
 	if (cfg.sourceKey) cardCols.push("source_key TEXT");
+	if (cfg.wake) cardCols.push("wake_at TEXT", "wake_cron TEXT", "wake_note TEXT");
 	const prCols = [
 		"bot_slug TEXT NOT NULL",
 		"repo TEXT NOT NULL",
@@ -99,7 +100,7 @@ function localStamp(date) {
 	return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
 }
 
-const NO_CAPS = { kind: false, dismissed: false, needsYou: false, agentName: false, prRef: false, prLive: false, sourceKey: false };
+const NO_CAPS = { kind: false, dismissed: false, needsYou: false, agentName: false, prRef: false, prLive: false, sourceKey: false, wake: false };
 
 test("U1: a v1 database reads as v2 with every capability false, kind work, and no comments key", () => {
 	const sb = makeSandbox();
@@ -128,12 +129,12 @@ test("U2: a v3 database reports needsYou false and all other capabilities true; 
 		createBoard(sb.botsDir, { userVersion: 3, kind: true, agentName: true, prRef: true, dismissed: true, prLive: true, sourceKey: true });
 		const snap3 = snapshotOf(sb.botsDir);
 		assert.equal(snap3.board.schema, 3);
-		assert.deepEqual(snap3.board.caps, { kind: true, dismissed: true, needsYou: false, agentName: true, prRef: true, prLive: true, sourceKey: true });
+		assert.deepEqual(snap3.board.caps, { kind: true, dismissed: true, needsYou: false, agentName: true, prRef: true, prLive: true, sourceKey: true, wake: false });
 
 		createBoard(sb.botsDir, { userVersion: 4, kind: true, agentName: true, prRef: true, dismissed: true, needsYou: true, prLive: true, sourceKey: true });
 		const snap4 = snapshotOf(sb.botsDir);
 		assert.equal(snap4.board.schema, 4);
-		assert.deepEqual(snap4.board.caps, { kind: true, dismissed: true, needsYou: true, agentName: true, prRef: true, prLive: true, sourceKey: true });
+		assert.deepEqual(snap4.board.caps, { kind: true, dismissed: true, needsYou: true, agentName: true, prRef: true, prLive: true, sourceKey: true, wake: false });
 		assert.equal(snap4.counts.needs_you, 0);
 	} finally {
 		sb.cleanup();
@@ -184,6 +185,7 @@ test("U4: capabilities match the columns and CHECK text present, for any subset,
 			needsYou: fc.boolean(),
 			prLive: fc.boolean(),
 			sourceKey: fc.boolean(),
+			wake: fc.boolean(),
 			userVersion: fc.integer({ min: 1, max: 5 }),
 		});
 		fc.assert(
@@ -201,6 +203,7 @@ test("U4: capabilities match the columns and CHECK text present, for any subset,
 					prRef: cfg.prRef,
 					prLive: cfg.prLive,
 					sourceKey: cfg.sourceKey,
+					wake: cfg.wake,
 				});
 			}),
 			{ numRuns: 30 },
@@ -623,6 +626,44 @@ test("U12: a missing database, user_version 0 and a corrupt file give the right 
 	}
 });
 
+test("U25: a v4 board carries caps.wake, armed wake on open cards only, scheduled_wake timeline text; v3 has no wake", () => {
+	const sb = makeSandbox();
+	try {
+		const dbPath = createBoard(sb.botsDir, { userVersion: 4, kind: true, agentName: true, prRef: true, dismissed: true, prLive: true, sourceKey: true, wake: true });
+		const at = "2026-12-20T09:00:00.000Z";
+		withDb(dbPath, (db) => {
+			const armed = insert(db, "board_cards", card({ title: "armed", status: "open", wake_at: at, wake_cron: "0 9 * * *", wake_note: "check PR" }));
+			insert(db, "board_cards", card({ title: "done stale", status: "done", wake_at: at, wake_cron: null, wake_note: "stale" }));
+			insert(db, "board_cards", card({ title: "dismissed stale", status: "dismissed", wake_at: at, wake_note: "stale" }));
+			insert(db, "board_cards", card({ title: "no wake", status: "open" }));
+			insert(db, "board_events", { card_id: armed, kind: "scheduled_wake", actor: "a", payload: JSON.stringify({ note: "check PR" }), created_at: "2026-12-19T09:00:00.000Z" });
+			insert(db, "board_events", { card_id: armed, kind: "scheduled_wake", actor: "a", payload: "{}", created_at: "2026-12-19T09:01:00.000Z" });
+		});
+		const snap = snapshotOf(sb.botsDir);
+		assert.equal(snap.board.schema, 4);
+		assert.equal(snap.board.caps.wake, true);
+		const byTitle = Object.fromEntries(snap.cards.map((c) => [c.title, c]));
+		assert.deepEqual(byTitle.armed.wake, { at, cron: "0 9 * * *", note: "check PR", offsetMin: -new Date(at).getTimezoneOffset() });
+		assert.equal(byTitle["done stale"].wake, null);
+		assert.equal(byTitle["dismissed stale"].wake, null);
+		assert.equal(byTitle["no wake"].wake, null);
+		assert.deepEqual(byTitle.armed.timeline.map((e) => e.text), ["Scheduled wake: check PR", "Scheduled wake"]);
+	} finally {
+		sb.cleanup();
+	}
+
+	const legacy = makeSandbox();
+	try {
+		createBoard(legacy.botsDir, { userVersion: 3, kind: true, agentName: true, prRef: true, dismissed: true, prLive: true, sourceKey: true });
+		withDb(path.join(legacy.botsDir, "wayne-bot.sqlite"), (db) => insert(db, "board_cards", card({ title: "v3 card" })));
+		const snap = snapshotOf(legacy.botsDir);
+		assert.equal(snap.board.caps.wake, false);
+		assert.equal(snap.cards[0].wake, null);
+	} finally {
+		legacy.cleanup();
+	}
+});
+
 test("U5 differential: every seeded card matches bin/board show", () => {
 	const sb = makeSandbox();
 	try {
@@ -668,10 +709,10 @@ test("seeded board: bin/board list order, pending wake, counts, idempotent seed"
 		const snap = runTwbSnapshot(sb.env);
 		assert.equal(snap.v, 2);
 		assert.equal(snap.board.state, "ok");
-		assert.ok(snap.board.schema >= 1 && snap.board.schema <= 4);
+		assert.ok(snap.board.schema >= 1 && snap.board.schema <= 5);
 		const capsAtSchema = snap.board.schema === 1
-			? { kind: false, dismissed: false, needsYou: false, agentName: false, prRef: false, prLive: false, sourceKey: false }
-			: { kind: true, dismissed: true, needsYou: snap.board.schema >= 4, agentName: true, prRef: true, prLive: true, sourceKey: snap.board.schema >= 3 };
+			? NO_CAPS
+			: { kind: true, dismissed: true, needsYou: snap.board.schema >= 4, agentName: true, prRef: true, prLive: true, sourceKey: snap.board.schema >= 3, wake: snap.board.schema >= 5 };
 		assert.deepEqual(snap.board.caps, capsAtSchema);
 		assert.deepEqual(
 			{ open: snap.counts.open, working: snap.counts.working, waiting: snap.counts.waiting, done: snap.counts.done },

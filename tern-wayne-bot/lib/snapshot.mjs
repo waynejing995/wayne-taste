@@ -231,7 +231,7 @@ const PULL_RE = /github\.com\/([^/\s]+)\/([^/\s?#]+)\/pull\/(\d+)/;
 const NO_PR_FIELDS = { prState: null, ciState: null, reviewVerdict: null, headSha: null, syncedAt: null };
 
 function noCaps() {
-	return { kind: false, dismissed: false, needsYou: false, agentName: false, prRef: false, prLive: false, sourceKey: false };
+	return { kind: false, dismissed: false, needsYou: false, agentName: false, prRef: false, prLive: false, sourceKey: false, wake: false };
 }
 
 function emptyCounts() {
@@ -371,6 +371,7 @@ function eventText(kind, payload) {
 		return text;
 	}
 	if (kind === "status" && status) return `${status[0]} → ${status[1]}`;
+	if (kind === "scheduled_wake") return payload.note ? `Scheduled wake: ${payload.note}` : "Scheduled wake";
 	return kind;
 }
 
@@ -392,6 +393,7 @@ function readSchema(db) {
 			prRef: boardColumns.has("pr_ref"),
 			prLive: PR_LIVE_COLUMNS.every((c) => prColumns.has(c)),
 			sourceKey: boardColumns.has("source_key"),
+			wake: boardColumns.has("wake_at"),
 		},
 	};
 }
@@ -427,6 +429,7 @@ function cardRowsSql(caps) {
 		caps.agentName ? "agent_name" : "NULL AS agent_name",
 		caps.prRef ? "pr_ref" : "NULL AS pr_ref",
 		caps.sourceKey ? "source_key" : "NULL AS source_key",
+		caps.wake ? "wake_at, wake_cron, wake_note" : "NULL AS wake_at, NULL AS wake_cron, NULL AS wake_note",
 	].join(", ");
 	const newest = (status, cap) =>
 		`SELECT * FROM (SELECT ${cols} FROM board_cards WHERE status = '${status}' ORDER BY updated_at DESC, id DESC LIMIT ${cap})`;
@@ -722,6 +725,18 @@ function cardOf(row, ctx) {
 		pr: linkPr(row, links, ctx.prByKey),
 		teams: linkTeams(row, links, ctx.teamsIds),
 		timeline: ctx.timelines.get(id) ?? [],
+		wake: wakeOf(row),
+	};
+}
+
+// An armed wake: its time is set and the card is neither done nor dismissed.
+function wakeOf(row) {
+	if (row.wake_at === null || row.status === "done" || row.status === "dismissed") return null;
+	return {
+		at: row.wake_at,
+		cron: row.wake_cron ?? null,
+		note: row.wake_note ?? null,
+		offsetMin: -new Date(row.wake_at).getTimezoneOffset(),
 	};
 }
 
