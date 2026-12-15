@@ -64,8 +64,12 @@ export type Card = {
 	agent: Agent?,
 	pr: Pr?,
 	teams: string?,
+	wake: WakeSchedule?,
 	timeline: { TimelineEntry },
 }
+
+-- `at` is the UTC instant as ISO-8601 with seconds; `offsetMin` is the snapshot's UTC offset.
+export type WakeSchedule = { at: string, cron: string?, note: string?, offsetMin: number }
 
 export type Span = { t: string, s: string?, href: string? }
 
@@ -157,7 +161,7 @@ export type WidgetView = {
 export type Wake = { bot: string, state: string }
 
 export type MutationResult =
-	{ ok: true, head: string, wakes: { Wake }, ignored: { string } }
+	{ ok: true, head: string, wakes: { Wake }, ignored: { string }, wakeLine: string? }
 	| { ok: false, error: string }
 
 export type Notice = { text: string, tone: string?, sticky: boolean }
@@ -462,18 +466,22 @@ function model.parseResult(status: number, stdout: string, stderr: string, timed
 	if status == 0 then
 		local wakes: { Wake } = {}
 		local ignored: { string } = {}
+		local wakeLine: string? = nil
 		for line in string.gmatch(stdout, "[^\r\n]+") do
 			local bot, state = string.match(line, "^wake ([a-z][a-z0-9-]*): (.+)$")
+			local slug = string.match(line, "^ignored @(%S+) %(not a bot%)$")
+			local at = string.match(line, "^wake (%d%d%d%d%-%d%d%-%d%d %d%d:%d%d)")
 			if bot ~= nil then
 				wakes[#wakes + 1] = { bot = bot, state = state }
-			else
-				local slug = string.match(line, "^ignored @(%S+) %(not a bot%)$")
-				if slug ~= nil then
-					ignored[#ignored + 1] = slug
-				end
+			elseif slug ~= nil then
+				ignored[#ignored + 1] = slug
+			elseif at ~= nil then
+				wakeLine = at
+			elseif string.match(line, "^wake cleared$") ~= nil then
+				wakeLine = "cleared"
 			end
 		end
-		return { ok = true, head = firstLine(stdout), wakes = wakes, ignored = ignored }
+		return { ok = true, head = firstLine(stdout), wakes = wakes, ignored = ignored, wakeLine = wakeLine }
 	end
 	for line in string.gmatch(stderr, "[^\r\n]+") do
 		local msg = string.match(line, "^Error:%s*(.+)$")
@@ -488,10 +496,20 @@ function model.parseResult(status: number, stdout: string, stderr: string, timed
 	return { ok = false, error = `Board command failed (exit {status})` }
 end
 
--- The one dock notice for a finished mutation. `kind` is "status" or "comment";
+-- The one dock notice for a finished mutation. `kind` is "status", "comment" or "wake";
 -- `status` is the new status for a status change. Success clears after 6 s; an ignored
 -- mention or a failure stays until the next action.
 function model.notice(kind: string, id: number, status: string?, result: MutationResult): Notice
+	if kind == "wake" then
+		if not result.ok then
+			return { text = `#{id} wake failed: {result.error}`, tone = "error", sticky = true }
+		end
+		if result.wakeLine == nil then
+			error(`wake command for #{id} printed no wake line`)
+		end
+		local text = if result.wakeLine == "cleared" then `#{id} wake cleared` else `#{id} wake set for {result.wakeLine}`
+		return { text = text, sticky = false }
+	end
 	if not result.ok then
 		local prefix = if kind == "status" then `#{id} update failed` else `#{id} comment failed`
 		return { text = `{prefix}: {result.error}`, tone = "error", sticky = true }
@@ -535,13 +553,15 @@ end
 function model.legend(mode: string, hasBoard: boolean, hasRows: boolean, hasNeedsYou: boolean?): string
 	if mode == "drawer" then
 		local range = if hasNeedsYou == false then "1-4" else "1-5"
-		return `Esc close · {range} status · x dismiss · g jump · c comment`
+		return `Esc close · {range} status · x dismiss · c comment · w wake`
 	elseif mode == "composer" then
 		return "Enter send · Esc close"
 	elseif mode == "botconfirm" then
 		return "Enter delete · Esc cancel"
 	elseif mode == "botform" then
 		return "Tab next · Enter submit · Esc cancel"
+	elseif mode == "wakeEdit" then
+		return "Tab next · Enter save · Esc cancel"
 	elseif mode == "monitors" then
 		return "1-3 tab · ↑↓ select · Enter open"
 	elseif mode == "bots" then
@@ -599,6 +619,88 @@ function model.ago(iso: string, nowEpoch: number): string
 		return `{math.floor(delta / 3600)}h ago`
 	end
 	return `{math.floor(delta / 86400)}d ago`
+end
+
+-- Civil (year, month, day) of a day count since 1970-01-01: the inverse of daysFromCivil.
+local function civilFromDays(days: number): (number, number, number)
+	local z = days + 719468
+	local era = math.floor(z / 146097)
+	local doe = z - era * 146097
+	local yoe = math.floor((doe - math.floor(doe / 1460) + math.floor(doe / 36524) - math.floor(doe / 146096)) / 365)
+	local doy = doe - (365 * yoe + math.floor(yoe / 4) - math.floor(yoe / 100))
+	local mp = math.floor((5 * doy + 2) / 153)
+	local d = doy - math.floor((153 * mp + 2) / 5) + 1
+	local m = if mp < 10 then mp + 3 else mp - 9
+	return yoe + era * 400 + (if m <= 2 then 1 else 0), m, d
+end
+
+local WEEKDAYS = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }
+local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
+
+-- The wall clock of `epoch` at the offset: its day count since 1970-01-01 and the seconds
+-- into that day.
+local function localDay(epoch: number, offsetMin: number): (number, number)
+	local shifted = epoch + offsetMin * 60
+	local days = math.floor(shifted / 86400)
+	return days, shifted - days * 86400
+end
+
+local function wakeEpoch(wake: WakeSchedule): number
+	local epoch = isoEpoch(wake.at)
+	if epoch == nil then
+		error(`wake time is not ISO-8601 with seconds: {wake.at}`)
+	end
+	return epoch
+end
+
+local function clock(secOfDay: number): string
+	return string.format("%02d:%02d", math.floor(secOfDay / 3600), math.floor((secOfDay % 3600) / 60))
+end
+
+-- The wake time as the card shows it: `HH:MM` on the same local day, `Ddd HH:MM` one to
+-- six days ahead, else `Mon D`.
+function model.wakeLabel(wake: WakeSchedule, nowEpoch: number): string
+	local wakeDay, secOfDay = localDay(wakeEpoch(wake), wake.offsetMin)
+	local nowDay = localDay(nowEpoch, wake.offsetMin)
+	local ahead = wakeDay - nowDay
+	if ahead == 0 then
+		return clock(secOfDay)
+	elseif ahead > 0 and ahead <= 6 then
+		return `{WEEKDAYS[(wakeDay + 4) % 7 + 1]} {clock(secOfDay)}`
+	end
+	local _, m, d = civilFromDays(wakeDay)
+	return `{MONTHS[m]} {d}`
+end
+
+-- `↻` marks a recurring wake, `⏰` a one-shot one.
+function model.wakeBadge(wake: WakeSchedule, nowEpoch: number): string
+	local icon = if wake.cron ~= nil then "↻ " else "⏰ "
+	return icon .. model.wakeLabel(wake, nowEpoch)
+end
+
+-- The editor's prefill: the wake's local `YYYY-MM-DD HH:MM`.
+function model.wakeStamp(wake: WakeSchedule): string
+	local days, secOfDay = localDay(wakeEpoch(wake), wake.offsetMin)
+	local y, m, d = civilFromDays(days)
+	return string.format("%04d-%02d-%02d %s", y, m, d, clock(secOfDay))
+end
+
+-- Five whitespace-separated fields are a cron expression; anything else is a time.
+function model.wakeArgv(bin: string, id: number, text: string, note: string?): { string }
+	local trimmed = string.match(text, "^%s*(.-)%s*$") or ""
+	local fields = 0
+	for _ in string.gmatch(trimmed, "%S+") do
+		fields += 1
+	end
+	local flag = if fields == 5 then "--wake-cron" else "--wake-at"
+	if note == nil then
+		return { bin, "update", flag, trimmed, "--", tostring(id) }
+	end
+	return { bin, "update", flag, trimmed, "--wake-note", note, "--", tostring(id) }
+end
+
+function model.wakeClearArgv(bin: string, id: number): { string }
+	return { bin, "update", "--wake-clear", "--", tostring(id) }
 end
 
 -- The reader respawn delay: 2, 4, 8, 16, 30, 30… seconds.

@@ -1,7 +1,8 @@
 -- Unit tests for lib/model.luau: widget copy and hover-card bounds (U19), argv shapes
 -- (U10), the result parser on captured CLI output (U11), notices (U18), backoff (U15),
--- bin resolution (U16), legend and paging (U20), node picking (U19), dismiss labels and
--- mention marks (U15, U18), jump plans (U16), plus filters, counts and ages (U14).
+-- bin resolution (U16), legend and paging (U20), wake labels and argv (U26), node picking
+-- (U19), dismiss labels and mention marks (U15, U18), jump plans (U16), plus filters,
+-- counts and ages (U14).
 local model = require("model")
 
 local CAPS_ALL = { kind = true, dismissed = true, needsYou = true, agentName = true, prRef = true, prLive = true }
@@ -379,28 +380,94 @@ assert(
 )
 print("PASS U16 boardBin resolution")
 
--- U20 — the dock legend: each mode at most five keys; the drawer keeps `g`, not `j`.
+-- U20 — the dock legend: each mode at most five keys; the drawer has no `j` key.
 local legends = {
 	{ model.legend("list", true, true), "↑↓ select · Enter open · f kind · s scope · o owner", "list with rows" },
 	{ model.legend("list", true, false), "f kind · s scope · o owner · Tab tabs · r refresh", "list without rows" },
 	{ model.legend("list", false, false), "Tab tabs · r refresh", "list without board" },
-	{ model.legend("drawer", true, true), "Esc close · 1-5 status · x dismiss · g jump · c comment", "drawer" },
-	{ model.legend("drawer", true, true, false), "Esc close · 1-4 status · x dismiss · g jump · c comment", "drawer v3" },
+	{ model.legend("drawer", true, true), "Esc close · 1-5 status · x dismiss · c comment · w wake", "drawer" },
+	{ model.legend("drawer", true, true, false), "Esc close · 1-4 status · x dismiss · c comment · w wake", "drawer v3" },
 	{ model.legend("composer", true, true), "Enter send · Esc close", "composer" },
 	{ model.legend("monitors", true, true), "1-3 tab · ↑↓ select · Enter open", "monitors" },
 	{ model.legend("bots", true, true), "↑↓ select · n new · e edit · d toggle · g jump", "bots with rows" },
 	{ model.legend("bots", true, false), "n new · Tab tabs · r refresh", "bots without rows" },
 	{ model.legend("botform", true, true), "Tab next · Enter submit · Esc cancel", "botform" },
 	{ model.legend("botconfirm", true, true), "Enter delete · Esc cancel", "botconfirm" },
+	{ model.legend("wakeEdit", true, true), "Tab next · Enter save · Esc cancel", "wakeEdit" },
 }
 for _, entry in ipairs(legends) do
 	assert(entry[1] == entry[2], entry[3] .. ": " .. entry[1])
 	local _, keys = string.gsub(entry[1], " · ", "")
 	assert(keys + 1 <= 5, entry[3] .. " has at most five keys")
 end
-assert(string.find(model.legend("drawer", true, true), "g jump", 1, true) ~= nil, "drawer legend names g")
 assert(string.find(model.legend("drawer", true, true), "%f[%w]j%f[%W]") == nil, "drawer legend has no j key")
 print("PASS U20 legend per mode, at most five keys")
+
+-- U26 — wake labels at the day boundaries, the badge and prefill stamp, the wake argv,
+-- the CLI wake line, the wake notice and the wake legends. The snapshot offset is UTC+8
+-- and `NOW` is Tue 2026-12-15 18:00 local.
+local OFF = 480
+local NOW = 1797328800
+local function wakeOf(iso, cron)
+	return { at = iso, cron = cron, offsetMin = OFF }
+end
+assert(model.wakeLabel(wakeOf("2026-12-15T13:30:00Z"), NOW) == "21:30", "day 0 is HH:MM")
+assert(model.wakeLabel(wakeOf("2026-12-16T13:30:00Z"), NOW) == "Wed 21:30", "day 1 is Ddd HH:MM")
+assert(model.wakeLabel(wakeOf("2026-12-21T13:30:00Z"), NOW) == "Mon 21:30", "day 6 is Ddd HH:MM")
+assert(model.wakeLabel(wakeOf("2026-12-22T13:30:00Z"), NOW) == "Dec 22", "day 7 is Mon D")
+assert(model.wakeLabel(wakeOf("2026-12-24T13:30:00Z"), NOW) == "Dec 24", "Dec 24")
+assert(model.wakeLabel(wakeOf("2026-12-15T16:01:00Z"), NOW) == "Wed 00:01", "local day, not UTC day: 00:01 Wed at UTC+8")
+assert(model.wakeBadge(wakeOf("2026-12-15T13:30:00Z"), NOW) == "⏰ 21:30", "one-shot badge")
+assert(model.wakeBadge(wakeOf("2026-12-15T13:30:00Z", "30 21 * * *"), NOW) == "↻ 21:30", "cron badge")
+assert(model.wakeStamp(wakeOf("2026-12-24T20:00:00Z")) == "2026-12-25 04:00", "prefill stamp is local")
+
+assert(
+	table.concat(model.wakeArgv("tern", 12, " 0 9 * * 1 ", nil), "|") == "tern|update|--wake-cron|0 9 * * 1|--|12",
+	"five trimmed fields are cron"
+)
+assert(
+	table.concat(model.wakeArgv("tern", 12, "0 9 * * 1", ""), "|")
+		== "tern|update|--wake-cron|0 9 * * 1|--wake-note||--|12",
+	"an empty note is still passed"
+)
+assert(
+	table.concat(model.wakeArgv("tern", 12, "0 9 * * 1", "ping"), "|")
+		== "tern|update|--wake-cron|0 9 * * 1|--wake-note|ping|--|12",
+	"a note follows the cron"
+)
+assert(
+	table.concat(model.wakeArgv("tern", 12, "0 9 * *", nil), "|") == "tern|update|--wake-at|0 9 * *|--|12",
+	"four fields are a time"
+)
+assert(
+	table.concat(model.wakeArgv("tern", 12, "0 9 * * 1 2026", nil), "|") == "tern|update|--wake-at|0 9 * * 1 2026|--|12",
+	"six fields are a time"
+)
+assert(
+	table.concat(model.wakeArgv("tern", 12, "2026-12-24 21:30", nil), "|") == "tern|update|--wake-at|2026-12-24 21:30|--|12",
+	"a stamp is a time"
+)
+assert(table.concat(model.wakeClearArgv("tern", 12), "|") == "tern|update|--wake-clear|--|12", "clear argv")
+
+local setLine = model.parseResult(0, "wake 2026-12-24 21:30 (cron 0 9 * * 1)\n", "", false)
+assert(setLine.ok == true and setLine.wakeLine == "2026-12-24 21:30" and #setLine.wakes == 0, "wake line without cron suffix")
+local plainLine = model.parseResult(0, "wake 2026-12-24 21:30\n", "", false)
+assert(plainLine.wakeLine == "2026-12-24 21:30", "wake line without suffix")
+local clearedLine = model.parseResult(0, "wake cleared\n", "", false)
+assert(clearedLine.wakeLine == "cleared" and #clearedLine.wakes == 0, "wake cleared line")
+
+local wakeSet = model.notice("wake", 12, nil, setLine)
+assert(wakeSet.text == "#12 wake set for 2026-12-24 21:30", "wake set notice: " .. wakeSet.text)
+assert(wakeSet.tone == nil and wakeSet.sticky == false, "wake set notice is not sticky")
+local wakeClear = model.notice("wake", 12, nil, clearedLine)
+assert(wakeClear.text == "#12 wake cleared" and wakeClear.tone == nil and wakeClear.sticky == false, "wake cleared notice")
+local wakeFail = model.notice("wake", 12, nil, model.parseResult(1, "", "Error: no card #12\n", false))
+assert(wakeFail.text == "#12 wake failed: no card #12", "wake failure notice: " .. wakeFail.text)
+assert(wakeFail.tone == "error" and wakeFail.sticky == true, "wake failure is sticky and error")
+
+assert(model.legend("drawer", true, true) == "Esc close · 1-5 status · x dismiss · c comment · w wake", "drawer legend names w")
+assert(model.legend("wakeEdit", true, true) == "Tab next · Enter save · Esc cancel", "wakeEdit legend")
+print("PASS U26 wake labels, argv, result line, notices and legends")
 
 -- Paging: `page` returns the newest min(#timeline, 20*(k+1)) entries, newest first.
 local timeline = {}
