@@ -27,7 +27,7 @@ delete process.env.WAYNE_BOT_INBOX;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { applyInbound, drainInbound, reconcileAutoCards, threadKey } = await jiti.import("../state/auto-cards.ts");
-const { openBoard, listCards, upsertAutoCard, closeAutoCard, createCard, updateCard, bindAgentCard } = await jiti.import("../state/board.ts");
+const { openBoard, listCards, upsertAutoCard, closeAutoCard, createCard, updateCard, bindAgentCard, showCard } = await jiti.import("../state/board.ts");
 const { MIGRATE_V2, SCHEMA_V1, openState, stateDbPath, withWrite } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 
@@ -104,15 +104,16 @@ function seedBot(root, slug, rules) {
 }
 
 /** One live or archived inbox row, written by raw SQL so no card hook runs. */
-function insertRow(root, { bot, id, key, subject, tag, archived = 0, link = "" }) {
+function insertRow(root, { bot, id, key, subject, tag, source = "test", archived = 0, link = "" }) {
 	sql(
 		root,
 		`INSERT INTO inbox_rows (bot_slug, id, key, subject, first_seen, source, tag, action, state, owner, note, link, archived, archive_seq)
-		 VALUES (?, ?, ?, ?, '2026-01-01T00:00:00.000Z', 'test', ?, 'do', 'open', ?, '', ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, '2026-01-01T00:00:00.000Z', ?, ?, 'do', 'open', ?, '', ?, ?, ?)`,
 		bot,
 		id,
 		key,
 		subject,
+		source,
 		tag,
 		bot,
 		link,
@@ -302,7 +303,8 @@ try {
 		strictEqual(byKey("inbox-row:trace-dev:9").status, "done");
 		const ask = byKey("inbox-row:alfred:2");
 		strictEqual(ask.kind, "decision");
-		strictEqual(ask.status, "waiting");
+		strictEqual(ask.status, "needs_you");
+		strictEqual(ask.hold, "rule");
 		strictEqual(ask.owner, "alfred");
 		const sched = byKey("inbox-row:alfred:3");
 		strictEqual(sched.kind, "routine");
@@ -348,7 +350,8 @@ try {
 		const decision = cards.find((c) => c.sourceKey === "inbox-row:alfred:1");
 		ok(decision, "valid decision tag still creates a card");
 		strictEqual(decision.kind, "decision");
-		strictEqual(decision.status, "waiting");
+		strictEqual(decision.status, "needs_you");
+		strictEqual(decision.hold, "rule");
 		strictEqual(cards.some((c) => c.sourceKey === "inbox-row:alfred:2"), false, "untagged bogus job creates no card");
 	});
 
@@ -480,18 +483,19 @@ try {
 		strictEqual(userVersion(root), 2, "a drain must not migrate");
 	});
 
-	await check("F1: auto sync on a v2 DB migrates to v3, then drains and reconciles", async () => {
+	await check("F1: auto sync on a v2 DB migrates to v4, then drains and reconciles", async () => {
 		const root = join(tmp, "f1-sync");
 		buildV2Root(root);
 		const out = await board(["auto", "sync"], { root });
 		strictEqual(out.status, 0, out.stderr);
-		strictEqual(userVersion(root), 3, "sync migrates the file before draining");
+		strictEqual(userVersion(root), 4, "sync migrates the file before draining");
 		ok(out.stdout.includes("did upsert inbox-row:alfred:1"), out.stdout);
 		ok(out.stdout.includes("did upsert pr:o/r#7"), out.stdout);
 		const cards = cardsOf(root);
 		const ask = cards.find((c) => c.sourceKey === "inbox-row:alfred:1");
 		ok(ask, "the ask-wayne row became a card");
-		strictEqual(ask.status, "waiting");
+		strictEqual(ask.status, "needs_you");
+		strictEqual(ask.hold, "rule");
 		const pr = cards.find((c) => c.sourceKey === "pr:o/r#7");
 		ok(pr, "the blocked PR became a card");
 		strictEqual(pr.kind, "alert");
@@ -562,6 +566,50 @@ try {
 		strictEqual(cards.find((x) => x.id === idN)?.status, "working");
 		strictEqual(cards.find((x) => x.id === idM)?.status, "working", "bound open card with live watch lifts to working");
 		strictEqual(cards.find((x) => x.id === idC)?.status, "done", "bound working card with closing watch closes to done");
+		deepStrictEqual(reconcileAutoCards(root, { dryRun: false }), [], "second reconcile is a no-op");
+	});
+
+	await check("U30: reconcile dismisses legacy duplicate inbox-row cards with 'folded into #<id>' and folds onto live bound card", () => {
+		const root = join(tmp, "u30-sync");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+		insertWatch(root, "alfred", { name: "feat-x", mux: "tern", host: "local", pane: "1", goal: "feat-x work", since: "2026-12-15 08:00:00" });
+		insertRow(root, { bot: "alfred", id: 10, key: "agents:feat-x:s1:idle:1", subject: "agent feat-x", tag: "ask-wayne", source: "agents" });
+		insertRow(root, { bot: "alfred", id: 11, key: "agents:feat-x:s1:idle:2", subject: "agent feat-x", tag: "ask-wayne", source: "agents" });
+
+		const db = openBoard({ root, busyTimeoutMs: 5000, create: true });
+		let boundId;
+		let dup1Id;
+		let dup2Id;
+		try {
+			boundId = upsertAutoCard(db, "alfred", { sourceKey: "agent:alfred:feat-x", eventKey: "2026-12-15 08:00:00", title: "feat-x work", kind: "work", status: "working", owner: "alfred", agentName: "feat-x" }).id;
+			dup1Id = upsertAutoCard(db, "alfred", { sourceKey: "inbox-row:alfred:10", eventKey: "inbox-row:alfred:10", title: "agent feat-x", kind: "decision", status: "needs_you", owner: "alfred" }).id;
+			dup2Id = upsertAutoCard(db, "alfred", { sourceKey: "inbox-row:alfred:11", eventKey: "inbox-row:alfred:11", title: "agent feat-x", kind: "decision", status: "waiting", owner: "alfred" }).id;
+		} finally {
+			db.close();
+		}
+
+		reconcileAutoCards(root, { dryRun: false });
+		const cards = cardsOf(root);
+		const bound = cards.find((c) => c.id === boundId);
+		const dup1 = cards.find((c) => c.id === dup1Id);
+		const dup2 = cards.find((c) => c.id === dup2Id);
+		strictEqual(bound?.status, "needs_you");
+		strictEqual(bound?.hold, "rule");
+		strictEqual(dup1?.status, "dismissed");
+		strictEqual(dup1?.hold, null);
+		strictEqual(dup2?.status, "dismissed");
+
+		const db2 = openBoard({ root, busyTimeoutMs: 5000, create: false });
+		try {
+			ok(showCard(db2, dup1Id).comments.some((c) => c.body === `folded into #${boundId}`));
+			ok(showCard(db2, dup2Id).comments.some((c) => c.body === `folded into #${boundId}`));
+			ok(showCard(db2, boundId).comments.some((c) => c.author === "agent-ask" && c.body.startsWith("ask #10:")));
+			ok(showCard(db2, boundId).comments.some((c) => c.author === "agent-ask" && c.body.startsWith("ask #11:")));
+		} finally {
+			db2.close();
+		}
+
 		deepStrictEqual(reconcileAutoCards(root, { dryRun: false }), [], "second reconcile is a no-op");
 	});
 

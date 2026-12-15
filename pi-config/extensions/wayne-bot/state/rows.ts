@@ -12,7 +12,7 @@ import { COLUMNS, formatTsv, InboxError, parseTsv, type Row } from "../inbox/cli
 import { openSqlite, type SqlValue, type SqliteDb } from "../inbox/cli/sqlite.ts";
 import type { InboxStore } from "../inbox/cli/store.ts";
 import { inboxErrors, withBotChange, withRead } from "./db.ts";
-import { rowCardSpec, rowKey } from "./auto-cards.ts";
+import { foldAgentAsk, releaseAgentAsk, rowCardSpec, rowKey } from "./auto-cards.ts";
 import { closeAutoCard, upsertAutoCard, withCardSavepoint, type AutoCardSpec } from "./board.ts";
 import { detachLegacySqlite, isImported, isSqliteFile, readKind, readLegacyFile, registerKind, type KindSpec } from "./legacy-import.ts";
 
@@ -158,6 +158,10 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 	const live = () => liveStmt.all(slug).map(toRow);
 	// The row's card, in a savepoint: a card failure rolls back alone and the row write still commits [D6].
 	const openCard = (id: string, row: Row, card?: Pick<AutoCardSpec, "kind" | "status">) => {
+		if (!card && row.tag === "ask-wayne") {
+			const folded = withCardSavepoint(db, "row-fold", () => foldAgentAsk(db, slug, id, row));
+			if (folded !== undefined) return;
+		}
 		const spec = rowCardSpec(slug, id, row, card);
 		if (spec) withCardSavepoint(db, "row", () => upsertAutoCard(db, slug, spec));
 	};
@@ -196,6 +200,7 @@ function rowTx(db: SqliteDb, store: InboxStore): RowTx {
 					archiveStmt.run(text, seq++, slug, Number(row.id));
 					// Whichever of the seven callers asked, the row's card closes with it.
 					withCardSavepoint(db, "row-close", () => closeAutoCard(db, slug, rowKey(slug, row.id)));
+					if (row.tag === "ask-wayne") withCardSavepoint(db, "row-release", () => releaseAgentAsk(db, slug, row));
 					return { ...row, state: "done", note: text };
 				});
 		},

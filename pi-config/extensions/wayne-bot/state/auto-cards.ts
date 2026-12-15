@@ -7,8 +7,24 @@ import { BotConfigError, listBots } from "../bots/registry.ts";
 import type { AgentEntry } from "../inbox/cli/agents.ts";
 import { InboxError, type Row } from "../inbox/cli/ledger.ts";
 import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
+import type { Observed, ObservedFile, Phase } from "../inbox/cli/observed.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
-import { addSystemComment, agentCardFor, closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
+import {
+	addSystemComment,
+	agentCardFor,
+	closeAutoCard,
+	LIVE_STATUS_SQL,
+	prSnapshotFor,
+	setAgentCardStatus,
+	setCardHold,
+	updateCardTx,
+	upsertAutoCard,
+	withCardSavepoint,
+	type AutoCardOutcome,
+	type AutoCardSpec,
+	type CardStatus,
+	type TxDb,
+} from "./board.ts";
 import { KEYED_SCHEMA_VERSION, withRead, withWrite, type SqliteDb } from "./db.ts";
 import { applyAgentAction, hasOpenPrWatch, liveAlertOwners, openPrCount, planAgentCard } from "./watches.ts";
 import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
@@ -40,11 +56,11 @@ const isConverted = (row: Row): boolean => (row.note ?? "").startsWith("[waiting
 export function rowCardSpec(bot: string, id: string, row: Row, explicit?: Pick<AutoCardSpec, "kind" | "status">): AutoCardSpec | undefined {
 	// A session's own probe ask (source `agents`, key `agents:<name>:ask:<n>`) is the session's question, not Wayne's: it
 	// yields no card even when a rule retags it `ask-wayne`. `done --verdict waiting-user` converts such a row and marks
-	// its note `[waiting-user]`; that conversion is Wayne's question and keeps its decision/waiting card, so it is exempt.
+	// its note `[waiting-user]`; that conversion is Wayne's question and keeps its decision/needs_you card, so it is exempt.
 	if (!explicit && isSessionAsk(row) && !isConverted(row)) return undefined;
 	const card = explicit
 		?? (row.tag === "ask-wayne"
-			? { kind: "decision" as const, status: "waiting" as const }
+			? { kind: "decision" as const, status: "needs_you" as const }
 			: row.tag === "incident"
 				? { kind: "alert" as const, status: "open" as const }
 				: undefined);
@@ -151,7 +167,7 @@ export function prAlertAction(bot: string, repo: string, snap: PrCardSnapshot, l
  * gets none [R18]; otherwise the owners whose agent card is working or waiting.
  */
 export function alertOwners(db: TxDb, repo: string, n: number): Array<{ bot: string; owner: string }> {
-	const live = db.prepare("SELECT 1 FROM board_cards WHERE source_key = ? AND status IN ('open', 'working', 'waiting') LIMIT 1").get(prKey(repo, n));
+	const live = db.prepare(`SELECT 1 FROM board_cards WHERE source_key = ? AND status IN ${LIVE_STATUS_SQL} LIMIT 1`).get(prKey(repo, n));
 	return live ? [] : liveAlertOwners(db, repo, n);
 }
 
@@ -182,33 +198,175 @@ export function agentCardSpec(bot: string, entry: AgentEntry): AutoCardSpec {
 
 export type AgentCardAction = { upsert: AutoCardSpec } | { close: true } | { keep: true } | { reopen: true };
 
+/** Pure phase-to-card status mapping for a live watch [R3]. */
+export function agentPhaseStatus(
+	phase: Exclude<Phase, "gone">,
+	error: string | undefined,
+	current: CardStatus,
+): "working" | "waiting" | "needs_you" | "open" {
+	if (phase === "asking") return "needs_you";
+	if (phase === "working") return "working";
+	if (error) return "needs_you";
+	return current === "open" ? "open" : "waiting";
+}
+
+function currentObserved(entry: AgentEntry, observed: Observed | undefined): Observed | undefined {
+	if (!observed) return undefined;
+	const sinceMs = entry.since ? Date.parse(entry.since) : NaN;
+	if (Number.isFinite(sinceMs) && observed.at < sinceMs) return undefined;
+	return observed;
+}
+
+function projectedLiveStatus(entry: AgentEntry, observed: Observed | undefined, current: CardStatus): "working" | "waiting" | "needs_you" | "open" {
+	const obs = currentObserved(entry, observed);
+	if (!obs) return "working";
+	if (obs.phase === "gone") return "waiting";
+	return agentPhaseStatus(obs.phase, obs.error, current);
+}
+
 /**
- * The one rule for an agent card [D9, D10]. A live watch upserts its working card. A watch the probe has seen gone
- * (not closing) keeps the card while PRs are open and reopens a working card otherwise. A closing or absent watch
- * keeps the card while PRs are open or the card is `open`, and closes it otherwise. Never yields `waiting`.
+ * Projects one watch's stored phase onto its bound card inside the caller's transaction [R3, R4, R7].
+ * Skips unbound, dismissed, and held cards; writes quietly (no board_events or board_wakes).
  */
-export function agentCardAction(bot: string, entry: (AgentEntry & { gone?: boolean }) | undefined, openPrs: number, cardStatus: CardStatus | undefined): AgentCardAction {
+export function projectAgentCard(db: SqliteDb, bot: string, name: string, observed: Observed | undefined): CardStatus | undefined {
+	const card = agentCardFor(db, bot, name);
+	if (!card || card.hold !== null || card.status === "dismissed") return undefined;
+	const row = db.prepare("SELECT body FROM agent_watches WHERE bot_slug = ? AND name = ?").get(bot, name);
+	const entry = row === undefined ? undefined : (JSON.parse(String(row.body)) as AgentEntry & { gone?: boolean });
+	const live = Boolean(entry && !entry.closing && !entry.gone);
+	if (card.status === "done") {
+		if (live || openPrCount(db, bot, name) === 0) return undefined;
+		return setAgentCardStatus(db, bot, card.id, "waiting", undefined, { quiet: true }) ? "waiting" : undefined;
+	}
+	let next: "open" | "working" | "waiting" | "needs_you" | "done";
+	if (live) {
+		next = projectedLiveStatus(entry!, observed, card.status);
+	} else {
+		const openPrs = openPrCount(db, bot, name);
+		if (entry?.gone && !entry.closing) {
+			next = openPrs > 0 ? "waiting" : "open";
+		} else {
+			next = openPrs > 0 ? "waiting" : card.status === "open" ? "open" : "done";
+		}
+	}
+	return setAgentCardStatus(db, bot, card.id, next, undefined, { quiet: true }) ? next : undefined;
+}
+
+/**
+ * The one rule for an agent card [D9, D10, R4]. Held cards are always kept. A live watch upserts its working
+ * card. A watch the probe has seen gone (not closing) keeps the card while PRs are open and reopens a
+ * working/waiting/unheld-needs_you card otherwise. A closing or absent watch keeps the card while PRs are open
+ * or the card is `open`, and closes it otherwise. Never yields `waiting`.
+ */
+export function agentCardAction(
+	bot: string,
+	entry: (AgentEntry & { gone?: boolean }) | undefined,
+	openPrs: number,
+	cardStatus: CardStatus | undefined,
+	hold?: string | null,
+): AgentCardAction {
+	if (hold !== undefined && hold !== null) return { keep: true };
 	if (entry && !entry.closing && !entry.gone) return { upsert: agentCardSpec(bot, entry) };
-	if (entry?.gone && !entry.closing) return openPrs > 0 ? { keep: true } : cardStatus === "working" ? { reopen: true } : { keep: true };
+	if (entry?.gone && !entry.closing) {
+		return openPrs > 0
+			? { keep: true }
+			: cardStatus === "working" || cardStatus === "waiting" || cardStatus === "needs_you"
+				? { reopen: true }
+				: { keep: true };
+	}
 	return openPrs > 0 || cardStatus === "open" ? { keep: true } : { close: true };
 }
 
 /**
- * The status a kept or reopened card moves to, or `undefined` to leave it: a gone, closing or absent watch with at least one
- * open PR holds its card at `working` — `done` and `open` alike, so a PR watched after the gone guard reverted the card
- * re-opens the done gate — while `reopen` reverts a working card to `open` [D9, I12]. `waiting` is never touched: only board
- * wait and the ask path move cards out of waiting.
+ * The status a kept or reopened card moves to, or `undefined` to leave it: a held card is never moved;
+ * a gone, closing or absent watch with at least one open PR holds its card at `waiting` (`open`, `working`,
+ * unheld `needs_you`, and `done` alike), while `reopen` reverts a working/waiting/needs_you card to `open` [D9, I12, R8].
  */
-export function keptCardStatus(action: AgentCardAction, openPrs: number, cardStatus: CardStatus | undefined): CardStatus | undefined {
-	if ("upsert" in action || "close" in action || cardStatus === undefined) return undefined;
-	// Only `open` and `done` lift: a dismissed keyed card still resolves by source key, and the rule must not resurrect it.
-	if ("keep" in action) return openPrs > 0 && (cardStatus === "open" || cardStatus === "done") ? "working" : undefined;
-	return cardStatus === "done" ? "working" : "open";
+export function keptCardStatus(
+	action: AgentCardAction,
+	openPrs: number,
+	cardStatus: CardStatus | undefined,
+	hold?: string | null,
+): CardStatus | undefined {
+	if (hold !== undefined && hold !== null) return undefined;
+	if ("upsert" in action || "close" in action || cardStatus === undefined || cardStatus === "dismissed") return undefined;
+	// Only live unheld statuses and `done` lift: a dismissed keyed card still resolves by source key, and the rule must not resurrect it.
+	if ("keep" in action) {
+		return openPrs > 0 && (cardStatus === "open" || cardStatus === "working" || cardStatus === "needs_you" || cardStatus === "done")
+			? "waiting"
+			: undefined;
+	}
+	return cardStatus === "done" ? "waiting" : "open";
+}
+
+/**
+ * The watched agent name a row belongs to, resolved from the ledger's `agents:<name>:` key prefix
+ * (matching the longest watched name of `bot` when names contain `:`).
+ */
+export function rowAgent(db: TxDb, bot: string, row: Row): string | undefined {
+	if (row.source !== "agents" || !row.key?.startsWith("agents:")) return undefined;
+	const names = db
+		.prepare("SELECT name FROM agent_watches WHERE bot_slug = ?")
+		.all(bot)
+		.map((r) => String(r.name))
+		.sort((a, b) => b.length - a.length);
+	for (const name of names) {
+		if (row.key.startsWith(`agents:${name}:`)) return name;
+	}
+	return undefined;
+}
+
+function askCommentBody(rowId: string, row: Row): string {
+	const firstLine = (row.note ?? "").split(/\r?\n/, 1)[0]?.trim() ?? "";
+	return firstLine ? `ask #${rowId}: ${row.subject} — ${firstLine}` : `ask #${rowId}: ${row.subject}`;
+}
+
+const isLiveStatus = (s: CardStatus): boolean => s === "open" || s === "working" || s === "waiting" || s === "needs_you";
+
+/**
+ * Folds an `ask-wayne` row of a watched agent into that agent's live bound card [R16].
+ * Returns the bound card id, or undefined when the row names no agent with a live bound card.
+ */
+export function foldAgentAsk(db: SqliteDb, bot: string, rowId: string, row: Row): number | undefined {
+	if (row.tag !== "ask-wayne" || (isSessionAsk(row) && !isConverted(row))) return undefined;
+	const agent = rowAgent(db, bot, row);
+	if (!agent) return undefined;
+	const card = agentCardFor(db, bot, agent);
+	if (!card || !isLiveStatus(card.status)) return undefined;
+	setCardHold(db, card.id, card.hold ?? "rule");
+	addSystemComment(db, "agent-ask", card.sourceKey ?? agentKey(bot, agent), askCommentBody(rowId, row), { dedup: true });
+	return card.id;
+}
+
+function readBotObserved(db: TxDb, bot: string): Record<string, Observed> {
+	const row = db.prepare("SELECT value FROM cursors WHERE bot_slug = ? AND name = 'observed'").get(bot);
+	if (row === undefined) return {};
+	const parsed = JSON.parse(String(row.value)) as Partial<ObservedFile>;
+	return parsed.watches ?? {};
+}
+
+/**
+ * After archiving an `ask-wayne` row: clears a `rule` hold and re-projects when no live `ask-wayne` row
+ * of the same bot resolves to the same agent [R16].
+ */
+export function releaseAgentAsk(db: SqliteDb, bot: string, row: Row): void {
+	if (row.tag !== "ask-wayne") return;
+	const agent = rowAgent(db, bot, row);
+	if (!agent) return;
+	for (const r of db.prepare("SELECT source, key, tag, subject, link, note FROM inbox_rows WHERE bot_slug = ? AND archived = 0 AND tag = 'ask-wayne'").all(bot)) {
+		const liveRow: Row = { source: String(r.source), key: String(r.key), tag: String(r.tag), subject: String(r.subject), link: String(r.link), note: String(r.note) };
+		if (isSessionAsk(liveRow) && !isConverted(liveRow)) continue;
+		if (rowAgent(db, bot, liveRow) === agent) return;
+	}
+	const card = agentCardFor(db, bot, agent);
+	if (!card || card.hold !== "rule") return;
+	setCardHold(db, card.id, null);
+	projectAgentCard(db, bot, agent, readBotObserved(db, bot)[agent]);
 }
 
 /** Kind and status each board tag carries. `decision` and `routine` are the schedule tags [D11, R7]. */
 export const BOARD_CARD: Record<string, Pick<AutoCardSpec, "kind" | "status">> = {
-	decision: { kind: "decision", status: "waiting" },
+	decision: { kind: "decision", status: "needs_you" },
 	work: { kind: "work", status: "working" },
 	routine: { kind: "routine", status: "working" },
 	alert: { kind: "alert", status: "open" },
@@ -274,6 +432,16 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 	const tags = scheduleTags(root);
 	const run = (db: SqliteDb): string[] => {
 		const plans: Planned[] = [];
+		const keyed = Number(db.prepare("PRAGMA user_version").get()?.user_version) >= KEYED_SCHEMA_VERSION;
+		const observedCache = new Map<string, Record<string, Observed>>();
+		const observedOf = (bot: string, name: string): Observed | undefined => {
+			let watches = observedCache.get(bot);
+			if (watches === undefined) {
+				watches = readBotObserved(db, bot);
+				observedCache.set(bot, watches);
+			}
+			return watches[name];
+		};
 		const live = new Map<string, Set<string>>();
 		for (const row of db.prepare("SELECT bot_slug, id, key, source, subject, tag, link, note FROM inbox_rows WHERE archived = 0").all()) {
 			const bot = String(row.bot_slug);
@@ -281,29 +449,79 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 			const ids = live.get(bot) ?? new Set<string>();
 			ids.add(id);
 			live.set(bot, ids);
+			const r: Row = { source: String(row.source), key: String(row.key), subject: String(row.subject), tag: String(row.tag), link: String(row.link), note: String(row.note) };
+			const explicit = scheduleExplicit(tags, bot, String(row.key));
+			if (!explicit && r.tag === "ask-wayne" && !(isSessionAsk(r) && !isConverted(r))) {
+				const agent = rowAgent(db, bot, r);
+				const bound = agent && keyed ? agentCardFor(db, bot, agent) : undefined;
+				if (bound && isLiveStatus(bound.status)) {
+					const dupKey = rowKey(bot, id);
+					const dup = db.prepare("SELECT id, status FROM board_cards WHERE source_key = ?").get(dupKey) as { id: number; status: CardStatus } | undefined;
+					if (dup && isLiveStatus(dup.status)) {
+						plans.push({
+							op: "close",
+							key: dupKey,
+							apply: (tx) => {
+								addSystemComment(tx, bot, dupKey, `folded into #${bound.id}`, { dedup: true });
+								updateCardTx(tx, new Set([bot]), bot, Number(dup.id), { status: "dismissed" });
+								return true;
+							},
+						});
+					}
+					const body = askCommentBody(id, r);
+					const hasComment = db.prepare("SELECT 1 FROM board_comments WHERE card_id = ? AND body = ? LIMIT 1").get(bound.id, body) !== undefined;
+					if (bound.status !== "needs_you" || bound.hold === null || !hasComment) {
+						plans.push({
+							op: "lift",
+							key: bound.sourceKey ?? agentKey(bot, agent!),
+							apply: (tx) => foldAgentAsk(tx as SqliteDb, bot, id, r) !== undefined,
+						});
+					}
+					continue;
+				}
+			}
 			// The same facts insert passes (rows.ts openCard), so a row gets the same card either way.
-			const spec = rowCardSpec(
-				bot,
-				id,
-				{ source: String(row.source), key: String(row.key), subject: String(row.subject), tag: String(row.tag), link: String(row.link), note: String(row.note) },
-				scheduleExplicit(tags, bot, String(row.key)),
-			);
+			const spec = rowCardSpec(bot, id, r, explicit);
 			if (spec) plans.push({ op: "upsert", key: spec.sourceKey, apply: (tx) => upsertAutoCard(tx, bot, spec) });
 		}
 		const watched = new Set<string>();
 		for (const row of db.prepare("SELECT bot_slug, name, body FROM agent_watches ORDER BY bot_slug, ord").all()) {
 			const bot = String(row.bot_slug);
 			const name = String(row.name);
-			const entry = JSON.parse(String(row.body)) as AgentEntry;
+			const entry = JSON.parse(String(row.body)) as AgentEntry & { gone?: unknown };
 			const key = agentKey(bot, name);
 			watched.add(key);
 			const plan = planAgentCard(db, bot, name, entry);
 			const cardKey = plan.card?.sourceKey ?? key;
-			if ("upsert" in plan.action) plans.push({ op: "upsert", key: cardKey, apply: (tx) => applyAgentAction(tx as SqliteDb, bot, name, plan) });
-			else if ("close" in plan.action) plans.push({ op: "close", key: cardKey, apply: (tx) => applyAgentAction(tx as SqliteDb, bot, name, plan) });
-			else {
-				// The same kept/reopened rule the watch writes apply [I12]: a gone or closing/absent watch's open PR holds the card at working.
-				const lift = keptCardStatus(plan.action, plan.openPrs, plan.card?.status);
+			const obs = observedOf(bot, name);
+			if ("upsert" in plan.action) {
+				const upsertSpec = plan.action.upsert;
+				if (!plan.card || !isLiveStatus(plan.card.status)) {
+					plans.push({
+						op: "upsert",
+						key: cardKey,
+						apply: (tx) => {
+							const res = applyAgentAction(tx as SqliteDb, bot, name, plan);
+							projectAgentCard(tx as SqliteDb, bot, name, obs);
+							return res;
+						},
+					});
+				} else {
+					if (plan.card.sourceKey === key && upsertSpec.eventKey !== plan.card.sourceEventKey) {
+						plans.push({ op: "upsert", key: cardKey, apply: (tx) => upsertAutoCard(tx, bot, upsertSpec) });
+					}
+					if (plan.card.hold === null) {
+						const target = projectedLiveStatus(entry, obs, plan.card.status);
+						if (target !== plan.card.status) {
+							plans.push({ op: "lift", key: cardKey, apply: (tx) => projectAgentCard(tx as SqliteDb, bot, name, obs) !== undefined });
+						}
+					}
+				}
+			} else if ("close" in plan.action) {
+				plans.push({ op: "close", key: cardKey, apply: (tx) => applyAgentAction(tx as SqliteDb, bot, name, plan) });
+			} else {
+				// The same kept/reopened rule the watch writes apply [I12]: a gone or closing/absent watch's open PR holds the card at waiting.
+				const lift = keptCardStatus(plan.action, plan.openPrs, plan.card?.status, plan.card?.hold);
 				if (plan.card && lift !== undefined && lift !== plan.card.status) {
 					plans.push({ op: "lift", key: cardKey, apply: (tx) => applyAgentAction(tx as SqliteDb, bot, name, plan) });
 				}
@@ -311,17 +529,38 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 		}
 		// A pre-v3 file has no `source_key` column and no keyed cards, so no card is stale and no owner's card can be live [F1].
 		// A read must not migrate, so the stale-card scan and the PR owners wait for the writer's migration.
-		const keyed = Number(db.prepare("PRAGMA user_version").get()?.user_version) >= KEYED_SCHEMA_VERSION;
 		if (keyed) {
-			for (const card of db.prepare("SELECT source_key, owner, status FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')").all()) {
+			for (const card of db
+				.prepare(
+					`SELECT id, source_key, owner, status, hold FROM board_cards WHERE (status IN ${LIVE_STATUS_SQL} OR status = 'done') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')`,
+				)
+				.all()) {
 				const key = String(card.source_key);
-				const [, bot, id] = key.split(":");
+				const first = key.indexOf(":");
+				const second = key.indexOf(":", first + 1);
+				const bot = key.slice(first + 1, second);
+				const id = key.slice(second + 1);
+				const status = card.status as CardStatus;
+				const hold = card.hold === null || card.hold === undefined ? null : String(card.hold);
+				if (key.startsWith("inbox-row:")) {
+					// Author is the bot the key names, not the current owner: a human who took the card is still woken [D15].
+					if (status !== "done" && !live.get(bot)?.has(id)) {
+						plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
+					}
+					continue;
+				}
+				if (watched.has(key) || hold !== null) continue;
 				// An absent watch with open PRs, or a card left `open`, stays: the done gate is the same rule the watch writes use.
-				const stale = key.startsWith("inbox-row:")
-					? !live.get(bot)?.has(id)
-					: !watched.has(key) && agentCardAction(bot, undefined, openPrCount(db, bot, id), card.status as CardStatus).close === true;
-				// Author is the bot the key names, not the current owner: a human who took the card is still woken [D15].
-				if (stale) plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
+				const openPrs = openPrCount(db, bot, id);
+				const action = agentCardAction(bot, undefined, openPrs, status, null);
+				if ("close" in action) {
+					if (status !== "done") plans.push({ op: "close", key, apply: (tx) => closeAutoCard(tx, bot, key) });
+				} else {
+					const lift = keptCardStatus(action, openPrs, status, null);
+					if (lift !== undefined && lift !== status) {
+						plans.push({ op: "lift", key, apply: (tx) => setAgentCardStatus(tx, bot, Number(card.id), lift) });
+					}
+				}
 			}
 		}
 		// The card is global: one plan per distinct PR, decided by the PR's shown row across all bots, so one bot's sparse row cannot close what another bot's rich row keeps open [D20].

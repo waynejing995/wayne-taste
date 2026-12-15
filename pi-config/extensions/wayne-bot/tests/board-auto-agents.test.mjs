@@ -31,8 +31,9 @@ const { addAgent, closeAgent, readAgents } = await jiti.import("../inbox/cli/age
 const { dispatch, templateRules } = await jiti.import("../inbox/cli/dispatch.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const autoCards = await jiti.import("../state/auto-cards.ts");
-const { openBoard, listCards } = await jiti.import("../state/board.ts");
-const { listAgentWatches, putAgentWatch, removeAgentWatch } = await jiti.import("../state/watches.ts");
+const { openBoard, listCards, showCard, createCard, setCardHold, updateCard, inImmediate, upsertAutoCard } = await jiti.import("../state/board.ts");
+const { bindCardToAgent, listAgentWatches, markGone, putAgentWatch, removeAgentWatch, watchPr, syncPrSnapshots } = await jiti.import("../state/watches.ts");
+const { board } = await jiti.import("../board/cli.ts");
 
 const aliveProbe = (o = {}) => async () => ({
 	alive: true,
@@ -248,6 +249,162 @@ try {
 		);
 		ok(out.includes("stage:") && out.includes("launch:") && out.includes("register:"), out);
 		strictEqual(cardsOf(store).length, 0);
+	});
+
+	await check("U11: held card bound via addAgent --card and board update --agent keeps needs_you and its hold across working, gone, and close", async (store) => {
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: true });
+		let c1;
+		let c2;
+		try {
+			const bots = new Set(["alfred", "wayne"]);
+			c1 = createCard(db, bots, "wayne", { title: "Held add", owner: "alfred", status: "needs_you" }).result;
+			c2 = createCard(db, bots, "wayne", { title: "Held update", owner: "alfred" }).result;
+			setCardHold(db, c2.id, "wayne");
+		} finally {
+			db.close();
+		}
+
+		// Route 1: addAgent --card
+		await addAgent(store, { name: "held-add", mux: "tern", pane: "1", card: c1.id }, aliveProbe());
+		const afterAdd = cardsOf(store).find((c) => c.id === c1.id);
+		strictEqual(afterAdd?.status, "needs_you");
+		strictEqual(afterAdd?.hold, "wayne");
+
+		// Live watch rewrite, markGone, closing watch, removeAgentWatch
+		const [entry1] = readAgents(store);
+		putAgentWatch(store, { ...entry1, pane: "2" });
+		strictEqual(cardsOf(store).find((c) => c.id === c1.id)?.status, "needs_you");
+		strictEqual(cardsOf(store).find((c) => c.id === c1.id)?.hold, "wayne");
+
+		markGone(store, "held-add", entry1.since, "");
+		strictEqual(cardsOf(store).find((c) => c.id === c1.id)?.status, "needs_you");
+		strictEqual(cardsOf(store).find((c) => c.id === c1.id)?.hold, "wayne");
+
+		putAgentWatch(store, { ...entry1, closing: { at: "t", ack: "none", note: "k" } });
+		strictEqual(cardsOf(store).find((c) => c.id === c1.id)?.status, "needs_you", "closing watch must not close a held card");
+		strictEqual(cardsOf(store).find((c) => c.id === c1.id)?.hold, "wayne");
+
+		removeAgentWatch(store, "held-add");
+		strictEqual(cardsOf(store).find((c) => c.id === c1.id)?.status, "needs_you", "removing watch must not close a held card");
+		strictEqual(cardsOf(store).find((c) => c.id === c1.id)?.hold, "wayne");
+
+		// Route 2: board update --agent
+		putAgentWatch(store, { name: "held-upd", mux: "tern", host: "local", pane: "3", since: "2026-12-10 10:00:00" });
+		await board(["update", String(c2.id), "--agent", "held-upd", "--author", "alfred"]);
+		const afterUpd = cardsOf(store).find((c) => c.id === c2.id);
+		strictEqual(afterUpd?.status, "needs_you");
+		strictEqual(afterUpd?.hold, "wayne");
+
+		putAgentWatch(store, { name: "held-upd", mux: "tern", host: "local", pane: "3", since: "2026-12-10 10:00:00", closing: { at: "t", ack: "none", note: "k" } });
+		strictEqual(cardsOf(store).find((c) => c.id === c2.id)?.status, "needs_you");
+		strictEqual(cardsOf(store).find((c) => c.id === c2.id)?.hold, "wayne");
+	});
+
+	await check("U12: closing watch with no PRs and absent watch on a held card leave needs_you and hold, and board auto sync leaves them too", async (store) => {
+		const since = "2026-12-15 08:00:00";
+		putAgentWatch(store, { name: "held-sync", mux: "tern", host: "local", pane: "1", since, goal: "Held sync" });
+		const card = cardsOf(store).find((c) => c.agentName === "held-sync");
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+		try {
+			updateCard(db, new Set(["alfred", "wayne"]), "wayne", card.id, { status: "needs_you" });
+		} finally {
+			db.close();
+		}
+
+		putAgentWatch(store, { name: "held-sync", mux: "tern", host: "local", pane: "1", since, goal: "Held sync", closing: { at: "t", ack: "none", note: "k" } });
+		strictEqual(cardsOf(store).find((c) => c.id === card.id)?.status, "needs_you");
+		strictEqual(cardsOf(store).find((c) => c.id === card.id)?.hold, "wayne");
+
+		await board(["auto", "sync"]);
+		strictEqual(cardsOf(store).find((c) => c.id === card.id)?.status, "needs_you");
+		strictEqual(cardsOf(store).find((c) => c.id === card.id)?.hold, "wayne");
+
+		// Also absent watch (removed) with no PRs stays needs_you + hold across board auto sync.
+		removeAgentWatch(store, "held-sync");
+		await board(["auto", "sync"]);
+		strictEqual(cardsOf(store).find((c) => c.id === card.id)?.status, "needs_you");
+		strictEqual(cardsOf(store).find((c) => c.id === card.id)?.hold, "wayne");
+	});
+
+	await check("U16: projectAgentCard maps live phases quietly, keeps open on idle, ignores stale records, and skips done/dismissed/unbound", async (store) => {
+		const since = "2026-12-15 09:00:00";
+		const sinceMs = Date.parse(since);
+		putAgentWatch(store, { name: "live-p", mux: "tern", host: "local", pane: "1", since, goal: "Live project" });
+		putAgentWatch(store, { name: "open-p", mux: "tern", host: "local", pane: "2", since, goal: "Open project" });
+
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: true });
+		let openCardId;
+		let doneCardId;
+		let dismCardId;
+		try {
+			openCardId = upsertAutoCard(db, "alfred", { sourceKey: "teams-thread:c:o", eventKey: "o", title: "Open bound", kind: "work", status: "open", owner: "alfred" }).id;
+			inImmediate(db, () => bindCardToAgent(db, "alfred", openCardId, "alfred", "open-p"));
+			updateCard(db, new Set(["alfred"]), "alfred", openCardId, { status: "open" });
+
+			doneCardId = upsertAutoCard(db, "alfred", { sourceKey: "agent:alfred:done-p", eventKey: since, title: "Done bound", kind: "work", status: "working", owner: "alfred", agentName: "done-p" }).id;
+			updateCard(db, new Set(["alfred"]), "alfred", doneCardId, { status: "done" });
+
+			dismCardId = upsertAutoCard(db, "alfred", { sourceKey: "agent:alfred:dism-p", eventKey: since, title: "Dism bound", kind: "work", status: "working", owner: "alfred", agentName: "dism-p" }).id;
+			updateCard(db, new Set(["alfred"]), "alfred", dismCardId, { status: "dismissed" });
+
+			const eventsBefore = db.prepare("SELECT COUNT(*) AS n FROM board_events").get().n;
+			const wakesBefore = db.prepare("SELECT COUNT(*) AS n FROM board_wakes").get().n;
+
+			inImmediate(db, () => {
+				// Live projections on live-p
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "live-p", { phase: "asking", at: sinceMs + 100, by: "event" }), "needs_you");
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "live-p", { phase: "working", at: sinceMs + 200, by: "event" }), "working");
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "live-p", { phase: "idle", at: sinceMs + 300, by: "event" }), "waiting");
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "live-p", { phase: "idle", error: "503", at: sinceMs + 400, by: "event" }), "needs_you");
+				// Stale observation (before since) counts as no record -> working
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "live-p", { phase: "idle", at: sinceMs - 1000, by: "event" }), "working");
+				// Phase gone on a live watch -> waiting
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "live-p", { phase: "gone", at: sinceMs + 500, by: "event" }), "waiting");
+
+				// Open card stays open on idle
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "open-p", { phase: "idle", at: sinceMs + 100, by: "event" }), undefined);
+				strictEqual(showCard(db, openCardId).card.status, "open");
+
+				// Guards: done, dismissed, unbound
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "done-p", { phase: "working", at: sinceMs + 100, by: "event" }), undefined);
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "dism-p", { phase: "working", at: sinceMs + 100, by: "event" }), undefined);
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "no-such-agent", { phase: "working", at: sinceMs + 100, by: "event" }), undefined);
+			});
+
+			strictEqual(showCard(db, doneCardId).card.status, "done");
+			strictEqual(showCard(db, dismCardId).card.status, "dismissed");
+			strictEqual(db.prepare("SELECT COUNT(*) AS n FROM board_events").get().n, eventsBefore, "no board_events added by projection");
+			strictEqual(db.prepare("SELECT COUNT(*) AS n FROM board_wakes").get().n, wakesBefore, "no board_wakes added by projection");
+		} finally {
+			db.close();
+		}
+	});
+
+	await check("U18: lifecycle table moves gone unheld needs_you/waiting to open, and closing/absent unheld needs_you/waiting to done", async (store) => {
+		const since = "2026-12-15 10:00:00";
+		const sinceMs = Date.parse(since);
+		putAgentWatch(store, { name: "g-ny", mux: "tern", host: "local", pane: "1", since });
+		putAgentWatch(store, { name: "g-wait", mux: "tern", host: "local", pane: "2", since });
+		putAgentWatch(store, { name: "c-ny", mux: "tern", host: "local", pane: "3", since });
+
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+		try {
+			inImmediate(db, () => {
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "g-ny", { phase: "asking", at: sinceMs + 10, by: "event" }), "needs_you");
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "g-wait", { phase: "idle", at: sinceMs + 10, by: "event" }), "waiting");
+				strictEqual(autoCards.projectAgentCard(db, "alfred", "c-ny", { phase: "asking", at: sinceMs + 10, by: "event" }), "needs_you");
+			});
+		} finally {
+			db.close();
+		}
+
+		markGone(store, "g-ny", since, "");
+		markGone(store, "g-wait", since, "");
+		putAgentWatch(store, { name: "c-ny", mux: "tern", host: "local", pane: "3", since, closing: { at: "t", ack: "none", note: "k" } });
+
+		strictEqual(cardsOf(store).find((c) => c.agentName === "g-ny")?.status, "open");
+		strictEqual(cardsOf(store).find((c) => c.agentName === "g-wait")?.status, "open");
+		strictEqual(cardsOf(store).find((c) => c.agentName === "c-ny")?.status, "done");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

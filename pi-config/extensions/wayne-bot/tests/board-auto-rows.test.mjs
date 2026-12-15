@@ -77,7 +77,7 @@ async function check(label, fn) {
 }
 
 try {
-	await check("U12: `inbox ask` opens one decision/waiting card owned by the bot; a repeated ask is `seen` and changes nothing", async (store) => {
+	await check("U12: `inbox ask` opens one decision/needs_you card with hold rule owned by the bot; a repeated ask is `seen` and changes nothing", async (store) => {
 		const first = await inbox(["ask", "Ship #42?", "--key", "q1", "--link", "https://example.com/q1"], store);
 		strictEqual(first, "notify 1 ask-wayne");
 		const cards = cardsOf(store);
@@ -85,7 +85,8 @@ try {
 		const card = cards[0];
 		strictEqual(card.title, "Ship #42?");
 		strictEqual(card.kind, "decision");
-		strictEqual(card.status, "waiting");
+		strictEqual(card.status, "needs_you");
+		strictEqual(card.hold, "rule");
 		strictEqual(card.owner, "alfred");
 		strictEqual(card.createdBy, "alfred");
 		strictEqual(card.sourceKey, "inbox-row:alfred:1");
@@ -97,17 +98,19 @@ try {
 		strictEqual(cardsOf(store).length, 1);
 	});
 
-	await check("U13: `inbox done` on an ask row archives the row and sets its card done", async (store) => {
+	await check("U13/U14: `inbox done` on a rule-held ask row archives the row, sets its card done, and clears hold", async (store) => {
 		await inbox(["ask", "Ship #42?", "--key", "q1"], store);
+		strictEqual(cardsOf(store)[0].hold, "rule");
 		strictEqual(await inbox(["done", "1"], store), "done 1");
 		strictEqual(archived(store).length, 1);
 		const cards = cardsOf(store);
 		strictEqual(cards.length, 1);
 		strictEqual(cards[0].status, "done");
+		strictEqual(cards[0].hold, null);
 		strictEqual(cards[0].sourceKey, "inbox-row:alfred:1");
 	});
 
-	await check("U14: `done --verdict waiting-user` promotes a stopped agent row to ask-wayne and opens its decision/waiting card", async (store) => {
+	await check("U14: `done --verdict waiting-user` promotes a stopped agent row to ask-wayne and opens its decision/needs_you card", async (store) => {
 		const id = recordAgentRow(store, { source: "agents", place: "build", key: "sess-1", subject: "build idle", fields: ["event=idle", "state=no-result"], note: "turn ended with no new RESULT. Last output: which branch?" }).split(" ")[1];
 		strictEqual(cardsOf(store).length, 0, "an agent-no-result row opens no card");
 		const out = await inbox(["done", id, "--verdict", "waiting-user", "--note", "merge to main?"], store);
@@ -115,7 +118,8 @@ try {
 		const cards = cardsOf(store);
 		strictEqual(cards.length, 1);
 		strictEqual(cards[0].kind, "decision");
-		strictEqual(cards[0].status, "waiting");
+		strictEqual(cards[0].status, "needs_you");
+		strictEqual(cards[0].hold, "rule");
 		strictEqual(cards[0].owner, "alfred");
 		strictEqual(cards[0].sourceKey, `inbox-row:alfred:${id}`);
 		deepStrictEqual(cards[0].links, []);
@@ -154,14 +158,16 @@ try {
 		strictEqual(cards[0].status, "done");
 	});
 
-	await check("U16: a direct `tx.archive` call — the path supersede, then-done, compact and recovery share — closes the row's card", async (store) => {
+	await check("U16: a direct `tx.archive` call — the path supersede, then-done, compact and recovery share — closes the row's card and clears hold", async (store) => {
 		const id = (await inbox(["ask", "Ship #42?", "--key", "q1"], store)).split(" ")[1];
-		strictEqual(cardsOf(store)[0].status, "waiting");
+		strictEqual(cardsOf(store)[0].status, "needs_you");
+		strictEqual(cardsOf(store)[0].hold, "rule");
 		withRows(store, (tx) => tx.archive([id]));
 		strictEqual(archived(store).length, 1);
 		const cards = cardsOf(store);
 		strictEqual(cards.length, 1);
 		strictEqual(cards[0].status, "done");
+		strictEqual(cards[0].hold, null);
 	});
 
 	await check("U17: dispatch, pr-review, ci-failed, agent-result and untagged schedule rows open no card; an explicit spec wins over the tag", async (store) => {
@@ -180,7 +186,7 @@ try {
 		strictEqual(rowCardSpec("alfred", "9", { tag: "agent-no-result", subject: "x", link: "" }), undefined);
 		strictEqual(rowCardSpec("alfred", "9", { tag: "schedule", subject: "x", link: "" }), undefined);
 		deepStrictEqual(rowCardSpec("alfred", "9", { tag: "ask-wayne", subject: "Ship #42?", link: "https://e/1" }), {
-			sourceKey: "inbox-row:alfred:9", eventKey: "inbox-row:alfred:9", title: "Ship #42?", kind: "decision", status: "waiting", owner: "alfred", links: ["https://e/1"],
+			sourceKey: "inbox-row:alfred:9", eventKey: "inbox-row:alfred:9", title: "Ship #42?", kind: "decision", status: "needs_you", owner: "alfred", links: ["https://e/1"],
 		});
 		deepStrictEqual(rowCardSpec("alfred", "9", { tag: "incident", subject: "probe failing", link: "" }), {
 			sourceKey: "inbox-row:alfred:9", eventKey: "inbox-row:alfred:9", title: "probe failing", kind: "alert", status: "open", owner: "alfred", links: [],

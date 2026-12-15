@@ -22,9 +22,9 @@ delete process.env.WAYNE_BOT_INBOX;
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { addEvent, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
-const { agentCardAction, agentKey, channelCardAction, drainInbound, prKey, reconcileAutoCards, rowCardSpec, threadKey } = await jiti.import("../state/auto-cards.ts");
+const { agentCardAction, agentKey, channelCardAction, drainInbound, keptCardStatus, prKey, reconcileAutoCards, rowCardSpec, threadKey } = await jiti.import("../state/auto-cards.ts");
 const { agentCardFor, bindAgentCard, createCard, inImmediate, openBoard, showCard, upsertAutoCard } = await jiti.import("../state/board.ts");
-const { MIGRATE_V2, SCHEMA_V1, openState, stateDbPath } = await jiti.import("../state/db.ts");
+const { MIGRATE_V2, SCHEMA_V1, SCHEMA_VERSION, openState, stateDbPath } = await jiti.import("../state/db.ts");
 const { openSqlite } = await jiti.import("../inbox/cli/sqlite.ts");
 const { bindCardToAgent, closePrWatch, listAgentWatches, ownerPrWatches, putAgentWatch, removeAgentWatch, syncPrSnapshots, unwatchPr, watchPr } = await jiti.import("../state/watches.ts");
 
@@ -99,7 +99,7 @@ const userVersion = (root) => {
 const snap = (number, o = {}) => ({ number, prState: "OPEN", ciState: "SUCCESS", reviewVerdict: "clean", headSha: "h1", ...o });
 
 try {
-	await check("U4: closing with 3 open PRs keeps the card working and comments once; each merge keeps it until the last closes it", async (store) => {
+	await check("U4: closing with 3 open PRs keeps the card waiting and comments once; each merge keeps it until the last closes it", async (store) => {
 		putAgentWatch(store, entryOf("n"));
 		for (const n of [1, 2, 3]) watchPr(store, REPO, n, "n");
 		const card = agentCard(store, "n");
@@ -107,26 +107,26 @@ try {
 
 		putAgentWatch(store, { ...entryOf("n"), closing: { at: "t", ack: "a", note: "k" } });
 		const closing = agentCard(store, "n");
-		strictEqual(closing.status, "working", "open PRs keep the closing agent's card working");
+		strictEqual(closing.status, "waiting", "open PRs keep the closing agent's card waiting");
 		const waiting = commentsOf(store, card.id).filter((c) => c.body.startsWith("agent closed; waiting on"));
 		deepStrictEqual(waiting, [{ author: "alpha", body: "agent closed; waiting on 3 open PR(s): o/r#1, o/r#2, o/r#3" }]);
 
 		syncPrSnapshots(store, REPO, [snap(1, { prState: "MERGED" })]);
-		strictEqual(agentCard(store, "n").status, "working");
+		strictEqual(agentCard(store, "n").status, "waiting");
 		strictEqual(commentsOf(store, card.id).filter((c) => c.body === "PR o/r#1 merged" && c.author === "github-prs").length, 1);
 		syncPrSnapshots(store, REPO, [snap(2, { prState: "MERGED" })]);
-		strictEqual(agentCard(store, "n").status, "working");
+		strictEqual(agentCard(store, "n").status, "waiting");
 		syncPrSnapshots(store, REPO, [snap(3, { prState: "MERGED" })]);
 		strictEqual(agentCard(store, "n").status, "done", "the last open PR merged closes the card");
 		strictEqual(commentsOf(store, card.id).filter((c) => c.body.startsWith("agent closed; waiting on")).length, 1, "the waiting comment is not repeated");
 	});
 
-	await check("U4: removeAgentWatch with 3 open PRs keeps the card working and comments once", async (store) => {
+	await check("U4: removeAgentWatch with 3 open PRs keeps the card waiting and comments once", async (store) => {
 		putAgentWatch(store, entryOf("n"));
 		for (const n of [1, 2, 3]) watchPr(store, REPO, n, "n");
 		const card = agentCard(store, "n");
 		strictEqual(removeAgentWatch(store, "n"), true);
-		strictEqual(agentCard(store, "n").status, "working", "open PRs keep the card after the watch is gone");
+		strictEqual(agentCard(store, "n").status, "waiting", "open PRs keep the card waiting after the watch is gone");
 		deepStrictEqual(commentsOf(store, card.id).filter((c) => c.body.startsWith("agent closed; waiting on")), [
 			{ author: "alpha", body: "agent closed; waiting on 3 open PR(s): o/r#1, o/r#2, o/r#3" },
 		]);
@@ -247,9 +247,9 @@ try {
 		}
 
 		reconcileAutoCards(root, { dryRun: false });
-		strictEqual(agentCard(store, "kept").status, "working", "a closing watch with an open PR stays working");
+		strictEqual(agentCard(store, "kept").status, "waiting", "a closing watch with an open PR stays waiting");
 		strictEqual(agentCard(store, "stale").status, "done", "a closing watch with no open PR is closed by reconcile");
-		strictEqual(agentCard(store, "gone").status, "working", "an absent watch with an open PR stays");
+		strictEqual(agentCard(store, "gone").status, "waiting", "an absent watch with an open PR stays waiting");
 		const boundCard = agentCard(store, "bound");
 		strictEqual(boundCard.status, "open", "a bound open card with no watch stays open");
 		strictEqual(boundCard.sourceKey, "teams-thread:c:open");
@@ -279,21 +279,21 @@ try {
 		watchPr(store, REPO, 9, "closer");
 		putAgentWatch(store, entryOf("closer"));
 		putAgentWatch(store, { ...entryOf("closer"), closing: { at: "t", ack: "a", note: "k" } });
-		strictEqual(agentCard(store, "closer").status, "working");
+		strictEqual(agentCard(store, "closer").status, "waiting");
 		unwatchPr(store, REPO, 9);
 		strictEqual(agentCard(store, "closer").status, "done", "unwatching the last open PR of a closing agent closes its card");
 	});
 
-	await check("U12: every new state operation leaves user_version 3 on a fresh root and on a v3 fixture DB", async (store, dir) => {
+	await check("U12: every new state operation leaves user_version SCHEMA_VERSION on a fresh root and on a v2 fixture DB", async (store, dir) => {
 		putAgentWatch(store, entryOf("seed"));
-		strictEqual(userVersion(store.root), 3, "a fresh root migrates to 3 on the first write");
+		strictEqual(userVersion(store.root), SCHEMA_VERSION, "a fresh root migrates to SCHEMA_VERSION on the first write");
 		putAgentWatch(store, entryOf("n"));
 		watchPr(store, REPO, 1, "n");
 		syncPrSnapshots(store, REPO, [snap(1)]);
 		unwatchPr(store, REPO, 1);
 		removeAgentWatch(store, "n");
 		reconcileAutoCards(store.root, { dryRun: false });
-		strictEqual(userVersion(store.root), 3);
+		strictEqual(userVersion(store.root), SCHEMA_VERSION);
 
 		const fixture = join(dir, "v2");
 		mkdirSync(fixture, { recursive: true });
@@ -311,7 +311,7 @@ try {
 		const fixtureStore = openStore(fixtureInbox, "alpha", fixture);
 		putAgentWatch(fixtureStore, entryOf("n"));
 		watchPr(fixtureStore, REPO, 1, "n");
-		strictEqual(userVersion(fixture), 3, "an operation on a v2 fixture migrates it to 3 and leaves it there");
+		strictEqual(userVersion(fixture), SCHEMA_VERSION, "an operation on a v2 fixture migrates it to SCHEMA_VERSION and leaves it there");
 	});
 
 	await check("U37: bindCardToAgent with a live watch lifts the bound open card to working; a closing watch and no watch leave the status", async (store) => {
@@ -427,21 +427,47 @@ try {
 		recordDirect(store, "ask-wayne", "notify", "plain-ask", "Ship it?", "ask", "", "", "alpha");
 		const asked = boardDb(store, true);
 		try {
-			const row = asked.prepare("SELECT kind, status FROM board_cards WHERE source_key LIKE 'inbox-row:%'").get();
-			const card = { kind: row.kind, status: row.status };
-			deepStrictEqual(card, { kind: "decision", status: "waiting" }, "an explicit inbox ask still yields decision/waiting");
+			const row = asked.prepare("SELECT kind, status, hold FROM board_cards WHERE source_key LIKE 'inbox-row:%'").get();
+			const card = { kind: row.kind, status: row.status, hold: row.hold };
+			deepStrictEqual(card, { kind: "decision", status: "needs_you", hold: "rule" }, "an explicit inbox ask yields decision/needs_you with hold rule");
 		} finally {
 			asked.close();
 		}
 	});
 
-	await check("U38: channelCardAction yields open for a Wayne root and leaves a bot root unchanged", async () => {
+	await check("U38: channelCardAction yields open for a Wayne root and needs_you for a bot decision root", async () => {
 		const wayne = channelCardAction({ type: "root", by: "wayne", teamId: "t", channelId: "c", rootId: "r", title: "Wayne asked", author: "wayne" });
 		strictEqual(wayne.upsert.status, "open");
 		strictEqual(wayne.upsert.kind, "work");
 		const bot = channelCardAction({ type: "root", by: "bot", teamId: "t", channelId: "c", rootId: "r", title: "Need a call", board: "decision", author: "alpha" });
-		strictEqual(bot.upsert.status, "waiting");
+		strictEqual(bot.upsert.status, "needs_you");
 		strictEqual(bot.upsert.kind, "decision");
+	});
+
+	await check("U17: keptCardStatus holds gone/closing/absent with open PR at waiting, skips held, and closes PR back to open (gone) or done (closing)", async (store) => {
+		strictEqual(keptCardStatus({ keep: true }, 1, "working"), "waiting");
+		strictEqual(keptCardStatus({ keep: true }, 1, "open"), "waiting");
+		strictEqual(keptCardStatus({ keep: true }, 1, "done"), "waiting");
+		strictEqual(keptCardStatus({ keep: true }, 1, "needs_you", null), "waiting");
+		strictEqual(keptCardStatus({ keep: true }, 1, "needs_you", "wayne"), undefined);
+		strictEqual(keptCardStatus({ keep: true }, 1, "waiting"), undefined);
+
+		// Gone watch with open PR -> waiting; PR closes -> open
+		putAgentWatch(store, entryOf("gone-pr"));
+		watchPr(store, REPO, 11, "gone-pr");
+		putAgentWatch(store, { ...entryOf("gone-pr"), gone: { at: "t" } });
+		strictEqual(agentCard(store, "gone-pr").status, "waiting");
+		syncPrSnapshots(store, REPO, [snap(11, { prState: "MERGED" })]);
+		strictEqual(agentCard(store, "gone-pr").status, "open");
+
+		// Done card with stopped watch + PR watched later -> waiting; PR closes -> done
+		putAgentWatch(store, entryOf("done-pr"));
+		putAgentWatch(store, { ...entryOf("done-pr"), closing: { at: "t", ack: "a", note: "k" } });
+		strictEqual(agentCard(store, "done-pr").status, "done");
+		watchPr(store, REPO, 12, "done-pr");
+		strictEqual(agentCard(store, "done-pr").status, "waiting");
+		syncPrSnapshots(store, REPO, [snap(12, { prState: "CLOSED" })]);
+		strictEqual(agentCard(store, "done-pr").status, "done");
 	});
 
 	await check("agentCardAction: live upserts, gone keeps or reopens, closing or absent keeps only with open PRs or an open card", async () => {

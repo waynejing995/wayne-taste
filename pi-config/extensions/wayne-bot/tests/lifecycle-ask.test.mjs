@@ -24,9 +24,11 @@ const jiti = createJiti(import.meta.url, { interopDefault: true });
 const { inbox } = await jiti.import("../inbox/cli/main.ts");
 const { addEvent, recordDirect } = await jiti.import("../inbox/cli/ledger.ts");
 const { recordAgentRow } = await jiti.import("../inbox/cli/agents.ts");
+const { putCursor } = await jiti.import("../state/cursors.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { rowCardSpec, reconcileAutoCards } = await jiti.import("../state/auto-cards.ts");
-const { openBoard, listCards } = await jiti.import("../state/board.ts");
+const { openBoard, listCards, pendingWakes, showCard, updateCard } = await jiti.import("../state/board.ts");
+const { putAgentWatch } = await jiti.import("../state/watches.ts");
 
 const RULES = [
 	"github:",
@@ -37,6 +39,9 @@ const RULES = [
 	"    - when: { event: ask }",
 	"      action: do",
 	"      tag: agent-ask",
+	"    - when: { event: idle }",
+	"      action: do",
+	"      tag: agent-no-result",
 	"",
 ].join("\n");
 
@@ -99,7 +104,7 @@ try {
 		deepStrictEqual(reconciledInbox(store), [], "reconcile: the same rule-tagged agent ask opens no card");
 	});
 
-	await check("a probe ask row converted by `done --verdict waiting-user` keeps its decision/waiting card, insert and reconcile alike", async (store) => {
+	await check("a probe ask row converted by `done --verdict waiting-user` keeps its decision/needs_you card, insert and reconcile alike", async (store) => {
 		const id = probeAsk(store, 7);
 		strictEqual(cardsOf(store).length, 0, "insert: the probe ask opens no card");
 		const { doneRows } = await jiti.import("../inbox/cli/ledger.ts");
@@ -112,28 +117,121 @@ try {
 		const inserted = cardsOf(store).filter((c) => c.sourceKey === `inbox-row:alfred:${id}`);
 		strictEqual(inserted.length, 1, "insert: the conversion opens the card");
 		strictEqual(inserted[0].kind, "decision");
-		strictEqual(inserted[0].status, "waiting");
+		strictEqual(inserted[0].status, "needs_you");
+		strictEqual(inserted[0].hold, "rule");
 
 		deepStrictEqual(
 			reconciledInbox(store),
-			[{ key: `inbox-row:alfred:${id}`, kind: "decision", status: "waiting" }],
-			"reconcile: the converted row keeps its decision/waiting card",
+			[{ key: `inbox-row:alfred:${id}`, kind: "decision", status: "needs_you" }],
+			"reconcile: the converted row keeps its decision/needs_you card",
 		);
 	});
 
-	await check("an explicit inbox ask still yields decision/waiting on insert and reconcile", async (store) => {
+	await check("U15: an explicit inbox ask with no agent yields decision/needs_you hold rule on insert and reconcile", async (store) => {
 		const line = await inbox(["ask", "Ship it?", "--key", "explicit-ask"], store);
 		const id = line.split(" ")[1];
 		const card = cardsOf(store).find((c) => c.sourceKey === `inbox-row:alfred:${id}`);
 		ok(card, `insert: an explicit ask opens a card (${line})`);
 		strictEqual(card.kind, "decision");
-		strictEqual(card.status, "waiting");
-		ok(reconciledInbox(store).some((c) => c.key === `inbox-row:alfred:${id}` && c.kind === "decision" && c.status === "waiting"), "reconcile: the explicit ask keeps it");
+		strictEqual(card.status, "needs_you");
+		strictEqual(card.hold, "rule");
+		ok(reconciledInbox(store).some((c) => c.key === `inbox-row:alfred:${id}` && c.kind === "decision" && c.status === "needs_you"), "reconcile: the explicit ask keeps it");
 	});
 
 	await check("rowCardSpec: a probe ask key is excluded only from the agents source; the same key from another source keeps its tag card", async () => {
 		strictEqual(rowCardSpec("alfred", "1", { source: "agents", key: "agents:n:ask:9", tag: "ask-wayne", subject: "Q", link: "" }), undefined);
 		ok(rowCardSpec("alfred", "1", { source: "ask", key: "agents:n:ask:9", tag: "ask-wayne", subject: "Q", link: "" }), "a non-agents source keeps its card");
+	});
+
+	await check("U30: three waiting-user conversions fold into bound live card, archive 2 keeps hold, 3rd releases; person hold stays; unbound mints", async (store) => {
+		// Seed live agent watch feat-x and bound live card #1
+		const since = "2026-12-15 08:00:00";
+		putAgentWatch(store, { name: "feat-x", mux: "tern", host: "local", pane: "1", goal: "feat-x work", since });
+		putCursor(store, "observed", { watches: { "feat-x": { phase: "idle", at: Date.parse(since) + 1000, by: "event" } } });
+		const [card1] = cardsOf(store);
+		strictEqual(card1.status, "working");
+
+		// Three no-result rows for feat-x converted via done --verdict waiting-user (each converted before the next arrives, as supersedeSession preserves ask-wayne rows)
+		const ids = [];
+		for (const n of [1, 2, 3]) {
+			const id = recordAgentRow(store, {
+				source: "agents",
+				place: "feat-x",
+				key: `agents:feat-x:s1:idle:${n}`,
+				subject: `agent feat-x`,
+				fields: ["event=idle", "state=no-result"],
+				note: `turn ended with no new RESULT. Last output: Q${n}`,
+			}).split(" ")[1];
+			await inbox(["done", id, "--verdict", "waiting-user", "--note", `Question ${n}?`], store);
+			ids.push(id);
+		}
+
+		const afterFold = cardsOf(store);
+		strictEqual(afterFold.length, 1, "no new decision card minted");
+		strictEqual(afterFold[0].id, card1.id);
+		strictEqual(afterFold[0].status, "needs_you");
+		strictEqual(afterFold[0].hold, "rule");
+
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+		try {
+			const shown = showCard(db, card1.id);
+			const askComments = shown.comments.filter((c) => c.author === "agent-ask");
+			strictEqual(askComments.length, 3, "three comments by agent-ask");
+			for (const [i, id] of ids.entries()) {
+				ok(askComments[i].body.startsWith(`ask #${id}: agent feat-x — `), askComments[i].body);
+			}
+			const wakes = pendingWakes(db, "alfred").filter((w) => w.actor === "agent-ask" && w.kind === "comment");
+			strictEqual(wakes.length, 3, "each ask comment wakes owner");
+		} finally {
+			db.close();
+		}
+
+		// Archive 2 -> hold rule remains
+		await inbox(["done", ids[0], ids[1], "--verdict", "nothing-pending", "--note", "answered 1-2"], store);
+		strictEqual(cardsOf(store)[0].status, "needs_you");
+		strictEqual(cardsOf(store)[0].hold, "rule");
+
+		// Archive 3rd -> hold released and re-projected from stored observed (idle -> waiting)
+		await inbox(["done", ids[2], "--verdict", "nothing-pending", "--note", "answered 3"], store);
+		strictEqual(cardsOf(store)[0].hold, null);
+		strictEqual(cardsOf(store)[0].status, "waiting");
+
+		// Fold again, then explicit person hold (board wait / update --status needs_you), then archive all -> stays needs_you with person hold
+		const id4 = recordAgentRow(store, {
+			source: "agents",
+			place: "feat-x",
+			key: "agents:feat-x:s1:idle:4",
+			subject: "agent feat-x",
+			fields: ["event=idle", "state=no-result"],
+			note: "turn ended with no new RESULT. Last output: Q4",
+		}).split(" ")[1];
+		await inbox(["done", id4, "--verdict", "waiting-user", "--note", "Question 4?"], store);
+		const db2 = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+		try {
+			updateCard(db2, new Set(["alfred", "wayne"]), "wayne", card1.id, { status: "needs_you" });
+		} finally {
+			db2.close();
+		}
+		strictEqual(cardsOf(store)[0].hold, "wayne");
+		await inbox(["done", id4, "--verdict", "nothing-pending", "--note", "answered 4"], store);
+		strictEqual(cardsOf(store)[0].status, "needs_you");
+		strictEqual(cardsOf(store)[0].hold, "wayne", "person hold preserved when last ask archived");
+
+		// Unbound agent still mints its own decision card
+		const unboundId = recordAgentRow(store, {
+			source: "agents",
+			place: "unbound-agent",
+			key: "agents:unbound-agent:s1:idle:1",
+			subject: "agent unbound-agent",
+			fields: ["event=idle", "state=no-result"],
+			note: "turn ended with no new RESULT. Last output: Q?",
+		}).split(" ")[1];
+		await inbox(["done", unboundId, "--verdict", "waiting-user", "--note", "Need answer?"], store);
+		const minted = cardsOf(store).find((c) => c.sourceKey === `inbox-row:alfred:${unboundId}`);
+		ok(minted, "unbound agent mints its own card");
+		strictEqual(minted.kind, "decision");
+		strictEqual(minted.status, "needs_you");
+		strictEqual(minted.hold, "rule");
 	});
 } finally {
 	rmSync(tmp, { recursive: true, force: true });

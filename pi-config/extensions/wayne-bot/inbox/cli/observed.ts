@@ -20,6 +20,8 @@ export interface Observed {
 	/** ms, the pane host's clock. Only moves forward: an observation older than it is dropped. */
 	at: number;
 	by: "event" | "probe";
+	/** Turn-end error text of an `idle` phase (present only while phase is `idle`). */
+	error?: string;
 	/** The agent process last seen in the pane. Kept after `gone`: it is what a resume needs. */
 	agent?: { pid: number; session: string; sessionFile: string; cwd: string };
 	/** Probe: an ask seen but not yet recorded. It becomes a row on its second sighting. */

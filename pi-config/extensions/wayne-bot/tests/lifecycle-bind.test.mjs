@@ -357,21 +357,21 @@ try {
 	});
 
 	// U41: board wait
-	await check("U41: board wait <id> -- <question> sets waiting, records the question, and prints waiting #id and wake lines", async (store) => {
+	await check("U41: board wait <id> -- <question> sets needs_you, records the question, and prints needs_you #id and wake lines", async (store) => {
 		const c = addCard(store, "Needs answer");
 		const out = await board(["wait", String(c.id), "--author", "other", "--", "sign off?"]);
 		const lines = out.split("\n");
-		strictEqual(lines[0], `waiting #${c.id}`);
+		strictEqual(lines[0], `needs_you #${c.id}`);
 		ok(lines.includes("wake alfred: queued (offline)"), out);
-		strictEqual(cardRow(store, c.id).status, "waiting");
+		strictEqual(cardRow(store, c.id).status, "needs_you");
 		strictEqual(withBoard(store, (db) => showCard(db, c.id).comments.at(-1)?.body), "sign off?");
 	});
 
-	await check("U41: board wait <id> without a question sets waiting and adds no comment", async (store) => {
+	await check("U41: board wait <id> without a question sets needs_you and adds no comment", async (store) => {
 		const c = addCard(store, "Quiet");
 		const out = await board(["wait", String(c.id), "--author", "alfred"]);
-		strictEqual(out, `waiting #${c.id}`);
-		strictEqual(cardRow(store, c.id).status, "waiting");
+		strictEqual(out, `needs_you #${c.id}`);
+		strictEqual(cardRow(store, c.id).status, "needs_you");
 		strictEqual(withBoard(store, (db) => showCard(db, c.id).comments.length), 0);
 	});
 

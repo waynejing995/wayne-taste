@@ -12,7 +12,7 @@ import type { InboxStore } from "../inbox/cli/store.ts";
 import type { GhEvent } from "../inbox/cli/github/poll.ts";
 import { inboxErrors, withBotChange, withBotWrite, withRead } from "./db.ts";
 import { absorbPrAlerts, agentCardAction, agentCardSpec, agentKey, alertOwners, keptCardStatus, prAlertAction, prKey, type AgentCardAction } from "./auto-cards.ts";
-import { addSystemComment, agentCardFor, bindAgentCard, closeAutoCard, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type Card, type CardStatus } from "./board.ts";
+import { addSystemComment, agentCardFor, bindAgentCard, closeAutoCard, LIVE_STATUS_SQL, prSnapshotFor, setAgentCardStatus, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type Card, type CardStatus } from "./board.ts";
 import { readKind, registerKind, type KindSpec } from "./legacy-import.ts";
 
 function readLegacyAgents(store: InboxStore): AgentEntry[] {
@@ -77,17 +77,24 @@ export function planAgentCard(db: SqliteDb, bot: string, name: string, entry?: A
 	const stored = entry !== undefined ? entry ?? undefined : readAgentEntry(db, bot, name);
 	const card = agentCardFor(db, bot, name);
 	const openPrs = openPrCount(db, bot, name);
-	return { card, openPrs, action: agentCardAction(bot, stored, openPrs, card?.status) };
+	return { card, openPrs, action: agentCardAction(bot, stored, openPrs, card?.status, card?.hold) };
 }
 
 /** Writes the planned action to the card inside the caller's transaction; returns the upsert outcome or whether a close/lift changed status. A throw propagates. */
 export function applyAgentAction(db: SqliteDb, bot: string, name: string, plan: AgentPlan): { id: number; outcome: AutoCardOutcome } | boolean {
 	const { action, card, openPrs } = plan;
+	if (card && card.hold !== null) {
+		return "upsert" in action ? { id: card.id, outcome: "kept" } : false;
+	}
 	if ("upsert" in action) {
 		if (!card) return upsertAutoCard(db, bot, action.upsert);
 		if (card.sourceKey === agentKey(bot, name)) {
 			// A bound card already tracks this agent: the upsert must not open a second card under the agent key.
-			const holder = db.prepare("SELECT id FROM board_cards WHERE owner = ? AND agent_name = ? AND id != ? AND status IN ('open', 'working', 'waiting') AND (source_key IS NULL OR source_key NOT LIKE 'pr:%')").get(bot, name, card.id);
+			const holder = db
+				.prepare(
+					`SELECT id FROM board_cards WHERE owner = ? AND agent_name = ? AND id != ? AND status IN ${LIVE_STATUS_SQL} AND (source_key IS NULL OR source_key NOT LIKE 'pr:%')`,
+				)
+				.get(bot, name, card.id);
 			if (holder) return { id: card.id, outcome: "kept" };
 			return upsertAutoCard(db, bot, action.upsert);
 		}
@@ -102,9 +109,9 @@ export function applyAgentAction(db: SqliteDb, bot: string, name: string, plan: 
 		if (card.sourceKey === agentKey(bot, name) || card.sourceKey?.startsWith("agent:")) return closeAutoCard(db, bot, card.sourceKey);
 		return setAgentCardStatus(db, bot, card.id, "done");
 	} else if (card) {
-		// The kept/reopened rule in one place: an open PR holds the card at working (done or open alike — a PR watched
-		// after the gone guard reverted the card re-opens the done gate); a reopen reverts the working card to open [I12].
-		const lift = keptCardStatus(action, openPrs, card.status);
+		// The kept/reopened rule in one place: an open PR holds the card at waiting (done or open alike — a PR watched
+		// after the gone guard reverted the card re-opens the done gate); a reopen reverts the working/waiting/needs_you card to open [I12].
+		const lift = keptCardStatus(action, openPrs, card.status, card.hold);
 		if (lift !== undefined && lift !== card.status) return setAgentCardStatus(db, bot, card.id, lift);
 	}
 	return false;
@@ -221,7 +228,7 @@ export function replaceAgentWatches(store: InboxStore, entries: AgentEntry[]): v
 	});
 }
 
-/** Bind `cardId` to `(bot, name)` inside the caller's transaction. A live, not-closing watch lifts the card to working; a closing or absent watch leaves the status. */
+/** Bind `cardId` to `(bot, name)` inside the caller's transaction. A live, not-closing watch lifts an unheld card to working; a held, closing, or absent watch leaves the status. */
 export function bindCardToAgent(db: SqliteDb, author: string, cardId: number, bot: string, name: string): { status: CardStatus; superseded?: number; lifted?: boolean } {
 	const bound = bindAgentCard(db, author, cardId, bot, name, { activate: false });
 	const entry = readAgentEntry(db, bot, name);
@@ -230,14 +237,15 @@ export function bindCardToAgent(db: SqliteDb, author: string, cardId: number, bo
 	if (entry && !entry.closing) {
 		const card = agentCardFor(db, bot, name);
 		const spec = agentCardSpec(bot, entry);
-		if ("gone" in entry && entry.gone) {
-			// A gone watch binds the way the card rule keeps it: only an open PR lifts the bound card; `waiting` is never touched [I12].
+		if (card && card.hold !== null) {
+			// Held cards are never lifted by bind.
+		} else if ("gone" in entry && entry.gone) {
+			// A gone watch binds the way the card rule keeps it: only an open PR lifts the bound card [I12].
 			const openPrs = openPrCount(db, bot, name);
-			const lift = keptCardStatus(agentCardAction(bot, entry, openPrs, card?.status), openPrs, card?.status);
+			const lift = keptCardStatus(agentCardAction(bot, entry, openPrs, card?.status, card?.hold), openPrs, card?.status, card?.hold);
 			if (card && lift !== undefined && lift !== card.status) lifted = setAgentCardStatus(db, bot, card.id, lift);
 		} else if (card && (card.status === "open" || card.status === "waiting" || (card.status === "done" && spec.eventKey !== card.sourceEventKey))) {
-			setAgentCardStatus(db, bot, card.id, "working");
-			lifted = true;
+			lifted = setAgentCardStatus(db, bot, card.id, "working");
 		}
 	}
 	const card = agentCardFor(db, bot, name);
@@ -538,7 +546,7 @@ export function liveAlertOwners(db: SqliteDb, repo: string, n: number): Array<{ 
 		const bot = String(r.bot_slug);
 		const owner = String(r.owner);
 		const card = agentCardFor(db, bot, owner);
-		return card?.status === "working" || card?.status === "waiting" ? [{ bot, owner }] : [];
+		return card?.status === "working" || card?.status === "waiting" || card?.status === "needs_you" ? [{ bot, owner }] : [];
 	});
 }
 
