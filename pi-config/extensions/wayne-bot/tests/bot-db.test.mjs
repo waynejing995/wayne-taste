@@ -19,7 +19,7 @@ import { createJiti } from "./host.mjs";
 import { makeBot } from "./helpers/bot-fixture.mjs";
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
-const { SCHEMA_VERSION, stateDbPath, withRead } = await jiti.import("../state/db.ts");
+const { MIGRATE_V2, MIGRATE_V3, SCHEMA_V1, SCHEMA_VERSION, openState, stateDbPath, withRead } = await jiti.import("../state/db.ts");
 const { KINDS, exportBot, importAll, importKind, importLegacyBoard, status: dbStatus, tombstoneLine } = await jiti.import("../state/legacy-import.ts");
 const { readLive, readArchive } = await jiti.import("../state/rows.ts");
 const { listThens } = await jiti.import("../state/thens.ts");
@@ -97,6 +97,58 @@ INSERT INTO comments (id, card_id, author, body, created_at) VALUES (9, 5, 'wayn
 `);
 	db.close();
 }
+
+await check("U22/U23: v3 migration is lossless, constrained, sequenced, and atomic on failure", () => {
+	const tmp = mkdtempSync(join(tmpdir(), "wb-db-v4-"));
+	const root = join(tmp, "bots");
+	mkdirSync(root, { recursive: true });
+	const file = stateDbPath(root);
+	const seed = new DatabaseSync(file);
+	seed.exec(`PRAGMA foreign_keys=OFF; ${SCHEMA_V1}; ${MIGRATE_V2}; ${MIGRATE_V3}; PRAGMA user_version=3;`);
+	seed.exec(`
+		INSERT INTO board_cards (id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key) VALUES
+			(2, 'waiting card', 'waiting', 'alfred', '["trace-dev"]', '["PR-1"]', 'note', 'wayne', 't1', 't2', 'review', 'worker', 'o/r#1', 'agent:alfred:worker', 'e1'),
+			(9, 'done card', 'done', NULL, '[]', '[]', '', 'alfred', 't3', 't3', 'work', NULL, NULL, NULL, NULL);
+		UPDATE sqlite_sequence SET seq = 20 WHERE name = 'board_cards';
+		INSERT INTO board_comments (id, card_id, author, body, mentions, created_at) VALUES (3, 2, 'alfred', 'hello', '[]', 't4');
+		INSERT INTO board_events (id, card_id, kind, actor, comment_id, payload, created_at) VALUES (4, 2, 'comment', 'alfred', 3, '{}', 't4');
+		INSERT INTO board_wakes (id, event_id, target_bot, card_id, created_at) VALUES (5, 4, 'trace-dev', 2, 't4');
+	`);
+	seed.close();
+	const migrated = openState(root, { write: true });
+	try {
+		strictEqual(migrated.prepare("PRAGMA user_version").get().user_version, 4);
+		deepStrictEqual(migrated.prepare("SELECT id, status, hold, title, source_key FROM board_cards ORDER BY id").all().map((row) => ({ ...row })), [
+			{ id: 2, status: "needs_you", hold: "migrated", title: "waiting card", source_key: "agent:alfred:worker" },
+			{ id: 9, status: "done", hold: null, title: "done card", source_key: null },
+		]);
+		strictEqual(migrated.prepare("SELECT seq FROM sqlite_sequence WHERE name='board_cards'").get().seq, 20);
+		strictEqual(migrated.prepare("SELECT COUNT(*) AS n FROM board_comments").get().n, 1);
+		strictEqual(migrated.prepare("SELECT COUNT(*) AS n FROM board_events").get().n, 1);
+		strictEqual(migrated.prepare("SELECT COUNT(*) AS n FROM board_wakes").get().n, 1);
+		deepStrictEqual(migrated.prepare("PRAGMA foreign_key_check").all(), []);
+		ok(migrated.prepare("SELECT sql FROM sqlite_schema WHERE name='board_cards_source_key'").get().sql.includes("UNIQUE"));
+		const next = migrated.prepare("INSERT INTO board_cards (title, created_by, created_at, updated_at) VALUES ('next','a','t','t')").run();
+		strictEqual(Number(next.lastInsertRowid), 21);
+	} finally {
+		migrated.close();
+	}
+	const rollbackRoot = join(tmp, "rollback");
+	mkdirSync(rollbackRoot, { recursive: true });
+	const rollback = new DatabaseSync(stateDbPath(rollbackRoot));
+	rollback.exec(`PRAGMA foreign_keys=OFF; ${SCHEMA_V1}; ${MIGRATE_V2}; ${MIGRATE_V3}; PRAGMA user_version=3; INSERT INTO board_cards (id,title,status,created_by,created_at,updated_at) VALUES (1,'x','open','a','t','t'); INSERT INTO board_comments (id,card_id,author,body,created_at) VALUES (2,999,'a','broken','t');`);
+	rollback.close();
+	throws(() => openState(rollbackRoot, { write: true }), /foreign_key_check/);
+	const unchanged = openState(rollbackRoot, { write: false });
+	try {
+		strictEqual(unchanged.prepare("PRAGMA user_version").get().user_version, 3);
+		strictEqual(unchanged.prepare("SELECT status FROM board_cards WHERE id=1").get().status, "open");
+		strictEqual(unchanged.prepare("PRAGMA table_info(board_cards)").all().some((c) => c.name === "hold"), false);
+	} finally {
+		unchanged.close();
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
 
 await check("U27: --dry-run changes no file; shared dir imported once under owner; db status lists kinds and counts", () => {
 	const tmp = mkdtempSync(join(tmpdir(), "wb-db-u27-"));

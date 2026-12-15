@@ -9,7 +9,7 @@ import { InboxError, type Row } from "../inbox/cli/ledger.ts";
 import { readList, SCHEDULE_LIST } from "../inbox/cli/lists.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { addSystemComment, agentCardFor, closeAutoCard, prSnapshotFor, upsertAutoCard, withCardSavepoint, type AutoCardOutcome, type AutoCardSpec, type CardStatus, type TxDb } from "./board.ts";
-import { SCHEMA_VERSION, withRead, withWrite, type SqliteDb } from "./db.ts";
+import { KEYED_SCHEMA_VERSION, withRead, withWrite, type SqliteDb } from "./db.ts";
 import { applyAgentAction, hasOpenPrWatch, liveAlertOwners, openPrCount, planAgentCard } from "./watches.ts";
 import type { ChannelBoardDelivery } from "pi-ext-m365/channel-hooks";
 
@@ -311,7 +311,7 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 		}
 		// A pre-v3 file has no `source_key` column and no keyed cards, so no card is stale and no owner's card can be live [F1].
 		// A read must not migrate, so the stale-card scan and the PR owners wait for the writer's migration.
-		const keyed = Number(db.prepare("PRAGMA user_version").get()?.user_version) >= SCHEMA_VERSION;
+		const keyed = Number(db.prepare("PRAGMA user_version").get()?.user_version) >= KEYED_SCHEMA_VERSION;
 		if (keyed) {
 			for (const card of db.prepare("SELECT source_key, owner, status FROM board_cards WHERE status IN ('open', 'working', 'waiting') AND (source_key LIKE 'inbox-row:%' OR source_key LIKE 'agent:%')").all()) {
 				const key = String(card.source_key);
@@ -404,7 +404,7 @@ export function applyInbound(db: SqliteDb, bots: ReadonlySet<string>, id: string
 export function drainInbound(root: string): string[] {
 	const bots = new Set(listBots(root).flatMap((b) => (b instanceof BotConfigError ? [] : [b.slug])));
 	const rows = withRead(root, [] as Array<{ id: string; body: string }>, (db) =>
-		Number(db.prepare("PRAGMA user_version").get()?.user_version) < SCHEMA_VERSION
+		Number(db.prepare("PRAGMA user_version").get()?.user_version) < KEYED_SCHEMA_VERSION
 			? []
 			: db.prepare("SELECT id, body FROM board_inbound ORDER BY id").all().map((r) => ({ id: String(r.id), body: String(r.body) })),
 	);

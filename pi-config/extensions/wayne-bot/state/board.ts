@@ -11,8 +11,8 @@ import { botsRoot, SLUG } from "../bots/registry.ts";
 import { openState, stateDbPath } from "./db.ts";
 import { importLegacyBoard, isSqliteFile } from "./legacy-import.ts";
 
-export type CardStatus = "open" | "working" | "waiting" | "done" | "dismissed";
-export const CARD_STATUSES: readonly CardStatus[] = ["open", "working", "waiting", "done", "dismissed"];
+export type CardStatus = "open" | "working" | "waiting" | "needs_you" | "done" | "dismissed";
+export const CARD_STATUSES: readonly CardStatus[] = ["open", "working", "waiting", "needs_you", "done", "dismissed"];
 
 export type CardKind = "work" | "decision" | "alert" | "review" | "routine";
 export const CARD_KINDS: readonly CardKind[] = ["work", "decision", "alert", "review", "routine"];
@@ -33,6 +33,7 @@ export interface Card {
 	prRef: string | null;
 	sourceKey: string | null;
 	sourceEventKey: string | null;
+	hold: string | null;
 }
 
 export interface TxDb {
@@ -49,7 +50,7 @@ export interface AutoCardSpec {
 	eventKey: string;
 	title: string;
 	kind: CardKind;
-	status: "open" | "working" | "waiting";
+	status: "open" | "working" | "waiting" | "needs_you";
 	owner: string;
 	summary?: string;
 	links?: string[];
@@ -156,8 +157,18 @@ export function extractMentions(body: string, bots: ReadonlySet<string>): { ment
 
 type Row = Record<string, any>;
 
-const CARD_COLUMNS =
+const CARD_COLUMNS_V3 =
 	"id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key";
+const CARD_COLUMNS_V4 = `${CARD_COLUMNS_V3}, hold`;
+const cardColumnsCache = new WeakMap<TxDb, string>();
+
+export function cardColumns(db: TxDb): string {
+	const cached = cardColumnsCache.get(db);
+	if (cached !== undefined) return cached;
+	const columns = Number(db.prepare("PRAGMA user_version").get()?.user_version) < 4 ? `${CARD_COLUMNS_V3}, NULL AS hold` : CARD_COLUMNS_V4;
+	cardColumnsCache.set(db, columns);
+	return columns;
+}
 
 function rowToCard(row: Row): Card {
 	return {
@@ -176,6 +187,7 @@ function rowToCard(row: Row): Card {
 		prRef: row.pr_ref,
 		sourceKey: row.source_key ?? null,
 		sourceEventKey: row.source_event_key ?? null,
+		hold: row.hold ?? null,
 	};
 }
 
@@ -191,7 +203,7 @@ function rowToComment(row: Row): Comment {
 }
 
 function readCard(db: TxDb, id: number): Card {
-	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE id = ?`).get(id) as Row | undefined | null;
+	const row = db.prepare(`SELECT ${cardColumns(db)} FROM board_cards WHERE id = ?`).get(id) as Row | undefined | null;
 	if (!row) throw new BoardError(`no card #${id}`);
 	return rowToCard(row);
 }
@@ -258,12 +270,15 @@ const LIVE_STATUSES: Record<CardStatus, boolean> = {
 	open: true,
 	working: true,
 	waiting: true,
+	needs_you: true,
 	done: false,
 	dismissed: false,
 };
 
+export const LIVE_STATUS_SQL = "('open','working','waiting','needs_you')";
+
 function cardBySource(db: TxDb, sourceKey: string): Card | undefined {
-	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE source_key = ?`).get(sourceKey) as Row | undefined | null;
+	const row = db.prepare(`SELECT ${cardColumns(db)} FROM board_cards WHERE source_key = ?`).get(sourceKey) as Row | undefined | null;
 	return row ? rowToCard(row) : undefined;
 }
 
@@ -278,8 +293,8 @@ export function upsertAutoCard(
 	if (!spec.eventKey.trim()) throw new BoardError("eventKey is empty");
 	if (!spec.title.trim()) throw new BoardError("title is empty");
 	const kind = requireKind(spec.kind);
-	if (spec.status !== "open" && spec.status !== "working" && spec.status !== "waiting") {
-		throw new BoardError(`auto card status must be open, working, or waiting, got ${spec.status}`);
+	if (spec.status !== "open" && spec.status !== "working" && spec.status !== "waiting" && spec.status !== "needs_you") {
+		throw new BoardError(`auto card status must be open, working, waiting, or needs_you, got ${spec.status}`);
 	}
 	const agentName = optionalText(spec.agentName);
 	const prRef = optionalText(spec.prRef, requirePrRef);
@@ -290,9 +305,9 @@ export function upsertAutoCard(
 	if (!current) {
 		const res = db
 			.prepare(
-				"INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				"INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key, hold) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			)
-			.run(spec.title, spec.status, spec.owner, "[]", links, summary, author, at, at, kind, agentName, prRef, spec.sourceKey, spec.eventKey) as {
+			.run(spec.title, spec.status, spec.owner, "[]", links, summary, author, at, at, kind, agentName, prRef, spec.sourceKey, spec.eventKey, spec.status === "needs_you" ? "rule" : null) as {
 			lastInsertRowid: number | bigint;
 		};
 		const id = Number(res.lastInsertRowid);
@@ -308,8 +323,9 @@ export function upsertAutoCard(
 	if (LIVE_STATUSES[current.status]) {
 		if (spec.liftOpen && current.status === "open" && spec.status === "working") {
 			if (spec.refresh) {
-				db.prepare("UPDATE board_cards SET status = ?, kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
+				db.prepare("UPDATE board_cards SET status = ?, hold = ?, kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
 					spec.status,
+					spec.status === "needs_you" ? "rule" : null,
 					kind,
 					summary,
 					spec.eventKey,
@@ -317,8 +333,9 @@ export function upsertAutoCard(
 					current.id,
 				);
 			} else {
-				db.prepare("UPDATE board_cards SET status = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
+				db.prepare("UPDATE board_cards SET status = ?, hold = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
 					spec.status,
+					spec.status === "needs_you" ? "rule" : null,
 					spec.eventKey,
 					at,
 					current.id,
@@ -355,8 +372,9 @@ export function upsertAutoCard(
 	}
 
 	if (spec.refresh) {
-		db.prepare("UPDATE board_cards SET status = ?, kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
+		db.prepare("UPDATE board_cards SET status = ?, hold = ?, kind = ?, summary = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
 			spec.status,
+			spec.status === "needs_you" ? "rule" : null,
 			kind,
 			summary,
 			spec.eventKey,
@@ -364,8 +382,9 @@ export function upsertAutoCard(
 			current.id,
 		);
 	} else {
-		db.prepare("UPDATE board_cards SET status = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
+		db.prepare("UPDATE board_cards SET status = ?, hold = ?, source_event_key = ?, updated_at = ? WHERE id = ?").run(
 			spec.status,
+			spec.status === "needs_you" ? "rule" : null,
 			spec.eventKey,
 			at,
 			current.id,
@@ -392,9 +411,9 @@ export function closeAutoCard(
 	if (!current) return false;
 	if (LIVE_STATUSES[current.status]) {
 		if (eventKey !== undefined) {
-			db.prepare("UPDATE board_cards SET status = 'done', source_event_key = ?, updated_at = ? WHERE id = ?").run(eventKey, at, current.id);
+			db.prepare("UPDATE board_cards SET status = 'done', hold = NULL, source_event_key = ?, updated_at = ? WHERE id = ?").run(eventKey, at, current.id);
 		} else {
-			db.prepare("UPDATE board_cards SET status = 'done', updated_at = ? WHERE id = ?").run(at, current.id);
+			db.prepare("UPDATE board_cards SET status = 'done', hold = NULL, updated_at = ? WHERE id = ?").run(at, current.id);
 		}
 		insertEvent(
 			db,
@@ -440,7 +459,7 @@ export function inImmediate<T>(db: DatabaseSync, fn: () => T): T {
 }
 
 function cardById(db: TxDb, id: number): Card {
-	const row = db.prepare(`SELECT ${CARD_COLUMNS} FROM board_cards WHERE id = ?`).get(id) as Row | undefined | null;
+	const row = db.prepare(`SELECT ${cardColumns(db)} FROM board_cards WHERE id = ?`).get(id) as Row | undefined | null;
 	if (!row) throw new BoardError(`no card #${id}`);
 	return rowToCard(row);
 }
@@ -454,7 +473,7 @@ export function agentCardFor(db: TxDb, bot: string, name: string): Card | undefi
 	if (byKey) return byKey;
 	const row = db
 		.prepare(
-			`SELECT ${CARD_COLUMNS} FROM board_cards WHERE owner = ? AND agent_name = ? AND status != 'dismissed' AND ${NOT_PR_ALERT} ORDER BY updated_at DESC, id DESC LIMIT 1`,
+			`SELECT ${cardColumns(db)} FROM board_cards WHERE owner = ? AND agent_name = ? AND status != 'dismissed' AND ${NOT_PR_ALERT} ORDER BY updated_at DESC, id DESC LIMIT 1`,
 		)
 		.get(bot, name) as Row | undefined | null;
 	return row ? rowToCard(row) : undefined;
@@ -503,13 +522,21 @@ export function bindAgentCard(
 	let superseded: number | undefined;
 	if (prev && prev.id !== card.id) {
 		if (LIVE_STATUSES[prev.status]) {
-			if (prev.sourceKey === key) {
-				db.prepare("UPDATE board_cards SET status = 'dismissed', source_key = NULL, updated_at = ? WHERE id = ?").run(at, prev.id);
-			} else {
-				db.prepare("UPDATE board_cards SET status = 'dismissed', updated_at = ? WHERE id = ?").run(at, prev.id);
-			}
 			const prevTargets = wakeTargets(author, [prev.owner, ...prev.watchers]);
-			insertEvent(db, { cardId: prev.id, kind: "status", actor: author, commentId: null, payload: { status: [prev.status, "dismissed"] } }, prevTargets, at);
+			if (prev.hold !== null) {
+				if (prev.sourceKey === key) {
+					db.prepare("UPDATE board_cards SET source_key = NULL, agent_name = NULL, updated_at = ? WHERE id = ?").run(at, prev.id);
+				} else {
+					db.prepare("UPDATE board_cards SET agent_name = NULL, updated_at = ? WHERE id = ?").run(at, prev.id);
+				}
+			} else {
+				if (prev.sourceKey === key) {
+					db.prepare("UPDATE board_cards SET status = 'dismissed', hold = NULL, source_key = NULL, updated_at = ? WHERE id = ?").run(at, prev.id);
+				} else {
+					db.prepare("UPDATE board_cards SET status = 'dismissed', hold = NULL, updated_at = ? WHERE id = ?").run(at, prev.id);
+				}
+				insertEvent(db, { cardId: prev.id, kind: "status", actor: author, commentId: null, payload: { status: [prev.status, "dismissed"] } }, prevTargets, at);
+			}
 			const cm = db
 				.prepare("INSERT INTO board_comments (card_id, author, body, mentions, created_at) VALUES (?, ?, ?, '[]', ?)")
 				.run(prev.id, author, `superseded by #${card.id}`, at) as { lastInsertRowid: number | bigint };
@@ -527,9 +554,9 @@ export function bindAgentCard(
 	}
 
 	let status: CardStatus = card.status;
-	if (opts.activate && (card.status === "open" || card.status === "waiting" || card.status === "done")) {
+	if (opts.activate && card.hold === null && (card.status === "open" || card.status === "waiting" || card.status === "done")) {
 		status = "working";
-		db.prepare("UPDATE board_cards SET status = 'working', updated_at = ? WHERE id = ?").run(at, card.id);
+		db.prepare("UPDATE board_cards SET status = 'working', hold = NULL, updated_at = ? WHERE id = ?").run(at, card.id);
 		insertEvent(
 			db,
 			{ cardId: card.id, kind: "status", actor: author, commentId: null, payload: { status: [card.status, "working"] } },
@@ -541,25 +568,40 @@ export function bindAgentCard(
 	return { id: card.id, outcome: already ? "already" : "bound", status, ...(superseded !== undefined ? { superseded } : {}) };
 }
 
-/** Updates an agent card's status by id inside the caller's transaction with one `status` event; returns false when unchanged. */
+/** Updates an agent card's status by id inside the caller's transaction with one `status` event; returns false when unchanged or held. */
 export function setAgentCardStatus(
 	db: TxDb,
 	author: string,
 	cardId: number,
-	status: "open" | "working" | "done",
+	status: "open" | "working" | "waiting" | "needs_you" | "done",
 	at = new Date().toISOString(),
+	opts?: { quiet?: boolean },
 ): boolean {
-	if (status !== "open" && status !== "working" && status !== "done") throw new BoardError(`invalid agent card status ${status}`);
+	if (status !== "open" && status !== "working" && status !== "waiting" && status !== "needs_you" && status !== "done") {
+		throw new BoardError(`invalid agent card status ${status}`);
+	}
 	const current = cardById(db, cardId);
-	if (current.status === status) return false;
-	db.prepare("UPDATE board_cards SET status = ?, updated_at = ? WHERE id = ?").run(status, at, current.id);
-	insertEvent(
-		db,
-		{ cardId: current.id, kind: "status", actor: author, commentId: null, payload: { status: [current.status, status] } },
-		wakeTargets(author, [current.owner, ...current.watchers]),
-		at,
-	);
+	if (current.hold !== null || current.status === status) return false;
+	// Agent phase projection never holds: a projected needs_you stays unheld so the next phase can move it.
+	db.prepare("UPDATE board_cards SET status = ?, hold = NULL, updated_at = ? WHERE id = ?").run(status, at, current.id);
+	if (!opts?.quiet) {
+		insertEvent(
+			db,
+			{ cardId: current.id, kind: "status", actor: author, commentId: null, payload: { status: [current.status, status] } },
+			wakeTargets(author, [current.owner, ...current.watchers]),
+			at,
+		);
+	}
 	return true;
+}
+
+/** Sets or releases a hold. A hold always forces the card into needs_you. */
+export function setCardHold(db: TxDb, cardId: number, hold: string | null): void {
+	if (hold !== null) {
+		db.prepare("UPDATE board_cards SET status = 'needs_you', hold = ? WHERE id = ?").run(hold, cardId);
+	} else {
+		db.prepare("UPDATE board_cards SET hold = NULL WHERE id = ?").run(cardId);
+	}
 }
 
 /** Appends a system comment + wake event on the card holding `sourceKey`; returns undefined when missing or deduplicated. */
@@ -598,11 +640,11 @@ export interface OpenCardSummary {
 	updatedAt: string;
 }
 
-/** Lists `open` and `waiting` cards owned by `bot` or unowned, newest first. Read-only safe on v3 DBs. */
+/** Lists live human-action cards owned by `bot` or unowned, newest first. Read-only safe on v3 DBs. */
 export function openCardsFor(db: TxDb, bot: string): OpenCardSummary[] {
 	const rows = db
 		.prepare(
-			"SELECT id, status, kind, title, updated_at FROM board_cards WHERE status IN ('open', 'waiting') AND (owner = ? OR owner IS NULL) ORDER BY updated_at DESC, id DESC",
+			`SELECT id, status, kind, title, updated_at FROM board_cards WHERE status IN ('open', 'waiting', 'needs_you') AND (owner = ? OR owner IS NULL) ORDER BY updated_at DESC, id DESC`,
 		)
 		.all(bot) as Row[];
 	return rows.map((row) => ({
@@ -633,9 +675,9 @@ export function createCard(
 	try {
 		const res = db
 			.prepare(
-				"INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				"INSERT INTO board_cards (title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, hold) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			)
-			.run(input.title, status, owner, JSON.stringify(watchers), JSON.stringify(input.links ?? []), input.summary ?? "", author, now, now, kind, agentName, prRef);
+			.run(input.title, status, owner, JSON.stringify(watchers), JSON.stringify(input.links ?? []), input.summary ?? "", author, now, now, kind, agentName, prRef, status === "needs_you" ? author : null);
 		const id = Number(res.lastInsertRowid);
 		const eventId = insertEvent(db, { cardId: id, kind: "created", actor: author, commentId: null, payload: { owner, status, kind } }, targets, now);
 		db.exec("COMMIT");
@@ -683,9 +725,11 @@ export function updateCardTx(
 	const kind = kindInput ?? current.kind;
 	const agentName = agentInput === undefined ? current.agentName : agentInput;
 	const prRef = prInput === undefined ? current.prRef : prInput;
+	const hold = statusInput === undefined ? current.hold : status === "needs_you" ? author : null;
 
 	const ownerChanged = owner !== current.owner;
 	const statusChanged = status !== current.status;
+	const holdChanged = hold !== current.hold;
 	const quietChanged =
 		title !== current.title ||
 		JSON.stringify(links) !== JSON.stringify(current.links) ||
@@ -694,7 +738,7 @@ export function updateCardTx(
 		kind !== current.kind ||
 		agentName !== current.agentName ||
 		prRef !== current.prRef;
-	if (!ownerChanged && !statusChanged && !quietChanged) {
+	if (!ownerChanged && !statusChanged && !holdChanged && !quietChanged) {
 		return { result: current, eventId: null, targets: [], ignoredMentions: [] };
 	}
 
@@ -709,8 +753,8 @@ export function updateCardTx(
 	}
 	const targets = wakeTargets(author, [owner, ...watchers]);
 	db.prepare(
-		"UPDATE board_cards SET title = ?, status = ?, owner = ?, watchers = ?, links = ?, summary = ?, updated_at = ?, kind = ?, agent_name = ?, pr_ref = ? WHERE id = ?",
-	).run(title, status, owner, JSON.stringify(watchers), JSON.stringify(links), summary, now, kind, agentName, prRef, id);
+		"UPDATE board_cards SET title = ?, status = ?, owner = ?, watchers = ?, links = ?, summary = ?, updated_at = ?, kind = ?, agent_name = ?, pr_ref = ?, hold = ? WHERE id = ?",
+	).run(title, status, owner, JSON.stringify(watchers), JSON.stringify(links), summary, now, kind, agentName, prRef, hold, id);
 	const eventId = eventKind === null ? null : insertEvent(db, { cardId: id, kind: eventKind, actor: author, commentId: null, payload }, targets, now);
 	return { result: readCard(db, id), eventId, targets, ignoredMentions: [] };
 }
@@ -771,7 +815,7 @@ export function listCards(db: DatabaseSync, filter: { status?: CardStatus; owner
 		where.push("kind = ?");
 		params.push(filter.kind);
 	}
-	const sql = `SELECT ${CARD_COLUMNS} FROM board_cards${where.length ? " WHERE " + where.join(" AND ") : ""} ORDER BY updated_at DESC, id DESC`;
+	const sql = `SELECT ${cardColumns(db)} FROM board_cards${where.length ? " WHERE " + where.join(" AND ") : ""} ORDER BY updated_at DESC, id DESC`;
 	return (db.prepare(sql).all(...params) as Row[]).map(rowToCard);
 }
 
@@ -864,13 +908,14 @@ export function showCard(
 }
 
 export function pendingWakes(db: DatabaseSync, targetBot: string): PendingWake[] {
+	const hold = Number(db.prepare("PRAGMA user_version").get()?.user_version) < 4 ? "NULL AS hold" : "c.hold";
 	const rows = db
 		.prepare(
 			`
 			SELECT
 				w.id AS wake_id, w.event_id, w.target_bot, w.card_id,
 				e.kind, e.actor, e.payload, e.created_at AS event_at,
-				c.title, c.status, c.owner, c.watchers, c.links, c.summary, c.created_by, c.created_at AS card_created_at, c.updated_at, c.kind AS card_kind, c.agent_name, c.pr_ref, c.source_key, c.source_event_key,
+				c.title, c.status, c.owner, c.watchers, c.links, c.summary, c.created_by, c.created_at AS card_created_at, c.updated_at, c.kind AS card_kind, c.agent_name, c.pr_ref, c.source_key, c.source_event_key, ${hold},
 				cm.id AS comment_id, cm.card_id AS comment_card_id, cm.author AS comment_author, cm.body AS comment_body, cm.mentions AS comment_mentions, cm.created_at AS comment_created_at
 			FROM board_wakes w
 			JOIN board_events e ON e.id = w.event_id
@@ -904,6 +949,7 @@ export function pendingWakes(db: DatabaseSync, targetBot: string): PendingWake[]
 			pr_ref: row.pr_ref,
 			source_key: row.source_key,
 			source_event_key: row.source_event_key,
+			hold: row.hold,
 		}),
 		comment: row.comment_id === null ? null : rowToComment({
 			id: row.comment_id,

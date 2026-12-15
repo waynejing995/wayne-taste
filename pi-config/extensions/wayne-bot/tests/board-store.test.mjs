@@ -6,12 +6,14 @@
  */
 import { deepStrictEqual, ok, strictEqual, throws } from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import fc from "fast-check";
 import { createJiti } from "./host.mjs";
+import { makeBot } from "./helpers/bot-fixture.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = dirname(here);
@@ -24,11 +26,13 @@ delete process.env.WAYNE_BOT;
 
 const jiti = createJiti(import.meta.url, { interopDefault: true });
 const store = await jiti.import("../state/board.ts");
-const { stateDbPath, SCHEMA_VERSION } = await jiti.import("../state/db.ts");
+const { MIGRATE_V2, MIGRATE_V3, SCHEMA_V1, openState, stateDbPath, SCHEMA_VERSION } = await jiti.import("../state/db.ts");
+const { reconcileAutoCards } = await jiti.import("../state/auto-cards.ts");
 const {
 	BoardError, openBoard, extractMentions,
 	createCard, updateCard, addComment,
-	listCards, showCard, pendingWakes, markDelivered, wakeDelivered,
+	bindAgentCard, cardColumns, listCards, openCardsFor, setAgentCardStatus, setCardHold, showCard,
+	pendingWakes, markDelivered, wakeDelivered,
 } = store;
 
 const BOTS = new Set(["alfred", "trace-dev", "engai"]);
@@ -81,6 +85,16 @@ try {
 		db.close();
 	});
 
+	await check("U1: needs_you cards list with author hold", () => {
+		const { db } = freshBoard();
+		const created = createCard(db, BOTS, "trace-dev", { title: "Need answer", status: "needs_you" });
+		strictEqual(created.result.status, "needs_you");
+		strictEqual(created.result.hold, "trace-dev");
+		deepStrictEqual(listCards(db, { status: "needs_you" }).map((card) => card.id), [created.result.id]);
+		deepStrictEqual(openCardsFor(db, "alfred").map((card) => card.id), [created.result.id]);
+		db.close();
+	});
+
 	await check("U2: comments are append-only in the file; statuses are constrained; validation throws BoardError", () => {
 		const { db } = freshBoard();
 		createCard(db, BOTS, "alfred", { title: "a" });
@@ -95,6 +109,41 @@ try {
 		throws(() => updateCard(db, BOTS, "alfred", 99, { status: "open" }), BoardError);
 		throws(() => addComment(db, BOTS, "alfred", 99, "x"), BoardError);
 		throws(() => addComment(db, BOTS, "alfred", 1, "   "), BoardError);
+		db.close();
+	});
+
+	await check("U4: hold constraint rejects raw status-only release", () => {
+		const { db } = freshBoard();
+		const held = createCard(db, BOTS, "alfred", { title: "held", status: "needs_you" });
+		throws(() => db.prepare("UPDATE board_cards SET status = 'working' WHERE id = ?").run(held.result.id), /CHECK/i);
+		strictEqual(showCard(db, held.result.id).card.status, "needs_you");
+		strictEqual(showCard(db, held.result.id).card.hold, "alfred");
+		const open = createCard(db, BOTS, "alfred", { title: "open" });
+		db.prepare("UPDATE board_cards SET status = 'working' WHERE id = ?").run(open.result.id);
+		strictEqual(showCard(db, open.result.id).card.status, "working");
+		db.close();
+	});
+
+	await check("U13: explicit status writes establish and clear holds", () => {
+		const { db } = freshBoard();
+		const card = createCard(db, BOTS, "alfred", { title: "hold state" });
+		for (const status of ["needs_you", "working", "waiting", "done", "dismissed"]) {
+			const changed = updateCard(db, BOTS, "engai", card.result.id, { status });
+			strictEqual(changed.result.status, status);
+			strictEqual(changed.result.hold, status === "needs_you" ? "engai" : null);
+		}
+		updateCard(db, BOTS, "alfred", card.result.id, { status: "open" });
+		strictEqual(setAgentCardStatus(db, "alfred", card.result.id, "needs_you"), true);
+		strictEqual(showCard(db, card.result.id).card.hold, null);
+		strictEqual(showCard(db, card.result.id).card.status, "needs_you");
+		strictEqual(setAgentCardStatus(db, "alfred", card.result.id, "working"), true);
+		strictEqual(showCard(db, card.result.id).card.status, "working");
+		strictEqual(showCard(db, card.result.id).card.hold, null);
+		setCardHold(db, card.result.id, "alfred");
+		const events = count(db, "board_events");
+		strictEqual(setAgentCardStatus(db, "alfred", card.result.id, "done"), false);
+		strictEqual(count(db, "board_events"), events);
+		strictEqual(showCard(db, card.result.id).card.hold, "alfred");
 		db.close();
 	});
 
@@ -344,6 +393,23 @@ try {
 		db.close();
 	});
 
+	await check("U33: held earlier agent card is superseded without dismissal", () => {
+		const { db } = freshBoard();
+		const earlier = createCard(db, BOTS, "alfred", { title: "held earlier", owner: "alfred", agentName: "worker" });
+		setCardHold(db, earlier.result.id, "wayne");
+		db.prepare("UPDATE board_cards SET source_key = 'agent:alfred:worker' WHERE id = ?").run(earlier.result.id);
+		const next = createCard(db, BOTS, "alfred", { title: "new binding", owner: "alfred" });
+		const result = bindAgentCard(db, "alfred", next.result.id, "alfred", "worker", { activate: false });
+		strictEqual(result.superseded, earlier.result.id);
+		const old = showCard(db, earlier.result.id).card;
+		strictEqual(old.status, "needs_you");
+		strictEqual(old.hold, "wayne");
+		strictEqual(old.sourceKey, null);
+		strictEqual(old.agentName, null);
+		strictEqual(showCard(db, earlier.result.id).comments.at(-1).body, `superseded by #${next.result.id}`);
+		db.close();
+	});
+
 	await check("shownPr: a richer snapshot beats a newer sparse openPrs-only row from another bot", () => {
 		const { db } = freshBoard();
 		const created = createCard(db, BOTS, "alfred", { title: "pr card", prRef: "o/r#9" });
@@ -356,6 +422,61 @@ try {
 		).run();
 		deepStrictEqual(showCard(db, created.result.id).pr, { state: "OPEN", ci: "FAILURE", review: "critical", headSha: "rich", syncedAt: "2026-01-01T00:00:00.000Z" });
 		db.close();
+	});
+
+	await check("U24: dry-run reconcile on an unmigrated v3 file with a live watch sees the keyed card and writes nothing", () => {
+		const root = join(tmp, "roots", `r${++rootSeq}`);
+		mkdirSync(root, { recursive: true });
+		const bot = makeBot(root, "alfred");
+		mkdirSync(bot.inbox, { recursive: true });
+		writeFileSync(join(bot.inbox, "rules.yaml"), "schedule: []\n");
+		const file = stateDbPath(root);
+		const seed = new DatabaseSync(file);
+		seed.exec(`PRAGMA foreign_keys=OFF; ${SCHEMA_V1}; ${MIGRATE_V2}; ${MIGRATE_V3}; PRAGMA user_version=3;`);
+		seed.exec(`
+			INSERT INTO agent_watches (bot_slug, name, ord, body) VALUES (
+				'alfred', 'worker', 0,
+				'{"name":"worker","mux":"tern","host":"h","pane":"p","goal":"ship it","since":"2026-01-01T00:00:00.000Z"}'
+			);
+			INSERT INTO board_cards (id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key)
+			VALUES (1, 'ship it', 'working', 'alfred', '[]', '[]', '', 'alfred', 't1', 't2', 'work', 'worker', NULL, 'agent:alfred:worker', '2026-01-01T00:00:00.000Z');
+		`);
+		seed.close();
+		const snapshot = () => {
+			const db = new DatabaseSync(file, { readOnly: true });
+			try {
+				return {
+					version: db.prepare("PRAGMA user_version").get().user_version,
+					columns: db.prepare("PRAGMA table_info(board_cards)").all().map((column) => column.name),
+					cards: db.prepare("SELECT * FROM board_cards").all(),
+					watches: db.prepare("SELECT * FROM agent_watches").all(),
+				};
+			} finally {
+				db.close();
+			}
+		};
+		const before = snapshot();
+		const lines = reconcileAutoCards(root, { dryRun: true });
+		ok(lines.some((line) => line.includes("agent:alfred:worker")), lines.join("\n"));
+		const after = snapshot();
+		deepStrictEqual(after, before);
+		strictEqual(after.version, 3);
+		strictEqual(after.columns.includes("hold"), false);
+	});
+
+	await check("U2: cardColumns reads v3-shaped files without migration", () => {
+		const { root, db } = freshBoard();
+		const card = createCard(db, BOTS, "alfred", { title: "v3 readable" });
+		db.exec("ALTER TABLE board_cards RENAME COLUMN hold TO hold_future");
+		db.exec("PRAGMA user_version = 3");
+		db.close();
+		const read = openState(root, { write: false, busyTimeoutMs: 200 });
+		ok(read, "read-only open failed");
+		strictEqual(read.prepare("PRAGMA user_version").get().user_version, 3);
+		ok(cardColumns(read).includes("NULL AS hold"));
+		strictEqual(listCards(read, {})[0].id, card.result.id);
+		strictEqual(listCards(read, {})[0].hold, null);
+		read.close();
 	});
 
 	await check("U20: a newer schema version is read, not migrated", () => {

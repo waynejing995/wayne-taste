@@ -22,7 +22,8 @@ export interface BotScope {
 	readonly root: string;
 }
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
+export const KEYED_SCHEMA_VERSION = 3;
 
 /** Schema v1, frozen. Versions after 1 are migration steps; a newer `user_version` is read, never downgraded. */
 export const SCHEMA_V1 = `
@@ -258,6 +259,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS board_cards_source_key ON board_cards(source_k
 CREATE TABLE IF NOT EXISTS board_inbound (id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL);
 `;
 
+/** v3 → v4. Adds the hold marker and expands the card status contract. */
+export const MIGRATE_V4 = `
+CREATE TABLE board_cards_v4 (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	title TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'working', 'waiting', 'needs_you', 'done', 'dismissed')),
+	owner TEXT,
+	watchers TEXT NOT NULL DEFAULT '[]',
+	links TEXT NOT NULL DEFAULT '[]',
+	summary TEXT NOT NULL DEFAULT '',
+	created_by TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'work' CHECK (kind IN ('work', 'decision', 'alert', 'review', 'routine')),
+	agent_name TEXT,
+	pr_ref TEXT,
+	source_key TEXT,
+	source_event_key TEXT,
+	hold TEXT,
+	CHECK (hold IS NULL OR status = 'needs_you')
+);
+INSERT INTO board_cards_v4 (id, title, status, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key, hold)
+	SELECT id, title, CASE WHEN status = 'waiting' THEN 'needs_you' ELSE status END, owner, watchers, links, summary, created_by, created_at, updated_at, kind, agent_name, pr_ref, source_key, source_event_key, CASE WHEN status = 'waiting' THEN 'migrated' END
+	FROM board_cards;
+DROP TABLE board_cards;
+ALTER TABLE board_cards_v4 RENAME TO board_cards;
+CREATE UNIQUE INDEX board_cards_source_key ON board_cards(source_key) WHERE source_key IS NOT NULL;
+`;
+
 /** Copies `board_cards`'s sqlite_sequence row across the rebuild, including a missing row when the table was empty. */
 function applyMigrateV2(db: SqliteDb): void {
 	const saved = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'board_cards'").get()?.seq;
@@ -269,24 +299,36 @@ function applyMigrateV2(db: SqliteDb): void {
 	}
 }
 
+/** Copies `board_cards`'s sqlite_sequence row across the v4 rebuild. */
+function applyMigrateV4(db: SqliteDb): void {
+	const saved = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'board_cards'").get()?.seq;
+	db.exec(MIGRATE_V4);
+	db.prepare("DELETE FROM sqlite_sequence WHERE name = 'board_cards_v4'").run();
+	if (saved !== undefined && saved !== null) {
+		const updated = db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'board_cards'").run(saved);
+		if (updated.changes === 0) db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('board_cards', ?)").run(saved);
+	}
+}
+
 /** Bring the file to the schema this build knows. Re-reads inside the write lock: another process may have migrated first. */
 function migrate(db: SqliteDb): void {
 	const initialV = Number(db.prepare("PRAGMA user_version").get()?.user_version);
 	if (initialV >= SCHEMA_VERSION) return;
-	// A foreign_keys change is a no-op inside a transaction, so it has to land before BEGIN; only the v2 rebuild needs it off.
-	const fkOff = initialV < 2;
+	// A foreign_keys change is a no-op inside a transaction, so it has to land before BEGIN for either table rebuild.
+	const fkOff = initialV < 4;
 	if (fkOff) db.exec("PRAGMA foreign_keys=OFF");
 	db.exec("BEGIN IMMEDIATE");
 	try {
 		const v = Number(db.prepare("PRAGMA user_version").get()?.user_version);
 		if (v < SCHEMA_VERSION) {
 			if (v < 1) db.exec(SCHEMA_V1);
-			if (v < 2) {
-				applyMigrateV2(db);
+			if (v < 2) applyMigrateV2(db);
+			if (v < 3) db.exec(MIGRATE_V3);
+			if (v < 4) {
+				applyMigrateV4(db);
 				const broken = db.prepare("PRAGMA foreign_key_check").all().filter((row) => row.parent === "board_cards");
 				if (broken.length > 0) throw new StateError(`foreign_key_check: ${JSON.stringify(broken)}`);
 			}
-			if (v < 3) db.exec(MIGRATE_V3);
 			db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 		}
 		db.exec("COMMIT");
