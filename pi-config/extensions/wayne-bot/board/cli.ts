@@ -10,9 +10,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { BotConfigError, botsRoot, findBot, listBots, slugForCwd } from "../bots/registry.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { type RingOutcome, ringBell } from "./bell.ts";
+import { localStamp, resolveWake } from "./wake-time.ts";
 import { drainInbound, reconcileAutoCards } from "../state/auto-cards.ts";
 import { withWrite } from "../state/db.ts";
-import { addCommentTx, BoardError, CARD_KINDS, CARD_STATUSES, closeAutoCard, type CardKind, type CardStatus, type Change, createCard, inImmediate, listCards, openBoard, showCard, updateCardTx, upsertAutoCard, wakeDelivered } from "../state/board.ts";
+import { addCommentTx, BoardError, CARD_KINDS, CARD_STATUSES, closeAutoCard, type CardKind, type CardStatus, type Change, createCard, inImmediate, listCards, openBoard, showCard, updateCardTx, upsertAutoCard, type WakeChange, wakeDelivered } from "../state/board.ts";
 import { bindCardToAgent, ownerPrWatches } from "../state/watches.ts";
 
 const BUSY_TIMEOUT_MS = 5000;
@@ -196,6 +197,40 @@ function commit(p: Parsed, write: Write, ctx?: { bot?: string }): Promise<string
 	);
 }
 
+function wakeOf(p: Parsed): WakeChange | undefined {
+	const at = opt(p, "wake-at");
+	const cron = opt(p, "wake-cron");
+	const note = opt(p, "wake-note");
+	const clear = opt(p, "wake-clear") !== undefined;
+	if (clear) {
+		if (at !== undefined || cron !== undefined || note !== undefined) {
+			throw new BoardError("--wake-clear cannot be combined with --wake-at, --wake-cron or --wake-note");
+		}
+		return { clear: true };
+	}
+	if (at !== undefined || cron !== undefined) {
+		const set = resolveWake({ at, cron }, new Date());
+		return note !== undefined ? { set, note } : { set };
+	}
+	if (note !== undefined) return { note };
+	return undefined;
+}
+
+function wakeOutputLine(card: { wakeAt: string | null; wakeCron: string | null }): string {
+	if (card.wakeAt === null) return "wake cleared";
+	return `wake ${localStamp(card.wakeAt)}${card.wakeCron ? ` (cron ${card.wakeCron})` : ""}`;
+}
+
+function wakeShowLines(card: { wakeAt: string | null; wakeCron: string | null; wakeNote: string | null }): string[] {
+	const head = card.wakeAt === null ? "wake: -" : `wake: ${localStamp(card.wakeAt)}${card.wakeCron ? ` (cron ${card.wakeCron})` : ""}`;
+	return card.wakeNote !== null ? [head, `wake note: ${card.wakeNote}`] : [head];
+}
+
+function wakeListSuffix(card: { wakeAt: string | null; wakeCron: string | null }): string {
+	if (card.wakeAt === null) return "";
+	return `  wake ${localStamp(card.wakeAt).slice(5)}${card.wakeCron !== null ? " (cron)" : ""}`;
+}
+
 function create(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 	const input = {
 		title: p.args[0],
@@ -207,12 +242,15 @@ function create(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 		kind: kindOf(opt(p, "kind")),
 		agentName: opt(p, "agent"),
 		prRef: opt(p, "pr"),
+		wake: wakeOf(p),
 	};
-	return commit(
+	return commitMulti(
 		p,
 		(db, bots, author) => {
 			const change = createCard(db, bots, author, input);
-			return { head: `created #${change.result.id}`, change };
+			const heads = [`created #${change.result.id}`];
+			if (change.result.wakeAt !== null) heads.push(wakeOutputLine(change.result));
+			return { heads, changes: [change] };
 		},
 		ctx,
 	);
@@ -225,7 +263,7 @@ function list(p: Parsed): string {
 	if (db === undefined) return "no board yet";
 	try {
 		const cards = listCards(db, { status, owner: opt(p, "owner"), kind, all: opt(p, "all") !== undefined });
-		return cards.map((c) => `#${c.id}  ${c.status}  ${c.kind}  ${c.owner ?? "-"}  ${c.title}`).join("\n");
+		return cards.map((c) => `#${c.id}  ${c.status}  ${c.kind}  ${c.owner ?? "-"}  ${c.title}${wakeListSuffix(c)}`).join("\n");
 	} finally {
 		db.close();
 	}
@@ -264,6 +302,7 @@ function show(p: Parsed): string {
 			agentLine(card.agentName, agent),
 			...agentPrLines(card.owner, card.agentName, card.sourceKey),
 			prLine(card.prRef, pr),
+			...wakeShowLines(card),
 			...(card.sourceKey === null ? [] : [`source: ${card.sourceKey}`]),
 			`created ${card.createdAt} by ${card.createdBy}`,
 			`updated ${card.updatedAt}`,
@@ -282,6 +321,7 @@ function update(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 	const id = cardId(p.args[0]);
 	const agentOpt = opt(p, "agent");
 	const bindable = agentOpt !== undefined && agentOpt !== "";
+	const wake = wakeOf(p);
 	const input = {
 		title: opt(p, "title"),
 		status: statusOf(opt(p, "status")),
@@ -292,6 +332,7 @@ function update(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 		kind: kindOf(opt(p, "kind")),
 		agentName: bindable ? undefined : agentOpt,
 		prRef: opt(p, "pr"),
+		wake,
 	};
 	return commitMulti(
 		p,
@@ -308,6 +349,7 @@ function update(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 						updateCardTx(db, bots, author, id, { agentName: agentOpt });
 					}
 				}
+				if (wake !== undefined) heads.push(wakeOutputLine(change.result));
 				return { heads, changes: [change] };
 			}),
 		ctx,
@@ -410,14 +452,14 @@ const AUTHOR: Record<string, OptSpec> = { author: {} };
 const VERBS: Record<string, Verb> = {
 	create: {
 		args: ["title"],
-		opts: { owner: {}, watchers: {}, link: { repeat: true }, summary: {}, status: {}, kind: {}, agent: {}, pr: {}, ...AUTHOR },
+		opts: { owner: {}, watchers: {}, link: { repeat: true }, summary: {}, status: {}, kind: {}, agent: {}, pr: {}, "wake-at": {}, "wake-cron": {}, "wake-note": {}, ...AUTHOR },
 		run: create,
 	},
 	ls: { args: [], opts: { status: {}, owner: {}, kind: {}, all: { flag: true }, ...AUTHOR }, run: list },
 	show: { args: ["id"], opts: { ...AUTHOR }, run: show },
 	update: {
 		args: ["id"],
-		opts: { title: {}, status: {}, owner: {}, watchers: {}, link: { repeat: true }, summary: {}, kind: {}, agent: {}, pr: {}, ...AUTHOR },
+		opts: { title: {}, status: {}, owner: {}, watchers: {}, link: { repeat: true }, summary: {}, kind: {}, agent: {}, pr: {}, "wake-at": {}, "wake-cron": {}, "wake-note": {}, "wake-clear": { flag: true }, ...AUTHOR },
 		run: update,
 	},
 	comment: { args: ["id", "body..."], opts: { ...AUTHOR }, run: comment },
