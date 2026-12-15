@@ -278,6 +278,9 @@ local function findButton(root, label)
 end
 
 local function itemText(item)
+	if type(item.label) == "string" then
+		return item.label
+	end
 	local out = ""
 	for i = 1, #item.label do
 		out ..= tostring(item.label[i].t)
@@ -334,17 +337,17 @@ assert(not deepHas(view, "No board yet"), "the empty state is gone")
 assert(roleNode(view, "twb.head") ~= nil, "head carries role twb.head")
 local tabs = roleNode(view, "twb.tabs")
 assert(tabs ~= nil, "tabs carry role twb.tabs")
-assert(itemText(tabs.p.items[1]) == "Cards 2", "cards tab count: " .. itemText(tabs.p.items[1]))
-assert(itemText(tabs.p.items[2]) == "Monitors 4", "monitors tab count: " .. itemText(tabs.p.items[2]))
-assert(itemText(tabs.p.items[3]) == "Bots 1/3", "bots tab count: " .. itemText(tabs.p.items[3]))
+assert(tabs.p.items[1].label == "Cards 2", "cards tab label is one plain string")
+assert(tabs.p.items[2].label == "Monitors 4", "monitors tab label is one plain string")
+assert(tabs.p.items[3].label == "Bots 1/3", "bots tab label is one plain string")
 
 -- Toolbar: kind tabs with counts, scope and owner selects. A kind counting 0 is hidden,
 -- so All, Work and Routine remain and Decision 0 does not.
 local kinds = roleNode(view, "twb.kinds")
 assert(kinds ~= nil and #kinds.p.items == 3, "zero-count kinds are hidden: " .. tostring(kinds and #kinds.p.items))
-assert(itemText(kinds.p.items[1]) == "All 2", "all count")
-assert(itemText(kinds.p.items[2]) == "Work 1", "work count")
-assert(itemText(kinds.p.items[3]) == "Routine 1", "routine count")
+assert(kinds.p.items[1].label == "All 2", "all count is one plain string")
+assert(kinds.p.items[2].label == "Work 1", "work count is one plain string")
+assert(kinds.p.items[3].label == "Routine 1", "routine count is one plain string")
 assert(not deepHas(kinds, "Decision"), "a zero-count kind tab is hidden")
 do
 	local bar = findNode(view, function(n)
@@ -361,7 +364,7 @@ def.key(state, { name = "f" }, cx)
 assert(state.kind == "decision", "f reaches a zero-count kind")
 view = def.view(state, cx)
 kinds = roleNode(view, "twb.kinds")
-assert(#kinds.p.items == 4 and itemText(kinds.p.items[3]) == "Decision 0", "the selected zero-count kind stays shown")
+assert(#kinds.p.items == 4 and kinds.p.items[3].label == "Decision 0", "the selected zero-count kind stays shown as a plain string")
 def.key(state, { name = "f", shift = true }, cx)
 def.key(state, { name = "f", shift = true }, cx)
 assert(state.kind == "all", "shift-f cycles back to all")
@@ -766,9 +769,9 @@ local monTabs = findNode(view, function(n)
 	return type(n) == "table" and n.k == "tabs" and n.p ~= nil and n.p.key == "tabs" and n.p.variant == "segmented"
 end)
 assert(monTabs ~= nil, "monitors sub-tab strip")
-assert(itemText(monTabs.p.items[1]) == "Agents 2", "agents count: " .. itemText(monTabs.p.items[1]))
-assert(itemText(monTabs.p.items[2]) == "PRs 1", "prs count")
-assert(itemText(monTabs.p.items[3]) == "Crons 1", "crons count")
+assert(monTabs.p.items[1].label == "Agents 2", "agents count is one plain string")
+assert(monTabs.p.items[2].label == "PRs 1", "prs count is one plain string")
+assert(monTabs.p.items[3].label == "Crons 1", "crons count is one plain string")
 assert(deepHas(view, "feat-x"), "agent row shows the name")
 assert(deepHas(view, "atlas · local"), "agent row names the bot and host")
 assert(deepHas(view, "Confirm the WAL replay lag"), "agent row shows the goal")
@@ -1636,9 +1639,9 @@ f3aReader.opts.stdout(snapshot({
 local f3aView = fake.blocks.board.view(f3aState, f3aRec.cx)
 local f3aKinds = roleNode(f3aView, "twb.kinds")
 assert(f3aKinds ~= nil, "F3A the kinds tabs render")
-assert(itemText(f3aKinds.p.items[1]) == "All 52", "F3A All counts the board: " .. itemText(f3aKinds.p.items[1]))
-assert(itemText(f3aKinds.p.items[2]) == "Work 20", "F3A the work count comes from the board")
-assert(itemText(f3aKinds.p.items[4]) == "Routine 27", "F3A the routine count comes from the board")
+assert(f3aKinds.p.items[1].label == "All 52", "F3A All counts the board: " .. f3aKinds.p.items[1].label)
+assert(f3aKinds.p.items[2].label == "Work 20", "F3A the work count comes from the board")
+assert(f3aKinds.p.items[4].label == "Routine 27", "F3A the routine count comes from the board")
 assert(#f3aKinds.p.items == 4, "F3A the zero-count kinds stay hidden")
 fake.fire("unload")
 print("PASS F3A the All kind tab counts the board, not the loaded cards")

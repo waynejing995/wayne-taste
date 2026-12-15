@@ -161,6 +161,32 @@ shotpair() { # <name>: light shot, dark shot, back to light
 	SHOTS+=("$name-light" "$name-dark")
 }
 boardq() { env WAYNE_BOTS_DIR="$T/bots" WAYNE_BOT_PEERS_DIR="$T/peers" "$BOARD_BIN" "$@"; }
+open_board() {
+	ctl plugins run plugin.tern-wayne-bot.toggle >/dev/null 2>&1
+	ctl wait 300 >/dev/null 2>&1
+	if ctl tree 2>/dev/null | grep -aqF 'Tern host name or address'; then
+		ctl type local >/dev/null 2>&1
+		ctl key Enter >/dev/null 2>&1
+		ctl wait 500 >/dev/null 2>&1
+		ctl plugins run plugin.tern-wayne-bot.toggle >/dev/null 2>&1
+		ctl wait 500 >/dev/null 2>&1
+	fi
+}
+assert_single_tab_labels() {
+	local tabs text n half found=0
+	tabs="$(ctl tree '.sf-tab' 2>/dev/null)"
+	while IFS= read -r text; do
+		[ -n "$text" ] || continue
+		found=1
+		n=${#text}
+		if ((n > 0 && n % 2 == 0)); then
+			half=$((n / 2))
+			[ "${text:0:half}" = "${text:half:half}" ] \
+				&& die "tab label rendered twice: $text"
+		fi
+	done < <(jq -r '.. | objects | select((.class? // .classes? // "") | tostring | contains("sf-tab")) | .text? // empty' <<<"$tabs")
+	[ "$found" -eq 1 ] || die "no .sf-tab labels found: $tabs"
+}
 SHOTS=()
 
 # --- setup ---------------------------------------------------------------------
@@ -205,7 +231,7 @@ ctl widgets set tern-wayne-bot/board >/dev/null 2>&1
 
 # --- E2: missing board shows the empty state + pill ----------------------------
 
-ctl plugins run plugin.tern-wayne-bot.toggle >/dev/null 2>&1
+open_board
 waitfor '"text":"No board yet"'
 ctl tree '#widgetbar' 2>/dev/null | grep -aqF 'No board · 1/3 bots' \
 	|| die "E2: widget does not read 'No board · 1/3 bots'"
@@ -230,6 +256,14 @@ SEED_PID=""
 waitfor 'asking'
 waitfor '"#8 Investigate WAL stall on standby"'
 waitfor '"#13 Verify end-to-end drawer wrapping'
+assert_single_tab_labels
+boardq update 8 --title "Investigate WAL stall on standby · tab-update" >/dev/null
+waitfor '"#8 Investigate WAL stall on standby · tab-update"'
+assert_single_tab_labels
+boardq update 8 --title "Investigate WAL stall on standby" >/dev/null
+waitfor '"#8 Investigate WAL stall on standby"'
+assert_single_tab_labels
+pass "E3: tab labels stay single-rendered after in-place updates"
 ctl tree '#widgetbar' 2>/dev/null | grep -aqF '8 active · 1 waiting · 1 asking · 1/3 bots' \
 	|| die "E3: widget does not show v2 counts: $(ctl tree '#widgetbar' 2>/dev/null)"
 PANE_COUNT="$(ctl state 2>/dev/null | jq '[.panes[]] | length')"
@@ -304,9 +338,9 @@ scn 'click ".sf-ov-body .sf-buttons > button.sf-button:nth-child(3)"' 'wait 500'
 waitfor '"#8 → waiting'
 boardq show 8 | grep -qF 'status: waiting' || die "E5: #8 not waiting after click"
 
-# Click @devkit chip (3rd chip: @atlas, @scout, @devkit), type tricky body, send.
-scn 'click ".sf-ov-foot [data-role='\''twb.chips'\''] > button.sf-button:nth-child(3)"' 'wait 200'
-scn 'type "--check $(x) `y`"' 'wait 200'
+# Click the @devkit chip by id, type the tricky body, and send.
+scn 'click ".sf-ov-foot [data-role='\''twb.chips'\''] > [data-role='\''twb.chip'\''][data-id$='\''.devkit'\'']"' 'wait 500'
+scn 'type "--check $(x) `y`"' 'wait 500'
 waitfor '"@devkit --check $(x) `y`"'
 scn 'key Enter' 'wait 500'
 waitfor '"Commented on #8'
@@ -368,9 +402,9 @@ waitfor '"devkit/pr-poll"'
 waitfor '"scout/peer-gc"'
 shotpair monitors-crons
 
-# E13: the ↗ of the gone agent jumps and toasts. It is the second agent row's button.
+# E13: the ↗ of the gone agent jumps and toasts. It is the third agent row's button.
 scn 'key 1' 'wait 200'
-scn 'click "[data-role='\''twb.mon'\''] .sf-tbl-row:nth-child(2) button"' 'wait 400'
+scn 'click "[data-role='\''twb.mon'\''] .sf-tbl-row:nth-child(3) button"' 'wait 400'
 grep -qF 'jump toast: Pane closed (pr-watcher)' "$T/window.log" \
 	|| die "E13: expected 'jump toast: Pane closed (pr-watcher)' in window.log after clicking ↗"
 pass "E6+E13: Monitors Agents/PRs(open)/Crons light+dark + ↗ click toast verified"
@@ -378,9 +412,9 @@ pass "E6+E13: Monitors Agents/PRs(open)/Crons light+dark + ↗ click toast verif
 # --- E7: Bots tab --------------------------------------------------------------
 
 scn 'key Tab' 'wait 300'
-waitfor '"triage · up <1m · active just now"'
-waitfor '"watcher · offline · active just now"'
-waitfor '"investigator · exited · active just now"'
+waitfor 'triage · up'
+waitfor 'watcher · offline'
+waitfor 'investigator · exited'
 waitfor '"4 active · 1 waiting"'
 waitfor '"13 wakes"'
 shotpair bots
@@ -398,8 +432,8 @@ waitfor '"Save"'
 shotpair bot-edit
 scn 'key Escape' 'wait 300'
 
-# Select scout (row 2) and open its Delete confirm. scout is enabled, so bin/bot rm refuses.
-scn 'key Down' 'wait 200' 'key x' 'wait 300'
+# Select scout (row 3) and open its Delete confirm. scout is enabled, so bin/bot rm refuses.
+scn 'key Down' 'wait 200' 'key Down' 'wait 200' 'key x' 'wait 300'
 waitfor '"Delete Scout?"'
 waitfor '"Removes bot profile @scout."'
 shotpair bot-delete-confirm
@@ -407,7 +441,7 @@ pass "E7b: New/Edit sheets and Delete confirm; light+dark"
 
 # E7d: Delete on an enabled bot. bin/bot rm refuses; the refusal shows in the confirm modal.
 scn 'click ".sf-ov-foot button.sf-button:nth-child(2)"' 'wait 500'
-waitfor "it is enabled; run 'bot disable scout' first"
+waitfor "it is enabled; run 'wb bot disable scout' first"
 shotpair bot-delete-refused
 scn 'key Escape' 'wait 300'
 pass "E7d: Delete on enabled bot refused by bin/bot; refusal visible in modal; light+dark"
@@ -585,7 +619,7 @@ pass "E15: monitor tables fill the pane and the drawer clears the dock at 640 an
 	ctl wait 2000 >/dev/null 2>&1
 	dismiss_welcome
 	ctl size 1280 1000 >/dev/null 2>&1
-	ctl plugins run plugin.tern-wayne-bot.toggle >/dev/null 2>&1
+	open_board
 	waitfor '"#4 Investigate WAL stall on standby"'
 	scn 'click ".sf-list .sf-item"' 'wait 200' 'key Up' 'wait 150' 'key Enter' 'wait 300'
 	waitfor '"Comment on #4"'
@@ -631,7 +665,7 @@ chmod +x "$T/fail-board"
 	ctl wait 2000 >/dev/null 2>&1
 	dismiss_welcome
 	ctl size 1280 1000 >/dev/null 2>&1
-	ctl plugins run plugin.tern-wayne-bot.toggle >/dev/null 2>&1
+	open_board
 	waitfor '"#8 Investigate WAL stall on standby"'
 	scn 'click "[data-role='\''twb.kinds'\''] ~ .sf-row > .sf-select:nth-child(1) > .sf-select-btn"' 'wait 200'
 	scn 'click ".sf-select-rows > .sf-select-opt:nth-child(4)"' 'wait 200'

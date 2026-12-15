@@ -771,9 +771,9 @@ local function tabsRow(state: BlockState, snap: model.Snapshot?): Node
 		on, total = model.onlineCounts(s.bots)
 	end
 	local items = {
-		{ id = "cards", label = { ui.span("Cards "), ui.span(tostring(active), "muted") } },
-		{ id = "monitors", label = { ui.span("Monitors "), ui.span(tostring(mon), "muted") } },
-		{ id = "bots", label = { ui.span("Bots "), ui.span(on .. "/" .. total, "muted") } },
+		{ id = "cards", label = "Cards " .. active },
+		{ id = "monitors", label = "Monitors " .. mon },
+		{ id = "bots", label = "Bots " .. on .. "/" .. total },
 	}
 	return ui.node("tabs", { key = "tabs", role = "twb.tabs", active = state.tab, items = items })
 end
@@ -849,7 +849,7 @@ local function cardsToolbar(state: BlockState, snap: model.Snapshot): Node
 		if k == "all" or k == state.kind or n > 0 then
 			items[#items + 1] = {
 				id = k,
-				label = { ui.span(cap(k) .. " "), if n == 0 then ui.span(tostring(n), "muted") else ui.span(tostring(n)) },
+				label = cap(k) .. " " .. n,
 			}
 		end
 	end
@@ -1105,9 +1105,9 @@ local function monitorsView(state: BlockState, snap: model.Snapshot): Node
 		selected = tostring(idx)
 	end
 	local subItems = {
-		{ id = "agents", label = { ui.span("Agents "), ui.span(tostring(#mon.agents), "muted") } },
-		{ id = "prs", label = { ui.span("PRs "), ui.span(tostring(#mon.prs), "muted") } },
-		{ id = "crons", label = { ui.span("Crons "), ui.span(tostring(#mon.crons), "muted") } },
+		{ id = "agents", label = "Agents " .. #mon.agents },
+		{ id = "prs", label = "PRs " .. #mon.prs },
+		{ id = "crons", label = "Crons " .. #mon.crons },
 	}
 	-- TableOpts takes no key or role; both are common node props, so they go on after.
 	local tableNode = with(monitors.table(ui, state.monTab, list, selected, emptyText), { key = "list", role = "twb.mon", grow = 1, basis = 0 })
