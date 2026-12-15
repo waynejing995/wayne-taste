@@ -168,9 +168,26 @@ else
   { grep -qw memory "$ctl" && grep -qw pids "$ctl"; } 2>/dev/null || die "this user's systemd cannot cap memory and tasks"
   AS=()
 fi
+# Serialize heavy builds (>50% of MemAvailable) with a host-wide flock so concurrent runs queue instead of OOM-ing.
+LOCK_PREFIX=()
+if command -v flock >/dev/null && [ -r /proc/meminfo ]; then
+  mem_req_kb=$(printf '%s' "$MEM" | awk '
+    /^[0-9]+[Gg]$/ { print substr($0,1,length($0)-1) * 1024 * 1024; next }
+    /^[0-9]+[Mm]$/ { print substr($0,1,length($0)-1) * 1024; next }
+    /^[0-9]+[Kk]$/ { print substr($0,1,length($0)-1); next }
+    /^[0-9]+$/     { print int($0 / 1024); next }
+    { print 0 }
+  ')
+  mem_avail_kb=$(awk '/^MemAvailable:/ { print $2; exit }' /proc/meminfo)
+  if [ "${mem_req_kb:-0}" -gt 0 ] && [ "${mem_avail_kb:-0}" -gt 0 ] && [ $((mem_req_kb * 2)) -gt "$mem_avail_kb" ]; then
+    LOCK_FILE="${GATE_LOCK_FILE:-${XDG_RUNTIME_DIR:-/tmp}/lean_gate.heavy.$(id -u).lock}"
+    LOCK_PREFIX=(flock "$LOCK_FILE")
+  fi
+fi
+
 # Sources are read-only inside the sandbox; only the build copy's .lake is writable.
 rc=0
-"${SCOPE[@]}" --quiet -p MemoryMax="$MEM" -p MemorySwapMax=0 -p TasksMax=$(( $(nproc) * 16 )) -- \
+"${LOCK_PREFIX[@]}" "${SCOPE[@]}" --quiet -p MemoryMax="$MEM" -p MemorySwapMax=0 -p TasksMax=$(( $(nproc) * 16 )) -- \
   env -i PATH=/opt/lean/bin:/usr/bin HOME=/build LANG=C.UTF-8 \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
   timeout "${GATE_TIMEOUT:-900}" \

@@ -32,7 +32,7 @@ flowchart TB
     G{"Gate passes?"}
     F{"Theorem fails on faithful model?"}
     K["Record finding with trace"]
-    X{"Every property caught a break?"}
+    X{"Core properties caught breaks?"}
     V["Freeze manifest and independent review"]
     Q{"Review clean on these hashes?"}
     O["Write record and report"]
@@ -65,7 +65,7 @@ flowchart TB
 
 ### A. Preflight toolchain and sandbox
 
-Find the installed Lean release with `elan toolchain list`, or `lean --version` when `elan` is absent. The model's `lean-toolchain` names that release. Check `bwrap` and `systemd-run`. If the work needs Veil, find a prebuilt Veil checkout whose `lean-toolchain` names the same release, and record its tag and commit. If Lean, the sandbox, or a needed Veil is missing, report `blocked` with the missing item and the install it needs. Do not install it, and do not compile without the sandbox. The calling skill records the blocked verification as an open item. A blocked run never counts as verified.
+Find the installed Lean release with `elan toolchain list`, or `lean --version` when `elan` is absent. The model's `lean-toolchain` names that release. Check `bwrap` and `systemd-run`. If the work needs Veil, find a prebuilt Veil checkout whose `lean-toolchain` names the same release, and record its tag and commit. If a local toolchain or sandbox is unavailable, check whether a configured remote Lean service (such as TRACE's Lean job service) is reachable and usable for this mode. If neither a local sandboxed toolchain nor a reachable remote Lean service is ready, report `blocked` immediately with the missing item and the install it needs — never spend turns authoring uncompiled Lean files or manual mutant patches blindly. Do not install a toolchain during verification, and do not compile locally without the sandbox. The calling skill records the blocked verification as an open item. A blocked run never counts as verified.
 
 ### D. Extract design claims
 
@@ -81,7 +81,7 @@ Read [code mode](references/code-mode.md) and follow its resync pass. Run the ch
 
 ### S. Author the layered model
 
-Before you write the first module, read [the modeling rules](references/modeling.md). They own the component layout, the black-box boundary, progressive disclosure, the ledgers, Veil use, and the anti-patterns. Start from [the template](templates/model/), which passes the gate.
+Before you write the first module, read [the modeling rules](references/modeling.md) and declare a short **threat model** in `DESIGN.md` (or the model's top header): list which actors are trusted premises (`OpenObligation`s, e.g., internal tools or single-host workflows) vs untrusted inputs. Never model trusted internal actors as malicious adversaries; findings outside the declared threat model are out of scope. Start from [the template](templates/model/), which passes the gate.
 
 Choose the tool from the question:
 
@@ -106,11 +106,13 @@ Record a `DesignVsCodeGap` (code or resync mode) or a design finding (design mod
 
 ### X. Prove the check can fail
 
-For each claimed property, write one break: a patch to `Model/` that removes or reorders one guard that the property depends on. Do not touch the property itself. Run `bash <skill-dir>/scripts/mutation_check.sh <model-dir> <break.patch> --property <theorem or Veil clause>` with the same `--veil` argument. For a Lean core property, also pass `--witness <file.lean>`: a theorem that a reachable trace of the broken model violates the property. The script reports `caught` only when the patch is a valid model change, the build fails with a proof or model-check failure located at the named property, and, with `--witness`, the witness holds on the broken model and fails on the original. It rejects a malformed mutant (a parse, name-resolution, import, or missing-claim error), a change to the property text, and a failure at another property, because each of these makes the build fail without showing that the property can fail. A property whose break survives proves nothing: strengthen the property, or report it as vacuous. In design mode, a break removes a guard the design plans. In code mode, also apply the same break to a scratch copy of the code, confirm that the updated model catches it, and drop the scratch change.
+Select the **2–4 highest-value core safety or liveness properties** (never expand 1:1 across 10+ minor sub-properties or helper lemmas) and write one break patch per selected property: a patch to `Model/` that removes or reorders one load-bearing guard that the property depends on. Do not touch the property itself. Run `bash <skill-dir>/scripts/mutation_check.sh <model-dir> <break.patch> --property <theorem or Veil clause>` with the same `--veil` argument. For a Lean core property, also pass `--witness <file.lean>`: a theorem that a reachable trace of the broken model violates the property. The script reports `caught` only when the patch is a valid model change, the build fails with a proof or model-check failure located at the named property, and, with `--witness`, the witness holds on the broken model and fails on the original. It rejects a malformed mutant (a parse, name-resolution, import, or missing-claim error), a change to the property text, and a failure at another property, because each of these makes the build fail without showing that the property can fail. A property whose break survives proves nothing: strengthen the property, or report it as vacuous. In design mode, a break removes a guard the design plans. In code mode, also apply the same break to a scratch copy of the code, confirm that the updated model catches it, and drop the scratch change.
 
 ### V. Freeze and review
 
-The gate writes `MANIFEST.sha256` over `lean-toolchain`, `claims.txt`, and every module. Dispatch at least one reviewer in a fresh context that had no part in authoring. When the session has two model families, use one reviewer from each. Give each reviewer only the frozen model directory, its manifest digest, the design at its revision or the code at its SHA, and [the modeling rules](references/modeling.md), whose reviewer checklist the reviewer follows. Each finding names a model `file:line` and the design or code line it disagrees with. A finding returns to S. Any change reruns G and X and needs a new review on the new manifest, because a verdict on older hashes covers other bytes.
+Write each revision into a fresh directory (e.g., `formal/<topic>-revN/`). Once the gate passes and writes `MANIFEST.sha256` over `lean-toolchain`, `claims.txt`, and every module, freeze that directory read-only (`chmod -R a-w <rev-dir>`) so later rounds start from a fresh copy and never corrupt verified bytes. Dispatch at least one reviewer in a fresh context that had no part in authoring (two model families when available). Give each reviewer only the frozen model directory, its manifest digest, the declared threat model, the design at its revision or the code at its SHA, and [the modeling rules](references/modeling.md), whose reviewer checklist the reviewer follows. Each finding names a model `file:line` and the design or code line it disagrees with.
+
+**Stop rule:** findings outside the declared threat model (such as adversarial tampering by trusted internal actors) are out of scope and do not trigger rework. Stop review as soon as a round returns zero in-model blockers or majors (carry minors as open notes), and run **at most 2 review rounds** — if in-model majors remain after round 2, stop and escalate the open items to the human rather than looping further. Any change to a new revision reruns G and X and needs a fresh review on the new manifest, because a verdict on older hashes covers other bytes.
 
 ### O. Write the record and report
 

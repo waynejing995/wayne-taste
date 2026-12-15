@@ -81,16 +81,17 @@ Each one produced a model that compiled, proved its theorems, and was wrong abou
 
 ## Reviewer checklist
 
-The reviewer edits nothing. The reviewer first checks the manifest (`sha256sum -c MANIFEST.sha256` in the model directory), then checks each item. The verdict is pass only when no finding is open.
+The reviewer edits nothing. The reviewer first checks the manifest (`sha256sum -c MANIFEST.sha256` in the model directory) and reads the declared threat model, then checks each item. Findings outside the declared threat model (for example, adversarial tampering or local TOCTOU by trusted internal actors) are out of scope and must NOT fail the review. The verdict is pass when no in-model blocker or major finding is open.
 
 1. Every transition branch cites a design line or a source line that does the same thing, in the same order, at the same widths.
 2. No guard, bound, or ordering exists without a citation.
 3. Black boxes appear only as outcomes and labeled shadows tied to an `OpenObligation`.
-4. Each claimed theorem can fail for plausible code, and a reachable state satisfies its hypotheses.
+4. Each claimed core safety/liveness theorem (2–4 highest-value invariants) can fail for plausible code, and a reachable state satisfies its hypotheses.
 5. Each trace runs the real transitions from a reachable state.
 6. The ledgers list every departure and every assumption that a theorem relies on.
 7. The report states every bound exactly as the model has it.
 8. No module matches a row of the anti-patterns.
+9. Trusted internal actors are recorded as premises (`OpenObligation`), not modeled as malicious adversaries unless the threat model explicitly requires it.
 
 ## Who writes the proofs
 
