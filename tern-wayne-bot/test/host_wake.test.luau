@@ -46,7 +46,7 @@ local function snapshot(opts)
 			path = "/fake/b/wayne-bot.sqlite",
 			state = "ok",
 			schema = 1,
-			caps = { kind = true, dismissed = true, agentName = true, prRef = true, prLive = false, wake = if opts.wake == nil then true else opts.wake },
+			caps = { kind = true, dismissed = true, needsYou = true, agentName = true, prRef = true, prLive = false, wake = if opts.wake == nil then true else opts.wake },
 		},
 		counts = { open = 1, working = 0, waiting = 0, done = 0, dismissed = 0, pendingWakes = 0, kinds = { work = 1 } },
 		cards = opts.cards,
@@ -277,6 +277,18 @@ assert(presetRun.argv[5] == "--wake-note" and presetRun.argv[6] == "check prod",
 assert(u27.wakeEdit == nil, "U27 Save success closes the editor")
 assert(u27.notice ~= nil and u27.notice.text == "#42 wake set for 2026-12-16 21:30", "U27 wake notice: " .. tostring(u27.notice and u27.notice.text))
 fake.runResults.update = nil
+
+-- needs_you cards keep wake capability; w opens the editor and the presets stay visible.
+armed = u27Open()
+armed.status = "needs_you"
+u27Reader.opts.stdout(u27Snap({ armed }))
+u27View = def.view(u27, u27Rec.cx)
+wakeRow = roleNode(u27View.layer, "twb.wake")
+assert(wakeRow ~= nil, "U27 needs_you drawer has a wake row")
+assert(findButton(wakeRow, "+30m") ~= nil and findButton(wakeRow, "+2h") ~= nil and findButton(wakeRow, "+1d") ~= nil and findButton(wakeRow, "09:00") ~= nil, "U27 needs_you wake presets")
+assert(def.key(u27, { name = "w" }, u27Rec.cx) == true, "U27 w on a needs_you card opens the editor")
+assert(u27.wakeEdit ~= nil, "U27 needs_you w opens the wake editor")
+assert(def.key(u27, { name = "escape" }, u27Rec.cx) == true and u27.wakeEdit == nil, "U27 needs_you editor closes")
 
 -- w on a done card, or without caps.wake, is not handled; closed cards have no wake row.
 armed = u27Open()

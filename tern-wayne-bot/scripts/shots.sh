@@ -653,7 +653,7 @@ pass "E15: monitor tables fill the pane and the drawer clears the dock at 640 an
 	scn 'click ".sf-list .sf-item"' 'wait 200' 'key Up' 'wait 150' 'key Enter' 'wait 300'
 	waitfor '"Comment on #4"'
 	waitfor '"Ignore"'
-	waitfor '"Esc close · 1-4 status · x dismiss · g jump · c comment"'
+	waitfor '"Esc close · 1-4 status · x dismiss · c comment · w wake"'
 	if ctl tree '.sf-overlay' 2>/dev/null | grep -aqF '"Needs you"'; then
 		die "E8: v1 board unexpectedly showed Needs you button"
 	fi

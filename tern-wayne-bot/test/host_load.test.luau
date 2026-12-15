@@ -1775,7 +1775,7 @@ print("PASS fake tern additions for the window half")
 	local live4 = roleNode(v4.layer, "twb.live")
 	assert(live4 ~= nil and live4.p.tone == "error", "U27 drawer liveStrip tones error phase")
 	assert(deepHas(live4, "error"), "U27 drawer liveStrip shows error phase word")
-	assert(deepHas(v4.dock, "Esc close · 1-5 status · x dismiss · g jump · c comment"), "U27 legend 1-5 status")
+	assert(deepHas(v4.dock, "Esc close · 1-5 status · x dismiss · c comment · w wake"), "U27 legend 1-5 status")
 	assert(findButton(v4.layer, "Needs you") ~= nil and findButton(v4.layer, "Needs you").p.disabled == "Current status", "U27 Needs you button disabled when current")
 
 	-- Move to #22 (working) and press key 5 -> bin/board update 22 --status needs_you.
@@ -1816,7 +1816,7 @@ print("PASS fake tern additions for the window half")
 	u27State.notice = nil
 	v3 = fake.blocks.board.view(u27State, u27Rec.cx)
 	assert(findButton(v3.layer, "Needs you") == nil, "U27 v3 drawer hides Needs you button")
-	assert(deepHas(v3.dock, "Esc close · 1-4 status · x dismiss · g jump · c comment"), "U27 v3 legend 1-4 status")
+	assert(deepHas(v3.dock, "Esc close · 1-4 status · x dismiss · c comment · w wake"), "U27 v3 legend 1-4 status")
 	local runsBeforeV3_5 = #fake.runs
 	assert(fake.blocks.board.key(u27State, { name = "5" }, u27Rec.cx) == false, "U27 v3 key 5 ignored")
 	assert(#fake.runs == runsBeforeV3_5, "U27 v3 key 5 does not run bin/board")

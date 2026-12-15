@@ -1374,7 +1374,7 @@ local function wakeCapable(snap: model.Snapshot, card: model.Card): boolean
 	if type(caps) ~= "table" or (caps :: any).wake == false then
 		return false
 	end
-	return card.status == "open" or card.status == "working" or card.status == "waiting"
+	return card.status ~= "done" and card.status ~= "dismissed"
 end
 
 local function wakeBusy(state: BlockState, card: model.Card): Pending?
