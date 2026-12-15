@@ -612,7 +612,7 @@ for W in 640 1200; do
 	done
 	waitfor '"↑↓ select · Enter open · f kind · s scope · o owner"'
 	scn 'key Enter' 'wait 400'
-	waitfor '"Esc close · 1-5 status · x dismiss · g jump · c comment"'
+	waitfor '"Esc close · 1-5 status · x dismiss · c comment · w wake"'
 	geo_shot "geo-drawer-$W" drawer "drawer@$W"
 	scn 'key Escape' 'wait 300'
 	scn 'key Tab' 'wait 400'
