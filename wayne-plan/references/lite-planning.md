@@ -12,6 +12,7 @@ This is the proportionate path for a converged direct request — a logic error,
 | --- | --- |
 | Node C | An active conflict still returns `PLAN_CONFLICT`. |
 | Node D | E ownership is still required: an owned E table, or the literal `E2E: none — <reason>`. Nest `wayne-test-design` when there is no matrix. |
+| Unit rules | Read [the plan contract](plan-contract.md) § 4 before writing units. Its rules on unit size, dependencies, interface definitions, and the unit graph apply to lite units. |
 | Node G onward | Reviews, ADJ, N, present, checkpoint handoff — unchanged. |
 | Boundary | Planning writes only the new plan under `<state>/plans/`; the repository does not change. |
 
@@ -41,11 +42,15 @@ Same frontmatter and filename convention as the standard template. Four sections
 <The behavior before and after, in one short paragraph. Then the units.>
 
 ### Unit I1 — <name>
+- Depends on: <`I<number>` and what this unit's verification needs from it, or `none — independent`>
 - Files: <create|modify|delete `path::symbol`> — <the concrete work>
+- Interface: <the definition of each interface created or changed, or `none — no interface changes`>
 - Approach: <the actual control logic, not a restatement of the goal>
 - Pattern: <`path::symbol` from research lane 3>
 - Verification: <the exact command, and the observable result that means it passed>
 - UI layout units (tables, grids, responsive headers, badges/chips, sidebars): `Verification` must verify real rendered layout/overflow in Playwright at desktop widths (e.g. `1280px` and `1440px`), not jsdom/unit assertions alone.
+
+<With more than one unit: the unit graph table, then its levels and longest chain.>
 
 ## What this touches
 

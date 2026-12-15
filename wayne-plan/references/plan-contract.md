@@ -53,7 +53,7 @@ The plan must communicate:
 
 - the problem, approved requirements, scope boundaries, decisions, and rationale;
 - repository context, active-plan constraints, applicable lessons, and open questions;
-- dependency-ordered implementation units, affected files/symbols, cleanup, and system-wide impact;
+- dependency-ordered implementation units and their unit graph, affected files/symbols, cleanup, and system-wide impact;
 - each unit's goal, requirements, dependencies, consumed and produced interfaces, concrete approach, patterns, test scenarios, E contribution, verification, and decision trace where applicable;
 - risks, dependencies, and links to every authoritative source.
 
@@ -62,9 +62,14 @@ Use stable unit and requirement IDs when they help cross-reference the plan. A l
 ## 4. Requirement and unit relationships
 
 - Every source requirement maps to at least one unit, and each feature unit states the requirements it advances. Pure cleanup explains why it has no source requirement.
-- Dependencies point only to earlier units and explain why. Independent units say so.
+- A unit is one behavior with its own test cycle. Split a unit that carries several behaviors along them; an atomic change (a rename, one migration step) stays whole and says so. Four or more production files in one unit is the sign to look for a second behavior.
+- A unit depends on another unit only when its own verification needs something that unit puts in the repository: code it imports, a type, a generated artifact, or behavior its tests exercise. Each dependency names that thing and points only to an earlier unit. Independent units say so.
+- Independent units list disjoint files. When two of them need the same file, one depends on the other, or the shared edit moves into a unit both depend on.
+- When later units need only the signatures and types of an earlier unit, split those into a contract unit: definitions and stubs that compile, with no behavior. The implementation and its consumers then depend on the contract unit and not on each other. Do this only where each consumer's verification passes against the stubs; a consumer whose tests exercise the real behavior keeps its dependency on the implementation.
+- The plan carries a `## Unit Graph` derived from the units' dependency lines, which own the dependency: each unit, what it depends on, and its level (1 with no dependency, otherwise one more than its deepest dependency), then the number of levels and the longest chain. When the longest chain is longer than half the units, each link names what forces the order. A plan with one unit has no graph.
 - `I<number>` and `U<number>` are assigned once and never renumbered, across every revision of this plan. Reordering units keeps their existing numbers in the new order; splitting keeps the original number on the original concept and gives the new unit the next unused one; a deletion leaves its number unused. `wayne-work` writes U status against these numbers and `wayne-checkpoint` carries them, so renumbering breaks references that were written against the old ones. Deepening is the likeliest place to do it by accident, because a resequenced list always looks tidier numbered from one.
 - Consumed and produced interfaces identify repository-relative files and the most specific useful symbol, owner, input/output shape, and role. A consumer from an earlier unit must agree semantically with what that unit produces.
+- A created or changed interface is written as its definition: name, typed parameters, return type, error behavior, and the fields of a data shape. The worker writes the body, not the design, and every consumer reads the same definition.
 - File entries say create, modify, or delete and describe the concrete work. Existing paths and symbols are verified through repository reading; future symbols are clearly identified as outputs rather than pretended to exist already.
 - Use the most specific semantic surface consistently. A new field or method is `Type.member` in both `Produces` and `Files`, even though that member does not exist yet; `Modify` requires the path, not the future symbol, to preexist. Never widen `Type.member` to `Type` or strip its owner merely to satisfy equality.
 - Patterns name existing repository surfaces to follow when relevant.
@@ -108,7 +113,7 @@ Every feature-bearing unit owns useful U coverage; non-feature units explain why
 
 ## 6. Content constraints
 
-Name actual branches, failures, inputs, actions, and expected results. Contextual execution-readiness review decides whether wording is specific enough; no phrase list, substring, or regex can prove that prose is a placeholder. Pseudocode and diagrams are directional guidance, not pre-written implementation.
+Name actual branches, failures, inputs, actions, and expected results. Contextual execution-readiness review decides whether wording is specific enough; no phrase list, substring, or regex can prove that prose is a placeholder. Pseudocode and diagrams are directional guidance, not pre-written implementation. Interface definitions are the exception: they are normative.
 
 Keep paths repository-relative. Do not put implementation commands, commit recipes, or unrelated changes into the plan. Do not claim an execution-time unknown is resolved; defer it with a reason only when it cannot change approved WHAT-level behavior. If implementation requires a behavior, compatibility, migration, ownership, failure, or public-interface choice not covered by the source or plan, the plan is incomplete and must return to the user.
 

@@ -68,6 +68,16 @@ decisions: <repo-relative decision-log path or none — no decision log exists>
 | PR 1 | `<branch-1>` | `main` | `I1, I2` | `<complete vertical capability or phase-1 expand seam>` | `<backward-compatible>` |
 | PR 2 | `<branch-2>` | `<branch-1>` | `I3, I4` | `<independent vertical capability or phase-2 cutover>` | `<safe on top of PR 1>` |
 
+## Unit Graph
+
+| Unit | Depends on | Level |
+| ---- | ---------- | ----- |
+| I1   | none       | 1     |
+
+Levels: <count>. Longest chain: <I1 → I3 → …>.
+
+<One line per link when the longest chain is longer than half the units.>
+
 ## Implementation Units
 
 ### Unit I1 — <Dependency-ordered unit name>
@@ -87,7 +97,7 @@ decisions: <repo-relative decision-log path or none — no decision log exists>
 
 #### Dependencies
 
-none — first unit
+<`I<number>` — what this unit's verification needs from it; or `none — independent`>
 
 #### Consumes
 
@@ -95,7 +105,7 @@ none — first unit
 
 #### Produces
 
-- `path/to/new.py::new_symbol` — <input type → output type and role>
+- `path/to/new.py::new_symbol` — <its definition and role>
 
 #### Files
 

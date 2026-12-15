@@ -12,6 +12,10 @@ Read the units in order and simulate execution.
 - Every output a unit produces has a named consumer, or an explicit statement that it is terminal. An orphan output is dead state.
 - Ordering reflects real data and control dependencies, not narrative convenience. If unit N reads what unit N+2 writes, the order fails.
 
+## Unit shape
+
+Check every unit against [the plan contract](plan-contract.md) § 4: its size, what it names as a dependency, whether independent units share a file, and how it defines each interface it creates or changes. Recompute the `## Unit Graph` from the units' dependency lines; a graph that disagrees with them fails.
+
 ## Real files and symbols
 
 - Every `path::symbol` resolves in the repository at the reviewed revision, or the plan states plainly that the unit creates it and where.

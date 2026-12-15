@@ -108,7 +108,7 @@ Once these checks pass, capture starting HEAD, branch, status, existing dirty pa
 
 The main agent must record the unit dependency DAG in Work task state before any implementation starts:
 
-1. Build the unit dependency graph from each unit's full contract, relevant decisions, dependencies, consumes/produces, and exact write set. Track status in Work task state; no provider-specific task tool is required.
+1. Build the unit dependency graph from each unit's full contract, relevant decisions, dependencies, consumes/produces, and exact write set; start from the plan's `## Unit Graph` when it has one. Track status in Work task state; no provider-specific task tool is required.
 2. Assign each path one owner when the host lacks subagent isolation. Keep the matrix, checkpoint, shared integration files, scope state, and full verification main-owned; remove them from worker write sets.
 3. Record every unfinished unit in Work task state with its dependencies and write set, followed by `S`, `J`, and `L` after all units finish. Show the DAG to the user before proceeding to D.
 
@@ -122,7 +122,7 @@ In D, the main agent prepares and dispatches one worker agent per ready unit. A 
 
 Before dispatching a ready unit, read its real source and existing tests. Confirm its inputs, outputs, and named consumers. If code contradicts a plan assumption, stop and return the conflict to planning.
 
-Build each worker's packet from exactly what H will audit: one fixed unit ID; full goal, decisions, approach, named interfaces, and consumes/produces; exact allowed paths; the unit's test scenarios; and the unit's verification command. Hand the packet together with [the worker contract](references/implementation-worker.md) verbatim — that file owns the worker's authority, prohibitions, evidence duty, and return format, including the four statuses. Do not paraphrase it or make the worker rediscover the plan.
+Build each worker's packet from exactly what H will audit: one fixed unit ID; full goal, decisions, approach, named interfaces, and consumes/produces; exact allowed paths; the unit's test scenarios; and the unit's verification command. Add the interface definitions the unit produces and consumes, copied from the plan, and the anchors your reading above found: each edit site as `path::symbol` with its current line range, the test file and test names, and where the pattern to follow lives. A fact you read and left out of the packet is a fact the worker reads again. Hand the packet together with [the worker contract](references/implementation-worker.md) verbatim — that file owns the worker's authority, prohibitions, evidence duty, and return format, including the four statuses. Do not paraphrase it or make the worker rediscover the plan.
 
 **Isolation and parallel dispatch policy:**
 

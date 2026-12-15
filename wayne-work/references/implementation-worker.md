@@ -10,6 +10,12 @@ The unit packet you were given is your complete authority boundary. Everything y
 
 Implement exactly the supplied unit in the supplied workspace. Work only inside the current checkout; never inspect or mutate another one.
 
+## Start at the anchors
+
+The packet names each edit site, the interface definitions, and the tests. Open those sites first. Implement each interface as defined; do not redesign it.
+
+If those sites do not show you where the change goes, stop and return `NEEDS_CONTEXT` naming the fact you are missing. Mapping the repository is not your job: a packet that makes you do it has a gap, and the main agent owns closing it.
+
 ## Named files are expected scope, not permission
 
 The packet's allowed paths describe where the work is expected to land. They are not a licence to widen the unit.
