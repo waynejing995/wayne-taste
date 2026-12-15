@@ -604,18 +604,15 @@ export function setCardHold(db: TxDb, cardId: number, hold: string | null): void
 	}
 }
 
-/** Appends a system comment + wake event on the card holding `sourceKey`; returns undefined when missing or deduplicated. */
-export function addSystemComment(
+function appendSystemComment(
 	db: TxDb,
+	card: Card,
 	author: string,
-	sourceKey: string,
 	body: string,
 	opts?: { dedup?: boolean },
 	at = new Date().toISOString(),
 ): number | undefined {
 	if (!body.trim()) throw new BoardError("comment body is empty");
-	const card = cardBySource(db, sourceKey);
-	if (!card) return undefined;
 	if (opts?.dedup && db.prepare("SELECT 1 FROM board_comments WHERE card_id = ? AND body = ? LIMIT 1").get(card.id, body) !== undefined) {
 		return undefined;
 	}
@@ -630,6 +627,31 @@ export function addSystemComment(
 		at,
 	);
 	return commentId;
+}
+
+/** Appends a system comment + wake event on the card holding `sourceKey`; returns undefined when missing or deduplicated. */
+export function addSystemComment(
+	db: TxDb,
+	author: string,
+	sourceKey: string,
+	body: string,
+	opts?: { dedup?: boolean },
+	at = new Date().toISOString(),
+): number | undefined {
+	const card = cardBySource(db, sourceKey);
+	return card ? appendSystemComment(db, card, author, body, opts, at) : undefined;
+}
+
+/** Appends a system comment + wake event on `cardId`; returns undefined when deduplicated. */
+export function addSystemCommentById(
+	db: TxDb,
+	author: string,
+	cardId: number,
+	body: string,
+	opts?: { dedup?: boolean },
+	at = new Date().toISOString(),
+): number | undefined {
+	return appendSystemComment(db, cardById(db, cardId), author, body, opts, at);
 }
 
 export interface OpenCardSummary {

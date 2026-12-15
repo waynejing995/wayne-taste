@@ -27,7 +27,7 @@ const { recordAgentRow } = await jiti.import("../inbox/cli/agents.ts");
 const { putCursor } = await jiti.import("../state/cursors.ts");
 const { openStore } = await jiti.import("../inbox/cli/store.ts");
 const { rowCardSpec, reconcileAutoCards } = await jiti.import("../state/auto-cards.ts");
-const { openBoard, listCards, pendingWakes, showCard, updateCard } = await jiti.import("../state/board.ts");
+const { bindAgentCard, openBoard, listCards, pendingWakes, showCard, updateCard } = await jiti.import("../state/board.ts");
 const { putAgentWatch, removeAgentWatch } = await jiti.import("../state/watches.ts");
 
 const RULES = [
@@ -141,6 +141,109 @@ try {
 	await check("rowCardSpec: a probe ask key is excluded only from the agents source; the same key from another source keeps its tag card", async () => {
 		strictEqual(rowCardSpec("alfred", "1", { source: "agents", key: "agents:n:ask:9", tag: "ask-wayne", subject: "Q", link: "" }), undefined);
 		ok(rowCardSpec("alfred", "1", { source: "ask", key: "agents:n:ask:9", tag: "ask-wayne", subject: "Q", link: "" }), "a non-agents source keeps its card");
+	});
+
+	await check("R16: a bound inbox decision keeps its rule hold until its own ask row closes", async (store) => {
+		const since = "2026-12-15 08:00:00";
+		putAgentWatch(store, { name: "decision-owner", mux: "tern", host: "local", pane: "1", goal: "answer the decision", since });
+		putCursor(store, "observed", { watches: { "decision-owner": { phase: "working", at: Date.parse(since) + 1000, by: "event" } } });
+		const askLine = await inbox(["ask", "Choose the release train?", "--key", "release-decision"], store);
+		const decisionId = askLine.split(" ")[1];
+		const agentCard = cardsOf(store).find((c) => c.sourceKey === "agent:alfred:decision-owner");
+		ok(agentCard, "watch opens its agent card");
+		const decisionCard = cardsOf(store).find((c) => c.sourceKey === `inbox-row:alfred:${decisionId}`);
+		ok(decisionCard, "explicit ask opens its decision card");
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+		try {
+			bindAgentCard(db, "alfred", decisionCard.id, "alfred", "decision-owner", { activate: false });
+		} finally {
+			db.close();
+		}
+
+		const convertedId = recordAgentRow(store, {
+			source: "agents",
+			place: "decision-owner",
+			key: "agents:decision-owner:s1:idle:decision",
+			subject: "agent decision-owner",
+			fields: ["event=idle", "state=no-result"],
+			note: "turn ended with no new RESULT. Last output: deploy where?",
+		}).split(" ")[1];
+		await inbox(["done", convertedId, "--verdict", "waiting-user", "--note", "Deploy where?"], store);
+		await inbox(["done", convertedId, "--verdict", "nothing-pending", "--note", "answered agent ask"], store);
+
+		const stillDecision = cardsOf(store).find((c) => c.id === decisionCard.id);
+		strictEqual(stillDecision.status, "needs_you", "the card's own live decision still needs Wayne");
+		strictEqual(stillDecision.hold, "rule");
+
+		await inbox(["done", decisionId, "--verdict", "nothing-pending", "--note", "decision answered"], store);
+		strictEqual(cardsOf(store).find((c) => c.id === decisionCard.id).status, "done", "closing the source row closes the card");
+	});
+
+	await check("R16: a bound cross-bot inbox decision keeps its rule hold until its source ask closes", async (store) => {
+		const engaiBot = makeBot(process.env.WAYNE_BOTS_DIR, "engai");
+		mkdirSync(engaiBot.inbox, { recursive: true });
+		writeFileSync(join(engaiBot.inbox, "rules.yaml"), RULES);
+		const engaiStore = openStore(engaiBot.inbox, "engai", process.env.WAYNE_BOTS_DIR);
+		const since = "2026-12-15 08:00:00";
+		putAgentWatch(engaiStore, { name: "cross-bot-owner", mux: "tern", host: "local", pane: "2", goal: "answer the decision", since });
+		putCursor(engaiStore, "observed", { watches: { "cross-bot-owner": { phase: "working", at: Date.parse(since) + 1000, by: "event" } } });
+		const askLine = await inbox(["ask", "Choose the cross-bot release?", "--key", "cross-bot-decision"], store);
+		const decisionId = askLine.split(" ")[1];
+		const decisionCard = cardsOf(store).find((c) => c.sourceKey === `inbox-row:alfred:${decisionId}`);
+		ok(decisionCard, "alfred ask opens its decision card");
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+		try {
+			bindAgentCard(db, "wayne", decisionCard.id, "engai", "cross-bot-owner", { activate: false });
+		} finally {
+			db.close();
+		}
+
+		const convertedId = recordAgentRow(engaiStore, {
+			source: "agents",
+			place: "cross-bot-owner",
+			key: "agents:cross-bot-owner:s1:idle:cross",
+			subject: "agent cross-bot-owner",
+			fields: ["event=idle", "state=no-result"],
+			note: "turn ended with no new RESULT. Last output: deploy where?",
+		}).split(" ")[1];
+		await inbox(["done", convertedId, "--verdict", "waiting-user", "--note", "Deploy where?"], engaiStore);
+		await inbox(["done", convertedId, "--verdict", "nothing-pending", "--note", "answered agent ask"], engaiStore);
+
+		const stillDecision = cardsOf(store).find((c) => c.id === decisionCard.id);
+		strictEqual(stillDecision.status, "needs_you", "the live source-bot decision still needs Wayne");
+		strictEqual(stillDecision.hold, "rule");
+	});
+
+	await check("R16: a fold onto an agent_name card with NULL source_key posts its ask comment and wakes the owner", async (store) => {
+		const since = "2026-12-15 08:00:00";
+		putAgentWatch(store, { name: "legacy-bound", mux: "tern", host: "local", pane: "1", goal: "legacy binding", since });
+		const card = cardsOf(store)[0];
+		ok(card, "watch creates the agent card");
+		const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+		try {
+			db.prepare("UPDATE board_cards SET source_key = NULL WHERE id = ?").run(card.id);
+		} finally {
+			db.close();
+		}
+
+		const id = recordAgentRow(store, {
+			source: "agents",
+			place: "legacy-bound",
+			key: "agents:legacy-bound:s1:idle:legacy",
+			subject: "agent legacy-bound",
+			fields: ["event=idle", "state=no-result"],
+			note: "turn ended with no new RESULT. Last output: pick one",
+		}).split(" ")[1];
+		await inbox(["done", id, "--verdict", "waiting-user", "--note", "Pick one?"], store);
+
+		const db2 = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+		try {
+			const shown = showCard(db2, card.id);
+			ok(shown.comments.some((c) => c.author === "agent-ask" && c.body.startsWith(`ask #${id}:`)), "fold comment is stored on the id-bound card");
+			ok(pendingWakes(db2, "alfred").some((w) => w.cardId === card.id && w.actor === "agent-ask" && w.kind === "comment"), "fold comment wakes the owner");
+		} finally {
+			db2.close();
+		}
 	});
 
 	await check("U30: three waiting-user conversions fold into bound live card, archive 2 keeps hold, 3rd releases; person hold stays; unbound mints", async (store) => {

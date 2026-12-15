@@ -613,6 +613,31 @@ try {
 		deepStrictEqual(reconcileAutoCards(root, { dryRun: false }), [], "second reconcile is a no-op");
 	});
 
+	await check("R16: auto sync does not re-apply an already folded live ask after a person moves the card", async () => {
+		const root = join(tmp, "u30-explicit-working");
+		mkdirSync(root, { recursive: true });
+		seedBot(root, "alfred");
+		insertWatch(root, "alfred", { name: "feat-working", mux: "tern", host: "local", pane: "1", goal: "feat-working work", since: "2026-12-15 08:00:00" });
+		insertRow(root, { bot: "alfred", id: 10, key: "agents:feat-working:s1:idle:1", subject: "agent feat-working", tag: "ask-wayne", source: "agents" });
+
+		const db = openBoard({ root, busyTimeoutMs: 5000, create: true });
+		let boundId;
+		try {
+			boundId = upsertAutoCard(db, "alfred", { sourceKey: "agent:alfred:feat-working", eventKey: "2026-12-15 08:00:00", title: "feat-working work", kind: "work", status: "working", owner: "alfred", agentName: "feat-working" }).id;
+		} finally {
+			db.close();
+		}
+
+		reconcileAutoCards(root, { dryRun: false });
+		strictEqual(cardsOf(root).find((c) => c.id === boundId).status, "needs_you");
+		const moved = await board(["update", String(boundId), "--status", "working", "--author", "alfred"], { root });
+		strictEqual(moved.status, 0, moved.stderr);
+		const synced = reconcileAutoCards(root, { dryRun: false });
+		const card = cardsOf(root).find((c) => c.id === boundId);
+		strictEqual(card.status, "working", `auto sync re-applied the ask: ${synced.join("; ")}`);
+		strictEqual(card.hold, null);
+	});
+
 	await check("U36: reconcile steps keep the auto-card invariants (40 runs)", () => {
 		const opArb = fc.oneof(
 			fc.record({

@@ -11,6 +11,7 @@ import type { Observed, ObservedFile, Phase } from "../inbox/cli/observed.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import {
 	addSystemComment,
+	addSystemCommentById,
 	agentCardFor,
 	closeAutoCard,
 	LIVE_STATUS_SQL,
@@ -339,7 +340,7 @@ export function foldAgentAsk(db: SqliteDb, bot: string, rowId: string, row: Row)
 	const card = agentCardFor(db, bot, agent);
 	if (!card || !LIVE_STATUSES[card.status]) return undefined;
 	setCardHold(db, card.id, card.hold ?? "rule");
-	addSystemComment(db, "agent-ask", card.sourceKey ?? agentKey(bot, agent), askCommentBody(rowId, row), { dedup: true });
+	addSystemCommentById(db, "agent-ask", card.id, askCommentBody(rowId, row), { dedup: true });
 	return card.id;
 }
 
@@ -365,6 +366,13 @@ export function releaseAgentAsk(db: SqliteDb, bot: string, row: Row): void {
 	}
 	const card = agentCardFor(db, bot, agent);
 	if (!card || card.hold !== "rule") return;
+	const sourceRow = /^inbox-row:([^:]+):(.+)$/.exec(card.sourceKey ?? "");
+	if (sourceRow) {
+		const ownDecision = db
+			.prepare("SELECT 1 FROM inbox_rows WHERE bot_slug = ? AND id = ? AND archived = 0 AND tag = 'ask-wayne' LIMIT 1")
+			.get(sourceRow[1]!, sourceRow[2]!);
+		if (ownDecision) return;
+	}
 	setCardHold(db, card.id, null);
 	projectAgentCard(db, bot, agent, readBotObserved(db, bot)[agent]);
 }
@@ -475,7 +483,7 @@ export function reconcileAutoCards(root: string, opts: { dryRun: boolean }): str
 					}
 					const body = askCommentBody(id, r);
 					const hasComment = db.prepare("SELECT 1 FROM board_comments WHERE card_id = ? AND body = ? LIMIT 1").get(bound.id, body) !== undefined;
-					if (bound.status !== "needs_you" || bound.hold === null || !hasComment) {
+					if (!hasComment || (dup !== undefined && LIVE_STATUSES[dup.status])) {
 						plans.push({
 							op: "lift",
 							key: bound.sourceKey ?? agentKey(bot, agent!),
