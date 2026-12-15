@@ -706,11 +706,14 @@ export function openCardsFor(db: TxDb, bot: string): OpenCardSummary[] {
 	}));
 }
 
+/** The statuses that hold no wake; the same set the fire scan, the disarm and the settle triggers use. */
+const CLOSED: Record<string, true> = { done: true, dismissed: true };
+
 /** The wake columns a create stores. Only `set` is accepted; `{ clear: true }` stores nothing. */
 function wakeForCreate(wake: WakeChange | undefined, status: CardStatus): { wakeAt: string | null; wakeCron: string | null; wakeNote: string | null } {
 	if (wake === undefined || "clear" in wake) return { wakeAt: null, wakeCron: null, wakeNote: null };
 	if (!("set" in wake)) throw new BoardError("--wake-note needs --wake-at or --wake-cron");
-	if (status === "done" || status === "dismissed") throw new BoardError(`a new card is ${status}; reopen it before setting a wake`);
+	if (CLOSED[status]) throw new BoardError(`a new card is ${status}; reopen it before setting a wake`);
 	return { wakeAt: wake.set.wakeAt, wakeCron: wake.set.wakeCron, wakeNote: optionalText(wake.note) };
 }
 
@@ -751,7 +754,7 @@ export function createCard(
 function wakeForUpdate(wake: WakeChange | undefined, current: Card, status: CardStatus): { wakeAt: string | null; wakeCron: string | null; wakeNote: string | null } | undefined {
 	if (wake === undefined) return undefined;
 	if ("clear" in wake) return { wakeAt: null, wakeCron: null, wakeNote: null };
-	if (status === "done" || status === "dismissed") throw new BoardError(`card #${current.id} is ${status}; reopen it before setting a wake`);
+	if (CLOSED[status]) throw new BoardError(`card #${current.id} is ${status}; reopen it before setting a wake`);
 	if (!("set" in wake)) {
 		if (current.wakeAt === null && current.wakeCron === null) throw new BoardError(`card #${current.id} has no wake; give --wake-at or --wake-cron`);
 		return { wakeAt: current.wakeAt, wakeCron: current.wakeCron, wakeNote: optionalText(wake.note) };
@@ -759,6 +762,7 @@ function wakeForUpdate(wake: WakeChange | undefined, current: Card, status: Card
 	return { wakeAt: wake.set.wakeAt, wakeCron: wake.set.wakeCron, wakeNote: optionalText(wake.note) };
 }
 
+/** Runs `updateCard` inside the caller's transaction. */
 export function updateCardTx(
 	db: TxDb,
 	bots: ReadonlySet<string>,
@@ -985,8 +989,6 @@ export function showCard(
 	).map((row) => ({ targetBot: row.target_bot, eventId: Number(row.event_id) }));
 	return { card, comments, pending, agent: shownAgent(db, card.agentName), pr: shownPr(db, card.prRef) };
 }
-
-const CLOSED: Record<string, true> = { done: true, dismissed: true };
 
 /**
  * Fires every open card whose `wake_at` is due at `now`, one transaction per card. A card that a concurrent

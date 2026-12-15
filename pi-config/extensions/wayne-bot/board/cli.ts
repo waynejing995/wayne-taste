@@ -216,13 +216,16 @@ function wakeOf(p: Parsed): WakeChange | undefined {
 	return undefined;
 }
 
+function wakeWhen(wakeAt: string, wakeCron: string | null): string {
+	return `${localStamp(wakeAt)}${wakeCron ? ` (cron ${wakeCron})` : ""}`;
+}
+
 function wakeOutputLine(card: { wakeAt: string | null; wakeCron: string | null }): string {
-	if (card.wakeAt === null) return "wake cleared";
-	return `wake ${localStamp(card.wakeAt)}${card.wakeCron ? ` (cron ${card.wakeCron})` : ""}`;
+	return card.wakeAt === null ? "wake cleared" : `wake ${wakeWhen(card.wakeAt, card.wakeCron)}`;
 }
 
 function wakeShowLines(card: { wakeAt: string | null; wakeCron: string | null; wakeNote: string | null }): string[] {
-	const head = card.wakeAt === null ? "wake: -" : `wake: ${localStamp(card.wakeAt)}${card.wakeCron ? ` (cron ${card.wakeCron})` : ""}`;
+	const head = card.wakeAt === null ? "wake: -" : `wake: ${wakeWhen(card.wakeAt, card.wakeCron)}`;
 	return card.wakeNote !== null ? [head, `wake note: ${card.wakeNote}`] : [head];
 }
 
