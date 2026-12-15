@@ -165,7 +165,7 @@ run --bot alpha board ls --all >/dev/null
 start_daemon
 sleep 4
 ver=$(node --input-type=module -e "import {DatabaseSync} from 'node:sqlite';const d=new DatabaseSync(process.argv[1]);console.log(d.prepare('PRAGMA user_version').get().user_version);d.close()" "$WAYNE_BOTS_DIR/wayne-bot.sqlite")
-[[ "$ver" == 4 ]] || fail E5 "user_version $ver, not 4"
+[[ "$ver" == 5 ]] || fail E5 "user_version $ver, not 5"
 listing=$(run --bot alpha board ls --all)
 for expected in '#1  needs_you' '#2  waiting' '#3  open' '#4  done' '#5  dismissed'; do need "$listing" "$expected" E5; done
 out=$(run --bot alpha board show 1)

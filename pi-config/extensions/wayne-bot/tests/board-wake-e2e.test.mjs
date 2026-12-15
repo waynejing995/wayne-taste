@@ -153,7 +153,7 @@ try {
 		strictEqual(eventCountOf("scheduled_wake", 1), 1);
 	});
 
-	await check("E2: a v3 database from base commit 4c02f40 migrates to v5 in place through bin/wb board ls --all", async () => {
+	await check("E2: a v3 database from base commit 4c02f40 migrates through v4 to v5 in place through bin/wb board ls --all", async () => {
 		const baseRoot = join(tmp, "base");
 		mkdirSync(baseRoot, { recursive: true });
 		const repoRoot = join(PKG, "..", "..", "..");
@@ -241,7 +241,14 @@ try {
 			}
 		})();
 		strictEqual(after.version, SCHEMA_VERSION);
-		deepStrictEqual(after.cards, before.cards);
+		deepStrictEqual(
+			after.cards,
+			before.cards.map((card) =>
+				card.status === "waiting"
+					? Object.assign(Object.create(Object.getPrototypeOf(card)), card, { status: "needs_you" })
+					: card,
+			),
+		);
 		deepStrictEqual(after.comments, before.comments);
 		deepStrictEqual(after.wakes, before.wakes);
 		deepStrictEqual(after.objects, ["board_cards_wake_disarm", "board_cards_wake_due", "board_cards_wake_settle"]);
