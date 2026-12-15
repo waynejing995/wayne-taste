@@ -167,7 +167,7 @@ Do not start the production build until the user has picked.
 
 ### E. Build
 
-For multi-screen or multi-route work, first synthesize the approved direction into a project `DESIGN.md`: atmosphere, color roles, type rules, component stylings, layout principles, responsive rules, motion philosophy, the banned patterns for this project, and — for `Application` / `Operations` — the screen-state matrix from `references/interaction-semantics.md`. That file becomes the SSoT for the build and for every later session. Single-page work skips `DESIGN.md` but still carries the matrix in a comment on the view.
+For multi-screen or multi-route work, first synthesize the approved direction into a project `DESIGN.md`: atmosphere, color roles, type rules, component stylings, layout principles, responsive rules, motion philosophy, the banned patterns for this project, and — for `Application` / `Operations` — the screen-state matrix from `references/interaction-semantics.md`. That file becomes the SSoT for the build and for every later session. Single-page work skips `DESIGN.md` but still carries the matrix in the PR description.
 
 For a multi-step or feel-sensitive `Application` / `Operations` change, build the 2–3 clickable throwaway HTML variants behind one switcher that `interaction-semantics.md` requires, get the user to pick one, then delete the switcher. Do not start the production build from a static mock of such a change.
 

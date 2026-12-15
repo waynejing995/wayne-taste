@@ -23,7 +23,8 @@ flowchart LR
     Rev -->|"clean"| Ship["wayne-ship"]
     Ship --> Comp["wayne-compress<br/>(retro candidates only)"]
     Comp --> Close["Close & cleanup<br/>(teardown, pane kill, ovnfs rm)"]
-    Per["Periodic maintenance"] --> Neat["wayne-neat<br/>(docs, memory, comments)"]
+    Per["Periodic maintenance"] --> Neat["wayne-neat<br/>(docs, memory)"]
+    Per --> NoC["wayne-no-comments<br/>(code comments)"]
     Per --> Sweep["wayne-arch-sweep<br/>(scans, drift, ranked candidates)"]
     Sweep -->|"picked candidate"| Auto
 ```
@@ -59,9 +60,9 @@ flowchart LR
   3. `wb agent close <name> --ack <version> --note "<verified & cleaned>"`, then kill the pane.
   4. Remove the checkout (`ovnfs rm <name>` / `git worktree remove`).
 
-### 5. Maintenance loop (`wayne-neat`, `wayne-arch-sweep`)
-- Two sibling skills run between features, and neither replaces design-time judgment. **`wayne-neat`** aligns docs, memory, and comments with the code as it is. **`wayne-arch-sweep`** looks at the structure itself: deterministic scans (import graph including deferred imports, boundary cycles, co-change), drift against the previous sweep, then at most five candidates judged against the architecture bar and ranked by evidence.
-- The sweep edits nothing. A picked candidate re-enters the delivery loop as a new `wayne-auto-design-task` run; rejected candidates stay in the sweep ledger so they are not raised again without new evidence.
+### 5. Maintenance loop (`wayne-neat`, `wayne-no-comments`, `wayne-arch-sweep`)
+- Three sibling skills run between features, and none replaces design-time judgment. **`wayne-neat`** aligns docs and memory with the code as it is. **`wayne-no-comments`** sweeps code comments: noise is deleted, and each fact a comment carried moves to a fix, an issue, a decision record, or an enforced check. **`wayne-arch-sweep`** looks at the structure itself: deterministic scans (import graph including deferred imports, boundary cycles, co-change), drift against the previous sweep, then at most five candidates judged against the architecture bar and ranked by evidence.
+- The architecture sweep edits nothing. A picked candidate re-enters the delivery loop as a new `wayne-auto-design-task` run; rejected candidates stay in the sweep ledger so they are not raised again without new evidence.
 - Repository-wide gates (import contracts, ratchets, hooks) are earned: each one names the incident or the violation count that bought it.
 
 ## Skill index
@@ -71,7 +72,7 @@ flowchart LR
 | Entry & routing | `wayne-go`, `wayne-first-principles`, `wayne-goal-prompt`, `wayne-inbox`, `wayne-checkpoint` |
 | Design & planning | `wayne-auto-design-task`, `wayne-mind-explode`, `wayne-formal-verify`, `wayne-frontend-design`, `wayne-ui-ux-audit`, `wayne-test-design`, `wayne-plan` |
 | Build & fix | `wayne-work`, `wayne-triage`, `wayne-fix-review`, `wayne-simplify`, `wayne-verify`, `wayne-ship` |
-| Review & quality | `wayne-code-review`, `wayne-arch-sweep`, `wayne-compress`, `wayne-distill`, `wayne-context-audit` |
+| Review & quality | `wayne-code-review`, `wayne-arch-sweep`, `wayne-no-comments`, `wayne-compress`, `wayne-distill`, `wayne-context-audit` |
 | Context & knowledge | `wayne-context-init`, `wayne-codebase-report`, `wayne-manner`, `wayne-neat`, `wayne-explain`, `waynejing` |
 | Authoring & ops | `wayne-skill-forge`, `wayne-skill-optimize`, `wayne-cybernetics`, `wayne-visual-synthesis`, `wayne-rescue-boot` |
 

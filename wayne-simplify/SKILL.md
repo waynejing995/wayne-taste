@@ -79,11 +79,7 @@ Drop any candidate that would remove:
 - anything the user or plan explicitly asked for. The full version was requested → keep it and do not re-argue;
 - a test's strength. A test is never edited, skipped, or weakened to let a simplification pass.
 
-A simplification with a real, known ceiling — a global lock, an O(n²) scan, a naive heuristic — keeps one comment naming the ceiling and the upgrade path, and only when the ceiling will actually be hit:
-
-```python
-# simplify: global lock; per-account locks if throughput matters
-```
+A simplification with a real, known ceiling — a global lock, an O(n²) scan, a naive heuristic — names the ceiling and the upgrade path in the report under Applied, and only when the ceiling will actually be hit. The code carries no comment for it (global `CLAUDE.md` Comments rule).
 
 ### F. Apply one batch
 

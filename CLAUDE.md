@@ -29,7 +29,7 @@ Each piece of state lives in one place; derived views (UI, cache, index, replica
 
 ### Fail Loud
 
-A failure raises or gets logged — that is the whole bar; how much to defend is Occam's call. Fallbacks are explicit: log warning + comment + test. Never `try/except: pass`; no sentinel defaults (empty string, UTC, empty list) hiding a fallback. Missing config, unsupported platform, bad env → crash at startup.
+A failure raises or gets logged — that is the whole bar; how much to defend is Occam's call. Fallbacks are explicit: a log warning that names the fallback and why it fired, plus a test. Never `try/except: pass`; no sentinel defaults (empty string, UTC, empty list) hiding a fallback. Missing config, unsupported platform, bad env → crash at startup.
 
 ### Push, Don't Poll
 
@@ -38,6 +38,28 @@ State owners emit changes through events, callbacks, or the framework's reactive
 ### Delete > Add
 
 Before adding, look for what to delete: dead code, unused config, placeholder abstractions. Rewrite code you touch whenever that shrinks it. A config option whose default is the right answer → delete the option.
+
+### Comments Hold Only What Code Cannot
+
+A comment is unenforced text the next agent copies as precedent: an excuse for a hack spreads the hack, and a stale comment outlives its code. Put each fact where something enforces or tracks it.
+
+| Comment says | Put it in |
+| --- | --- |
+| What the code does | Nothing — rename or extract until the code says it |
+| Why a hack, workaround, "temporary", "for now", or TODO is acceptable | The root-cause fix, or an issue in the project tracker |
+| A design decision and its reason | The project's decision record (ADR, spec, decision log) |
+| A constraint: "do not remove", "keep in sync with X", "must run before Y" | A type, assertion, test, or lint |
+| Commented-out code, section banners, change history | Nothing — git keeps history |
+
+Only these stay:
+
+- License, copyright, and attribution headers.
+- Non-obvious behavior forced by what the project cannot change (dependency, platform, vendor, protocol), verified true today, with its issue/RFC/doc link when one exists. A surprise in our own code is not this: reshape the code.
+- Doc comments and docstrings that define a public API contract.
+- Build and run directives a tool parses (shebang, `//go:build`, encoding line).
+- Rule suppressions (`# noqa: CODE`, `# type: ignore[code]`, `// prettier-ignore`) with the narrowest code, only for a style-only rule or one that is wrong for that line. Silencing a rule that catches real bugs is a defect.
+
+Write no other comment. Existing comments outside the lines you change stay (Surgical); sweep them with `wayne-no-comments`.
 
 ### Novacula Occami
 

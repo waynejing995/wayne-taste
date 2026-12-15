@@ -155,9 +155,9 @@ description: |
 3. **Decision 配 Rejected**：每个决策必带"考虑过 Y 但拒绝，因为 ..."。文档不是决策结果的存档，是**决策路径**的存档。
 4. **Invariant 思考**：找出一组 ≤5 条全系统不变量（如 "dispatcher 是 Mention 列表的唯一来源"），所有功能在不变量下设计。
 5. **HARD-GATE 数字化**：能用阈值 / pass-fail 二值化的，不留模糊。
-6. **Fallback 是契约的一部分**：每个外部依赖（OS / 网络 / FS）必须有降级路径，且降级是显式的（写文件 + 注释），不是 try/except 静默吞。
+6. **Fallback 是契约的一部分**：每个外部依赖（OS / 网络 / FS）必须有降级路径，且降级是显式的（写文件 + log warning），不是 try/except 静默吞。
 7. **Reverses 显式标注**：撤回旧决策时写明 "Reverses §X of YYYY-MM-DD"，不偷偷改。
-8. **Fail Loud**：错误必须可见，沉默降级是最贵的 bug。fallback 必须显式（log + comment + test），不是 `try/except: pass`。哨兵默认值（空串 / UTC / 空 list）是 trap。配置缺失 / 平台不支持 → 启动期 crash，别等到第 N 个用户操作。证据：slock B10 `time.tzname[0]` silent UTC fallback → 时间戳错 8h 数周才发现。
+8. **Fail Loud**：错误必须可见，沉默降级是最贵的 bug。fallback 必须显式（log warning 写清降级和原因 + test），不是 `try/except: pass`。哨兵默认值（空串 / UTC / 空 list）是 trap。配置缺失 / 平台不支持 → 启动期 crash，别等到第 N 个用户操作。证据：slock B10 `time.tzname[0]` silent UTC fallback → 时间戳错 8h 数周才发现。
 9. **Push, Don't Poll**：状态变化由 owner emit event 推给消费者，不要轮询。框架自带的 reactive 机制（Textual `watch_*` / pydantic validator / asyncio Queue / inotify）→ **用框架的，不要自建状态机模拟**。证据：slock `_auto_follow` 状态机模拟 stay-at-bottom → 50 条 backfill 把 suppress depth 顶到 50，用户操作静默丢失。
 10. **Delete > Add**：砍代码 / 砍功能 / 砍配置项的优先级高于增加。新功能前先问"能砍掉什么换来这个？"。Dead code / 占位 abstraction = 净负债，不是"以后可能有用"。证据：slock `_auto_follow` 状态机（~80 行）→ 删完换成一行 `scroll_end()`，顺手修了滚动条 bug。
 
@@ -335,7 +335,7 @@ description: |
 | 3 | 任务 ≤10 行能解 | 直接做，不调 skill | CLAUDE.md proportional effort |
 | 4 | 解了非平凡问题后 | 跑 wayne-compress，把卡点变成检查、指针或权限 | wayne-compress 触发 |
 | 5 | 设计任何状态系统 / 看到同一状态 ≥2 处可写 | 找 SSoT —— 谁是 owner？派生视图能从 owner 重建吗？ | CLAUDE.md "Single Source of Truth" |
-| 6 | 想加 `try/except` / 默认值 / fallback | 先问"我吞掉的是什么信号"。沉默降级是最贵 bug。fallback 必须 log + comment + test | CLAUDE.md "Fail Loud" |
+| 6 | 想加 `try/except` / 默认值 / fallback | 先问"我吞掉的是什么信号"。沉默降级是最贵 bug。fallback 必须 log warning + test | CLAUDE.md "Fail Loud" |
 | 7 | 想用 `while True: check; sleep` / 状态机模拟 reactive | 找 owner 的 emit 点 / 用框架自带 reactive | CLAUDE.md "Push, Don't Poll" |
 | 8 | 加新功能前 | 先问"能砍掉什么换来这个？" net 行数为正 3 次 → 该开 cleanup PR | CLAUDE.md "Delete > Add" |
 

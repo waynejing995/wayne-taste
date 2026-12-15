@@ -46,7 +46,7 @@ Every non-trivial `Application` / `Operations` view ships these states in the sa
 | `error/retry` | What failed, what to do, the user's input kept | Retry in place |
 | `conflict/409` | The newer state, and a choice to reload or reapply | Reloading does not lose the user's draft |
 
-Put this table in `DESIGN.md` for a multi-screen change, and in a short comment at the top of a single-view change. A review that cannot find the table treats the missing states as findings.
+Put this table in `DESIGN.md` for a multi-screen change, and in the PR description of a single-view change. A review that cannot find the table treats the missing states as findings.
 
 ## Interactive switcher prototype
 

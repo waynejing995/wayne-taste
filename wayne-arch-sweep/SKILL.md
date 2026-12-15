@@ -11,7 +11,8 @@ Find the structural drift that many small changes produced, and return a short l
 
 | Skill | Owns |
 | --- | --- |
-| `wayne-neat` | Docs, memory, and comments against the code. This skill does not edit them. |
+| `wayne-neat` | Docs and memory against the code. This skill does not edit them. |
+| `wayne-no-comments` | Code comments. This skill does not edit them. |
 | `wayne-code-review` | One diff. This skill reads the whole repository across many changes. |
 | `wayne-simplify` | The diff that was just written. |
 | `wayne-auto-design-task`, `wayne-mind-explode` | The design of a picked candidate. This skill never designs the fix. |
