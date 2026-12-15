@@ -220,6 +220,35 @@ try {
 		ok((await authorOf(["--author", "alfred"], { author: "trace-dev" })).line.split(" ")[1] === "alfred");
 	});
 
+	await check("U3: wait sets needs_you and author hold; show prints held by; update off needs_you clears hold; auto upsert accepts needs_you", async () => {
+		const waited = await board(["wait", "1", "--author", "trace-dev", "--", "Need sign-off?"]);
+		strictEqual(waited.status, 0, waited.stderr);
+		strictEqual(waited.stdout.trim(), "needs_you #1");
+
+		const showWaited = (await board(["show", "1"])).stdout.split("\n");
+		ok(showWaited.includes("status: needs_you"), showWaited.join("\n"));
+		ok(showWaited.includes("held by: trace-dev"), showWaited.join("\n"));
+		ok(showWaited.some((l) => /^#\d+ trace-dev .*: Need sign-off\?$/.test(l)), showWaited.join("\n"));
+
+		const cleared = await board(["update", "1", "--status", "waiting", "--author", "trace-dev"]);
+		strictEqual(cleared.status, 0, cleared.stderr);
+		const showCleared = (await board(["show", "1"])).stdout.split("\n");
+		ok(showCleared.includes("status: waiting"), showCleared.join("\n"));
+		ok(!showCleared.some((l) => l.startsWith("held by:")), showCleared.join("\n"));
+
+		const autoOk = await board(["auto", "upsert", "--kind", "decision", "--status", "needs_you", "--key", "u3:auto", "--event", "e1", "--title", "Auto need", "--author", "alfred"]);
+		strictEqual(autoOk.status, 0, autoOk.stderr);
+		const autoId = autoOk.stdout.match(/auto created #(\d+) u3:auto/)?.[1];
+		ok(autoId, autoOk.stdout);
+		const showAuto = (await board(["show", autoId])).stdout.split("\n");
+		ok(showAuto.includes("status: needs_you"), showAuto.join("\n"));
+		ok(showAuto.includes("held by: rule"), showAuto.join("\n"));
+
+		const autoBad = await board(["auto", "upsert", "--kind", "decision", "--status", "done", "--key", "u3:bad", "--event", "e1", "--title", "Bad", "--author", "alfred"]);
+		strictEqual(autoBad.status, 1, autoBad.stdout);
+		ok(autoBad.stderr.includes("open, working, waiting, or needs_you"), autoBad.stderr);
+	});
+
 	await check("U24: a silent doorbell is queued (no answer); a busy reply is queued (busy); a delivered reply is delivered while still pending in the file", async () => {
 		const silent = await listen("alfred", () => {});
 		try {

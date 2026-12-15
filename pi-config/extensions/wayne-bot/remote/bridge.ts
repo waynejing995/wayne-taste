@@ -620,7 +620,7 @@ export function createBridge(deps: BridgeDeps): (req: http.IncomingMessage, res:
 				let createStderr = "";
 
 				if (parsed.title !== undefined) {
-					const createArgv = boardArgv({ verb: "create", title: parsed.title, links: parsed.links, status: "waiting" }, author);
+					const createArgv = boardArgv({ verb: "create", title: parsed.title, links: parsed.links, status: "needs_you" }, author);
 					const cr = await deps.runner(createArgv, { readOnly: false });
 					if (cr.code !== 0) {
 						reply(runnerStatus(cr), { ok: false, stdout: cr.stdout, stderr: cr.stderr });

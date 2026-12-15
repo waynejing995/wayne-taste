@@ -6,9 +6,12 @@ import { ok, strictEqual } from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createJiti } from "./host.mjs";
 
 const WAYNE_BOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = resolve(WAYNE_BOT, "..", "..", "..");
+const jiti = createJiti(import.meta.url, { interopDefault: true });
+const { CARD_STATUSES } = await jiti.import("../state/board.ts");
 
 let failed = 0;
 function check(label, fn) {
@@ -36,6 +39,17 @@ check("U29: README.md describes wayne-bot.sqlite, bot db, pr watch, and hint ver
 	for (const needle of ["db import", "db status", "db export", "pr watch", "hint add"]) {
 		ok(text.includes(needle), `README.md must document ${needle}`);
 	}
+});
+
+check("U29: README.md status table names every CARD_STATUSES value and documents hold", () => {
+	const text = readFileSync(join(WAYNE_BOT, "README.md"), "utf8");
+	const match = text.match(/\| Status \| Means \| Who sets it \|\n\| --- \| --- \| --- \|\n([\s\S]*?)\n\n/);
+	ok(match, "README.md must contain the board Status table");
+	const table = match[1];
+	for (const status of CARD_STATUSES) {
+		ok(table.includes(`| \`${status}\` |`), `README.md status table must include \`${status}\``);
+	}
+	ok(text.includes("hold") && text.includes("held by:"), "README.md must document hold and `held by:`");
 });
 
 check("U29: wayne-inbox/references/internals.md describes wayne-bot.sqlite tables and static rules.yaml", () => {

@@ -643,7 +643,7 @@ try {
 		}
 	});
 
-	await check("U12: ask creates waiting card, sets reply-to + mention, wakes alfred once, validates to and card/title", async () => {
+	await check("U12/U31: ask creates needs_you card with author hold, sets reply-to + mention, wakes alfred once, validates to and card/title", async () => {
 		// Reset wayne-bot sqlite so card 1 is fresh for U12.
 		rmSync(join(root, "wayne-bot.sqlite"), { force: true });
 		rmSync(join(root, "wayne-bot.sqlite-wal"), { force: true });
@@ -671,7 +671,8 @@ try {
 			const show1 = await runBoardBin(["show", "1"]);
 			strictEqual(show1.status, 0, show1.stderr);
 			const lines1 = show1.stdout.split("\n");
-			ok(lines1.includes("status: waiting"), show1.stdout);
+			ok(lines1.includes("status: needs_you"), show1.stdout);
+			ok(lines1.includes("held by: trace-srdc:cli"), show1.stdout);
 			ok(lines1.includes("owner: -"), show1.stdout);
 			const c1Idx = lines1.findIndex((l) => l.startsWith("#1 trace-srdc:cli "));
 			ok(c1Idx >= 0, show1.stdout);

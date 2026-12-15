@@ -255,6 +255,7 @@ function show(p: Parsed): string {
 		const lines = [
 			`#${card.id} ${card.title}`,
 			`status: ${card.status}`,
+			...(card.hold === null ? [] : [`held by: ${card.hold}`]),
 			`kind: ${card.kind}`,
 			`owner: ${card.owner ?? "-"}`,
 			`watchers: ${card.watchers.join(", ") || "-"}`,
@@ -334,10 +335,10 @@ function waitCmd(p: Parsed, ctx?: { bot?: string }): Promise<string> {
 		p,
 		(db, bots, author) =>
 			inImmediate(db, () => {
-				const statusChange = updateCardTx(db, bots, author, id, { status: "waiting" });
+				const statusChange = updateCardTx(db, bots, author, id, { status: "needs_you" });
 				const changes: Array<Change<unknown>> = [statusChange];
 				if (hasQuestion) changes.push(addCommentTx(db, bots, author, id, question));
-				return { heads: [`waiting #${id}`], changes };
+				return { heads: [`needs_you #${id}`], changes };
 			}),
 		ctx,
 	);
@@ -354,8 +355,8 @@ function autoUpsert(p: Parsed, ctx?: { bot?: string }): string {
 	const kind = kindOf(opt(p, "kind"));
 	const status = statusOf(opt(p, "status"));
 	if (kind === undefined) throw new BoardError("auto upsert requires --kind");
-	if (status === undefined || (status !== "open" && status !== "working" && status !== "waiting")) {
-		throw new BoardError(`auto card status must be open, working, or waiting, got ${status ?? ""}`);
+	if (status === undefined || (status !== "open" && status !== "working" && status !== "waiting" && status !== "needs_you")) {
+		throw new BoardError(`auto card status must be open, working, waiting, or needs_you, got ${status ?? ""}`);
 	}
 	const title = opt(p, "title");
 	const key = opt(p, "key");
