@@ -6,14 +6,14 @@
 # Owns a throwaway environment under $TWB_E2E_ROOT (default /tmp/twb-wake): its own
 # Tern config, daemon socket, log dir, bots and peers directories seeded through
 # scripts/seed.sh, and one isolated window. Never touches ~/.wayne/bots or the
-# running daemon. Mode is `after` when `bin/board update --help` lists --wake-at,
+# running daemon. Mode is `after` when `wb board update --help` lists --wake-at,
 # else `before`. Every shot is light and dark, copied into OUTDIR. Any failed
 # check exits non-zero.
 #
 # Both modes: seed --bots then --board --v2, answer the board-host prompt, open
 # the Board, and shoot wake-list and wake-drawer (the drawer of the card that
 # carries the one-shot wake).
-# `after` only: arm two cards through bin/board, shoot the armed list and drawer,
+# `after` only: arm two cards through the board CLI, shoot the armed list and drawer,
 # then an unarmed drawer, its editor, the +2h preset, and the clear.
 set -euo pipefail
 
@@ -21,18 +21,13 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:-$REPO/shots}"
 T="${TWB_E2E_ROOT:-/tmp/twb-wake}"
 CTL_SOCK="$T/ctl.sock"
-SIBLING_BOARD_BIN="$(cd "$REPO/.." && pwd)/pi-config/extensions/wayne-bot/bin/board"
-if [[ -n "${WAYNE_BOARD_BIN:-}" ]]; then
-	BOARD_BIN="$WAYNE_BOARD_BIN"
-elif [[ -x "$SIBLING_BOARD_BIN" ]]; then
-	BOARD_BIN="$SIBLING_BOARD_BIN"
-else
-	BOARD_BIN="$HOME/wayne-skills/pi-config/extensions/wayne-bot/bin/board"
-fi
-# The window inherits this: the drawer's presses (model.boardBin) and seed.sh
-# both prefer $WAYNE_BOARD_BIN, so they run the same build the script resolved
-# instead of whatever $WAYNE_SKILLS_DIR points at.
-export WAYNE_BOARD_BIN="$BOARD_BIN"
+# Shoot this checkout's build, never the tree an inherited WAYNE_SKILLS_DIR names.
+SKILLS="$(cd "$REPO/.." && pwd)"
+WB="$SKILLS/pi-config/extensions/wayne-bot/bin/wb"
+# The plugin and seed.sh resolve the board CLI from WAYNE_SKILLS_DIR; a
+# WAYNE_BOARD_BIN override would win over it, so it is cleared.
+export WAYNE_SKILLS_DIR="$SKILLS"
+unset WAYNE_BOARD_BIN
 
 die() { echo "SHOTS-FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
@@ -58,7 +53,7 @@ done
 unset _twb_target
 
 # One Node >= 22.13, the same resolution the plugin's feed uses (WAYNE_TWB_NODE,
-# then PATH, then the newest nvm install). bin/board execs node too, so its dir
+# then PATH, then the newest nvm install). wb execs node too, so its dir
 # goes first on PATH for the whole run.
 node_ok() {
 	case "$1" in
@@ -137,7 +132,7 @@ shotpair() { # <name>: light shot, dark shot, back to light
 	dismiss_welcome
 	SHOTS+=("$name-light" "$name-dark")
 }
-boardq() { env WAYNE_BOTS_DIR="$T/bots" WAYNE_BOT_PEERS_DIR="$T/peers" "$BOARD_BIN" "$@"; }
+boardq() { env WAYNE_BOTS_DIR="$T/bots" WAYNE_BOT_PEERS_DIR="$T/peers" "$WB" board "$@"; }
 open_card() { # open_card <title text> — click the list card whose label starts with it
 	local title="$1" pos
 	# The dump lists items in tree order but carries no text, so take the
@@ -199,7 +194,7 @@ export STENCIL_LOG='warn,stencil=info,tern::plugin=debug'
 export WAYNE_BOTS_DIR="$T/bots"
 export WAYNE_BOT_PEERS_DIR="$T/peers"
 
-# Safety: bin/bot and bin/board must never touch a real bots dir (~/.wayne/bots).
+# Safety: the bot and board CLIs must never touch a real bots dir (~/.wayne/bots).
 require_tmp_path "$WAYNE_BOTS_DIR"
 require_tmp_path "$WAYNE_BOT_PEERS_DIR"
 
@@ -208,9 +203,9 @@ require_tmp_path "$WAYNE_BOT_PEERS_DIR"
 "$REPO/scripts/seed.sh" --v2 "$T" >>"$T/seed-board.log" 2>&1
 pass "seeded bots atlas/devkit/scout and a v2 board"
 
-# `after` when this build's bin/board knows the wake flags.
+# `after` when this build's board CLI knows the wake flags.
 MODE="before"
-if "$BOARD_BIN" update --help 2>&1 | grep -q -- '--wake-at'; then
+if "$WB" board update --help 2>&1 | grep -q -- '--wake-at'; then
 	MODE="after"
 fi
 pass "mode: $MODE"
