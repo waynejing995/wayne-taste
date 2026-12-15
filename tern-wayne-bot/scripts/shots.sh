@@ -36,14 +36,21 @@ OUT="${1:-$REPO/shots}"
 T="${TWB_E2E_ROOT:-/tmp/twb-e2e}"
 CTL_SOCK="$T/ctl.sock"
 SIBLING_BOARD_BIN="$(cd "$REPO/.." && pwd)/pi-config/extensions/wayne-bot/bin/board"
+SIBLING_BOT_BIN="$(cd "$REPO/.." && pwd)/pi-config/extensions/wayne-bot/bin/bot"
 if [[ -n "${WAYNE_BOARD_BIN:-}" ]]; then
 	BOARD_BIN="$WAYNE_BOARD_BIN"
-elif [[ -n "${WAYNE_SKILLS_DIR:-}" ]]; then
-	BOARD_BIN="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/board"
 elif [[ -x "$SIBLING_BOARD_BIN" ]]; then
 	BOARD_BIN="$SIBLING_BOARD_BIN"
+elif [[ -n "${WAYNE_SKILLS_DIR:-}" ]]; then
+	BOARD_BIN="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/board"
 else
 	BOARD_BIN="$HOME/wayne-skills/pi-config/extensions/wayne-bot/bin/board"
+fi
+if [[ -z "${WAYNE_BOARD_BIN:-}" ]] && [[ -x "$BOARD_BIN" ]]; then
+	export WAYNE_BOARD_BIN="$BOARD_BIN"
+fi
+if [[ -z "${WAYNE_BOT_BIN:-}" ]] && [[ -x "$SIBLING_BOT_BIN" ]]; then
+	export WAYNE_BOT_BIN="$SIBLING_BOT_BIN"
 fi
 
 die() { echo "SHOTS-FAIL: $*" >&2; exit 1; }
@@ -264,12 +271,21 @@ boardq update 8 --title "Investigate WAL stall on standby" >/dev/null
 waitfor '"#8 Investigate WAL stall on standby"'
 assert_single_tab_labels
 pass "E3: tab labels stay single-rendered after in-place updates"
-ctl tree '#widgetbar' 2>/dev/null | grep -aqF '8 active · 1 waiting · 1 asking · 1/3 bots' \
-	|| die "E3: widget does not show v2 counts: $(ctl tree '#widgetbar' 2>/dev/null)"
+ctl tree '[data-role="twb.list"] .sf-item[data-mark="needs-you"]' 2>/dev/null | jq -e '.count == 1 and (.nodes[0].text | contains("#8 "))' >/dev/null \
+	|| die "E3: first row does not carry data-mark=needs-you"
+ctl tree '[data-role="twb.list"] .sf-item' 2>/dev/null | jq -e '
+  .nodes | map(.text)
+  | (index(first(.[] | select(contains("#8 ")))) == 0)
+    and ((map(select(contains("#7 "))) | length) == 1)
+    and ((map(select(contains("#11 "))) | length) == 1)
+    and (index(first(.[] | select(contains("#7 ")))) < index(first(.[] | select(contains("#11 ")))))
+' >/dev/null || die "E3: needs_you #8 not first or waiting #11 not below working #7"
+ctl tree '#widgetbar' 2>/dev/null | grep -aqF '8 active · 1 need you · 1/3 bots' \
+	|| die "E3: widget does not show v4 counts: $(ctl tree '#widgetbar' 2>/dev/null)"
 PANE_COUNT="$(ctl state 2>/dev/null | jq '[.panes[]] | length')"
 [ "$PANE_COUNT" = 2 ] || die "E3: expected 2 side-by-side panes, got $PANE_COUNT"
 shotpair list
-pass "E3: background seed push -> v2 side-pane list light+dark; widget '8 active · 1 waiting · 1 asking · 1/3 bots'"
+pass "E3: background seed push -> v4 side-pane list light+dark; widget '8 active · 1 need you · 1/3 bots'"
 
 # --- E11: kind / scope / owner filters + filtered-empty copy -------------------
 
@@ -278,18 +294,23 @@ pass "E3: background seed push -> v2 side-pane list light+dark; widget '8 active
 scn 'key Escape' 'wait 200'
 scn 'key f' 'wait 200' 'key f' 'wait 200'
 waitfor '"#9 Approve WAL standby failover policy"'
-scn 'key s' 'wait 200' 'key s' 'wait 200' 'key s' 'wait 200' 'key s' 'wait 200' 'key s' 'wait 200'
+scn 'key s' 'wait 200' 'key s' 'wait 200' 'key s' 'wait 200' 'key s' 'wait 200' 'key s' 'wait 200' 'key s' 'wait 200'
 waitfor '"No dismissed decision cards"'
-scn 'key F' 'wait 200' 'key F' 'wait 200' 'key S' 'wait 200' 'key S' 'wait 200' 'key S' 'wait 200' 'key S' 'wait 200' 'key S' 'wait 200'
+scn 'key F' 'wait 200' 'key F' 'wait 200' 'key S' 'wait 200' 'key S' 'wait 200' 'key S' 'wait 200' 'key S' 'wait 200' 'key S' 'wait 200' 'key S' 'wait 200'
 waitfor '"#8 Investigate WAL stall on standby"'
 
-# Click kind tab Decision, then Dismissed scope via the filters group, then back.
-# Zero-count kinds are hidden, so Decision is the 3rd shown tab (All, Work, Decision)
-# only while the seed's kinds all have cards; address it by its tab id instead.
-scn 'click "[data-role='\''twb.kinds'\''] [data-tab='\''decision'\'']"' 'wait 200'
-waitfor '"#9 Approve WAL standby failover policy"'
+# Needs you scope + filtered-empty copy ('No decision cards need you').
 scn 'click "[data-role='\''twb.kinds'\''] ~ .sf-row > .sf-select:nth-child(1) > .sf-select-btn"' 'wait 200'
-scn 'click ".sf-select-rows > .sf-select-opt:nth-child(6)"' 'wait 200'
+scn 'click ".sf-select-rows > .sf-select-opt:nth-child(2)"' 'wait 200'
+waitfor '"#8 Investigate WAL stall on standby"'
+waitgone '"#7 Implement snapshot diff push"'
+scn 'click "[data-role='\''twb.kinds'\''] [data-tab='\''decision'\'']"' 'wait 200'
+waitfor '"No decision cards need you"'
+
+# Click Dismissed scope via the filters group, then back to Active.
+# Zero-count kinds are hidden, so Decision is addressed by its tab id.
+scn 'click "[data-role='\''twb.kinds'\''] ~ .sf-row > .sf-select:nth-child(1) > .sf-select-btn"' 'wait 200'
+scn 'click ".sf-select-rows > .sf-select-opt:nth-child(7)"' 'wait 200'
 waitfor '"No dismissed decision cards"'
 scn 'click "[data-role='\''twb.kinds'\''] [data-tab='\''routine'\'']"' 'wait 200'
 waitfor '"#12 Archive old nightly snapshots"'
@@ -297,9 +318,9 @@ scn 'click "[data-role='\''twb.kinds'\''] [data-tab='\''all'\'']"' 'wait 200'
 scn 'click "[data-role='\''twb.kinds'\''] ~ .sf-row > .sf-select:nth-child(1) > .sf-select-btn"' 'wait 200'
 scn 'click ".sf-select-rows > .sf-select-opt:nth-child(1)"' 'wait 200'
 waitfor '"#8 Investigate WAL stall on standby"'
-pass "E11: kind/scope/owner filters and filtered-empty copy ('No dismissed decision cards') verified"
+pass "E11+E9: Needs you scope, kind/scope/owner filters, and filtered-empty copy verified"
 
-# --- E4: bottom drawer on waiting card #8 --------------------------------------
+# --- E4: bottom drawer on needs_you card #8 ------------------------------------
 
 # A single click on the card opens the drawer; no Enter.
 scn 'click "[data-role='\''twb.list'\''] .sf-item"' 'wait 400'
@@ -310,7 +331,7 @@ waitfor '"changes requested"'
 waitfor '"GitHub ↗"'
 waitfor '"created"'
 waitfor '"assigned @atlas · open → working"'
-waitfor '"working → waiting"'
+waitfor '"waiting → needs_you"'
 waitfor '"@atlas"'
 waitfor '"confirmed checkpoint lag; waiting on PR #17 review."'
 shotpair drawer
@@ -325,18 +346,25 @@ scn 'key Escape' 'wait 300'
 waitfor '"↑↓ select · Enter open · f kind · s scope · o owner"'
 pass "E4: drawer opens on a single click and closes by ✕ and Esc"
 
-# --- E5: status mutations, dismiss/restore, tricky comment + draft kept --------
+# --- E5: status mutations, key 5 needs_you, dismiss/restore, comment + draft ---
 
-# #8 is row 1 (waiting). Open drawer on #8 and test status key + click, comment, draft.
+# #8 is row 1 (needs_you). Open drawer on #8 and test status key 2/3/5 + click.
 scn 'key Enter' 'wait 300'
 waitfor '"Comment on #8"'
-# Key '2' sets working, click Waiting button restores waiting.
+# Key '2' sets working, click Waiting restores waiting, key '5' restores needs_you with hold.
 scn 'key 2' 'wait 500'
 waitfor '"#8 → working'
 boardq show 8 | grep -qF 'status: working' || die "E5: #8 not working after key 2"
 scn 'click ".sf-ov-body .sf-buttons > button.sf-button:nth-child(3)"' 'wait 500'
 waitfor '"#8 → waiting'
 boardq show 8 | grep -qF 'status: waiting' || die "E5: #8 not waiting after click"
+scn 'key 5' 'wait 500'
+waitfor '"#8 → needs_you'
+boardq show 8 | grep -qF 'status: needs_you' || die "E7: #8 not needs_you after key 5"
+boardq show 8 | grep -qF 'held by:' || die "E7: #8 missing held by after key 5"
+ctl tree '[data-role="twb.list"] .sf-item' 2>/dev/null | jq -e '
+  .nodes[0].text | contains("#8 ")
+' >/dev/null || die "E7: #8 not first row after key 5"
 
 # Click the @devkit chip by id, type the tricky body, and send.
 scn 'click ".sf-ov-foot [data-role='\''twb.chips'\''] > [data-role='\''twb.chip'\''][data-id$='\''.devkit'\'']"' 'wait 500'
@@ -359,7 +387,7 @@ scn 'key c' 'wait 200' 'key Escape' 'wait 200' 'key Escape' 'wait 200'
 # Filter to Decision + All scope so #9 stays in view when dismissed, then Reject/Restore.
 scn 'click "[data-role='\''twb.kinds'\''] [data-tab='\''decision'\'']"' 'wait 200'
 scn 'click "[data-role='\''twb.kinds'\''] ~ .sf-row > .sf-select:nth-child(1) > .sf-select-btn"' 'wait 200'
-scn 'click ".sf-select-rows > .sf-select-opt:nth-child(7)"' 'wait 200'
+scn 'click ".sf-select-rows > .sf-select-opt:nth-child(8)"' 'wait 200'
 waitfor '"#9 Approve WAL standby failover policy"'
 scn 'key Enter' 'wait 300'
 waitfor '"Comment on #9"'
@@ -415,10 +443,11 @@ scn 'key Tab' 'wait 300'
 waitfor 'triage · up'
 waitfor 'watcher · offline'
 waitfor 'investigator · exited'
-waitfor '"4 active · 1 waiting"'
-waitfor '"13 wakes"'
+waitfor '"4 active · 1 need you"'
+waitfor '"14 wakes"'
+assert_single_tab_labels
 shotpair bots
-pass "E7: Bots tab role/uptime/offline meta, owned counts, wake badge; light+dark"
+pass "E7+E8: Bots tab role/uptime/offline meta, n active · m need you, wake badge, single tabs; light+dark"
 
 # E7b: New opens an empty sheet; Edit opens prefilled; Delete on scout asks to confirm.
 # scout is enabled, so bin/bot rm refuses it (E7d).
@@ -463,7 +492,7 @@ pass "E7c: sort Status and back to Updated with light+dark shot"
 # --- E9: Widget pill + hover card ----------------------------------------------
 
 ctl widgets card tern-wayne-bot/board >/dev/null 2>&1
-waitfor '"6 open · 1 working · 1 waiting · 4 done"'
+waitfor '"1 need you · 5 open · 1 working · 1 waiting · 4 done"'
 waitfor '"asking · feat-wal-standby · atlas"'
 waitfor '"CI ✕ tern-wayne-bot#17 · Investigate WAL stall on standby"'
 shotpair widget
@@ -489,7 +518,7 @@ TWB_DB="$T/bots/wayne-bot.sqlite" TWB_SHELL="$SHELL_PANE" node --no-warnings -e 
 	db.close();
 '
 scn 'click "[data-role='\''twb.kinds'\''] ~ .sf-row > .sf-select:nth-child(1) > .sf-select-btn"' 'wait 200'
-scn 'click ".sf-select-rows > .sf-select-opt:nth-child(4)"' 'wait 200'
+scn 'click ".sf-select-rows > .sf-select-opt:nth-child(2)"' 'wait 200'
 waitfor '"#8 Investigate WAL stall on standby"'
 scn 'key r' 'wait 600'
 scn 'key Enter' 'wait 300'
@@ -583,7 +612,7 @@ for W in 640 1200; do
 	done
 	waitfor '"↑↓ select · Enter open · f kind · s scope · o owner"'
 	scn 'key Enter' 'wait 400'
-	waitfor '"Esc close · 1-4 status · x dismiss · g jump · c comment"'
+	waitfor '"Esc close · 1-5 status · x dismiss · g jump · c comment"'
 	geo_shot "geo-drawer-$W" drawer "drawer@$W"
 	scn 'key Escape' 'wait 300'
 	scn 'key Tab' 'wait 400'
@@ -624,6 +653,10 @@ pass "E15: monitor tables fill the pane and the drawer clears the dock at 640 an
 	scn 'click ".sf-list .sf-item"' 'wait 200' 'key Up' 'wait 150' 'key Enter' 'wait 300'
 	waitfor '"Comment on #4"'
 	waitfor '"Ignore"'
+	waitfor '"Esc close · 1-4 status · x dismiss · g jump · c comment"'
+	if ctl tree '.sf-overlay' 2>/dev/null | grep -aqF '"Needs you"'; then
+		die "E8: v1 board unexpectedly showed Needs you button"
+	fi
 	scn 'key x' 'wait 300'
 	waitfor '"Requires board v2"'
 	shotpair drawer-v1
@@ -668,7 +701,7 @@ chmod +x "$T/fail-board"
 	open_board
 	waitfor '"#8 Investigate WAL stall on standby"'
 	scn 'click "[data-role='\''twb.kinds'\''] ~ .sf-row > .sf-select:nth-child(1) > .sf-select-btn"' 'wait 200'
-	scn 'click ".sf-select-rows > .sf-select-opt:nth-child(4)"' 'wait 200'
+	scn 'click ".sf-select-rows > .sf-select-opt:nth-child(2)"' 'wait 200'
 	scn 'click ".sf-list .sf-item"' 'wait 200' 'key Down' 'wait 150' 'key Enter' 'wait 300'
 	waitfor '"Comment on #8"'
 	scn 'key c' 'wait 200' 'type "hello"' 'wait 200' 'key Enter' 'wait 500'
@@ -728,9 +761,9 @@ node --no-warnings -e '
 	const s = JSON.parse(process.argv[1]);
 	if (s.v !== 2) throw new Error("expected v === 2, got " + s.v);
 	if (s.board.state === "ok") {
-		if (s.board.schema < 1 || s.board.schema > 3) throw new Error("unexpected schema " + s.board.schema);
-		const want = s.board.schema >= 2;
+		if (s.board.schema < 1 || s.board.schema > 4) throw new Error("unexpected schema " + s.board.schema);
 		for (const [k, v] of Object.entries(s.board.caps)) {
+			const want = k === "needsYou" ? s.board.schema >= 4 : s.board.schema >= 2;
 			if (v !== want) throw new Error(`cap ${k} was ${v}, expected ${want} for schema ${s.board.schema}`);
 		}
 	}

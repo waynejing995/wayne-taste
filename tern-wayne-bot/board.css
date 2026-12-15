@@ -39,6 +39,21 @@
 	border-color: rgb(from var(--accent) r g b / 60%);
 	background: rgb(from var(--accent) r g b / 6%);
 }
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item[data-mark='needs-you'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item[data-mark='needs-you'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item[data-mark='needs-you'] {
+	border-left: 3px solid var(--warn);
+	background: rgb(from var(--warn) r g b / 7%);
+}
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item[data-mark='needs-you']:hover,
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item[data-mark='needs-you']:hover,
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item[data-mark='needs-you']:hover,
+.sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item.sel[data-mark='needs-you'],
+.sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item.sel[data-mark='needs-you'],
+.sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item.sel[data-mark='needs-you'] {
+	border-left: 3px solid var(--warn);
+	background: rgb(from var(--warn) r g b / 11%);
+}
 .sf-main[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-ic,
 .sf-dock[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-ic,
 .sf-layer[data-surface='plugin.tern-wayne-bot.board'] [data-role='twb.list'] .sf-item-ic,

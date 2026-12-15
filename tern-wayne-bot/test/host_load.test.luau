@@ -28,7 +28,7 @@ assert(fake.blocks.board ~= nil, "block board is defined")
 assert(fake.blocks.board.init ~= nil and fake.blocks.board.view ~= nil, "block def has init and view")
 assert(fake.widgets.board ~= nil, "widget board is registered")
 assert(fake.widgets.board.name == "Board", "widget name")
-assert(fake.widgets.board.description == "Active and waiting cards", "widget description")
+assert(fake.widgets.board.description == "Cards that need you and active cards", "widget description")
 assert(fake.widgets.board.render ~= nil, "widget has a render")
 
 -- Node resolution: the env candidate wins over the PATH node; the reader then spawns.
@@ -195,13 +195,20 @@ local function snapshot(opts): string
 			path = "/fake/b/wayne-bot.sqlite",
 			state = opts.state or "ok",
 			error = opts.error,
-			schema = 1,
-			caps = { kind = true, dismissed = if opts.dismissed then true else false, agentName = true, prRef = true, prLive = false },
+			schema = opts.schema or 1,
+			caps = {
+				kind = true,
+				dismissed = if opts.dismissed then true else false,
+				needsYou = if opts.needsYou then true else false,
+				agentName = true,
+				prRef = true,
+				prLive = false,
+			},
 		},
-		counts = opts.counts or { open = 1, working = 0, waiting = 1, done = 1, dismissed = 0, pendingWakes = 3, kinds = { work = 1, decision = 0, alert = 0, review = 0, routine = 1 } },
+		counts = opts.counts or { open = 1, working = 0, waiting = 1, needs_you = 0, done = 1, dismissed = 0, pendingWakes = 3, kinds = { work = 1, decision = 0, alert = 0, review = 0, routine = 1 } },
 		cards = opts.cards or { card12(), card13() },
-		monitors = monitors,
-		bots = botsList,
+		monitors = opts.monitors or monitors,
+		bots = opts.bots or botsList,
 		warnings = {},
 	})
 end
@@ -315,12 +322,12 @@ assert(deepHas(view, "No board yet"), "missing board shows the empty state")
 assert(deepHas(view, "Tab tabs · r refresh"), "legend scoped to no board")
 print("PASS U18 missing board renders the empty state and the muted widget")
 
--- A populated board.
+-- A populated board (v1: waiting is muted, bound asking agent not double-counted).
 local populatedJson = snapshot({})
 reader.opts.stdout(populatedJson)
 local vwLive = fake.widgets.board.render(nil)
-assert(vwLive.text == "2 active · 1 waiting · 1 asking · 1/3 bots", "populated widget text: " .. vwLive.text)
-assert(vwLive.tone == "warn", "waiting board warns")
+assert(vwLive.text == "2 active · 1/3 bots", "populated widget text: " .. vwLive.text)
+assert(vwLive.tone == nil, "waiting alone does not warn")
 assert(cxr.renders >= 1, "the feed re-rendered the live block (renders: " .. cxr.renders .. ")")
 assert(fake.refreshCount >= 2, "the feed refreshed the chrome (refreshes: " .. fake.refreshCount .. ")")
 
@@ -389,8 +396,8 @@ assert(#list.c == 2, "two cards listed: " .. #list.c)
 assert(list.c[1].p.label == "#12 Investigate WAL stall on standby", "item label is #id title")
 assert(string.find(list.c[1].p.detail, "@atlas · asking", 1, true) ~= nil, "item detail names the owner and agent: " .. tostring(list.c[1].p.detail))
 assert(string.find(list.c[1].p.detail, "PR #1696 open", 1, true) ~= nil, "item detail names the PR")
-assert(list.c[1].p.value[1].t == "\u{25CF} " and list.c[1].p.value[1].s == "warning", "value starts with toned status dot")
-assert(list.c[1].p.value[2].t == "waiting" and list.c[1].p.value[2].s == "warning", "value second span is toned status word")
+assert(list.c[1].p.value[1].t == "\u{25CF} " and list.c[1].p.value[1].s == "muted", "waiting dot is muted")
+assert(list.c[1].p.value[2].t == "waiting" and list.c[1].p.value[2].s == "muted", "waiting word is muted")
 assert(list.c[1].p.icon == "wrench" and list.c[1].p.tone == "accent", "work icon toned")
 assert(list.c[2].p.label == "#13 Audit worker retry backoff", "second item label")
 local sortSel = roleNode(view, "twb.sort")
@@ -908,7 +915,7 @@ local l1Bots = {
 		presence = "online",
 		onlineSince = "2026-12-09T07:00:00.000Z",
 		lastActivity = "2026-12-09T09:56:00.000Z",
-		cards = { active = 2, waiting = 1 },
+		cards = { active = 2, needsYou = 1, waiting = 1 },
 		pendingWakes = 2,
 	},
 	{
@@ -1010,7 +1017,7 @@ end)
 assert(#botNodes == 3, "three bot rows")
 assert(findButton(botNodes[1], "↗ Jump") ~= nil, "Jump shown for atlas with matching pane cwd")
 assert(findButton(botNodes[2], "↗ Jump") == nil, "Jump hidden when no pane matches cwd")
-assert(deepHas(botNodes[1], "2 active · 1 waiting"), "bot counts shown when active > 0")
+assert(deepHas(botNodes[1], "2 active · 1 need you"), "bot counts shown when active > 0")
 assert(findButton(botNodes[1], "Disable") ~= nil and findButton(botNodes[3], "Enable") ~= nil, "Disable/Enable button matches enabled state")
 
 -- Jump via button click and via g key.
@@ -1665,3 +1672,155 @@ assert(#fake.commands == 1 and fake.commands[1].id == "toggle", "tern.command re
 fake.tern.route.link(function() end)
 assert(#fake.routeLink == 1, "tern.route.link registrations are recorded")
 print("PASS fake tern additions for the window half")
+
+-- U27: v4 needs_you drawer keys 1-5, legend 1-5/1-4, v3 hiding, No cards need you,
+-- phase word error, widget counts (unbound asking only), bots n active · m need you.
+;(function()
+	fake.env.WAYNE_TWB_NODE = "/fake/node"
+	reload("host")
+	local u27Reader = fake.spawns[#fake.spawns]
+	local u27Rec = fake.cx()
+	local u27State = fake.blocks.board.init(u27Rec.cx, {}, nil)
+
+	local errAgent = {
+		bot = "atlas",
+		name = "feat-err",
+		host = "local",
+		mux = "tern",
+		pane = "2",
+		phase = "error",
+		phaseAt = "2026-12-09T09:58:00.000Z",
+		since = "2026-12-09T09:00:00.000Z",
+		goal = "Recover turn error",
+		inferred = false,
+	}
+	local unboundAsking = {
+		bot = "devkit",
+		name = "unbound-ask",
+		host = "local",
+		mux = "tmux",
+		pane = "%9",
+		phase = "asking",
+		phaseAt = "2026-12-09T09:59:00.000Z",
+		since = "2026-12-09T09:00:00.000Z",
+		goal = "Ask without card",
+		inferred = false,
+	}
+	local needCard = card12()
+	needCard.id = 21
+	needCard.status = "needs_you"
+	needCard.agent = errAgent
+	local workCard = card13()
+	workCard.id = 22
+	workCard.status = "working"
+	workCard.updatedAt = "2026-12-09T09:59:00.000Z"
+	local waitCard = card13()
+	waitCard.id = 23
+	waitCard.status = "waiting"
+	waitCard.updatedAt = "2026-12-09T09:57:00.000Z"
+
+	local v4Json = snapshot({
+		schema = 4,
+		dismissed = true,
+		needsYou = true,
+		counts = { open = 0, working = 1, waiting = 1, needs_you = 1, done = 0, dismissed = 0, pendingWakes = 0, kinds = { work = 1, decision = 0, alert = 0, review = 0, routine = 2 } },
+		cards = { workCard, waitCard, needCard },
+		monitors = { agents = { errAgent, unboundAsking }, prs = {}, crons = {} },
+		bots = {
+			{ slug = "atlas", name = "Atlas", role = "home", enabled = true, presence = "online", cards = { active = 2, needsYou = 1, waiting = 0 }, pendingWakes = 0 },
+			{ slug = "devkit", name = "Devkit", role = "dev", enabled = true, presence = "offline", cards = { active = 1, needsYou = 0, waiting = 1 }, pendingWakes = 0 },
+		},
+	})
+	u27Reader.opts.stdout(v4Json)
+
+	-- Widget counts: 3 active · 1 need you · 1 asking · 1/2 bots, tone warn.
+	local w4 = fake.widgets.board.render(nil)
+	assert(w4.text == "3 active · 1 need you · 1 asking · 1/2 bots", "U27 widget text: " .. w4.text)
+	assert(w4.tone == "warn", "U27 widget warn")
+
+	-- List: needs_you pinned first with warning tone, 'needs you' word, mark 'needs-you', phase 'error'.
+	local v4 = fake.blocks.board.view(u27State, u27Rec.cx)
+	local l4 = roleNode(v4, "twb.list")
+	assert(#l4.c == 3, "U27 three cards in active")
+	assert(l4.c[1].p.key == "21", "U27 needs_you pinned first even with older updatedAt")
+	assert(l4.c[1].p.mark == "needs-you", "U27 needs_you row carries mark needs-you")
+	assert(l4.c[1].p.value[1].s == "warning" and l4.c[1].p.value[2].t == "needs you" and l4.c[1].p.value[2].s == "warning", "U27 row word 'needs you' warning")
+	assert(string.find(l4.c[1].p.detail, "@atlas · error", 1, true) ~= nil, "U27 phase word error in detail: " .. tostring(l4.c[1].p.detail))
+	assert(l4.c[2].p.key == "22" and l4.c[3].p.key == "23", "U27 working before waiting")
+	assert(l4.c[3].p.value[2].t == "waiting" and l4.c[3].p.value[2].s == "muted", "U27 waiting is muted")
+
+	-- Scope select includes Needs you on v4; filtered empty copy.
+	local scope4 = findNode(v4, function(n)
+		return type(n) == "table" and n.k == "select" and n.p ~= nil and n.p.key == "scope"
+	end)
+	assert(#scope4.p.options == 8 and scope4.p.options[2].value == "needs_you" and scope4.p.options[2].label == "Needs you", "U27 scope option Needs you")
+	fake.blocks.board.event(u27State, { ev = "change", id = "main.cards.bar.filters.scope", value = "needs_you" }, u27Rec.cx)
+	fake.blocks.board.event(u27State, { ev = "select", id = "main.cards.bar.kinds", item = "decision" }, u27Rec.cx)
+	assert(deepHas(fake.blocks.board.view(u27State, u27Rec.cx), "No decision cards need you"), "U27 kind+needs_you empty text")
+	u27Reader.opts.stdout(snapshot({
+		schema = 4,
+		dismissed = true,
+		needsYou = true,
+		counts = { open = 1, working = 0, waiting = 0, needs_you = 0, done = 0, dismissed = 0, pendingWakes = 0, kinds = { work = 1, decision = 0, alert = 0, review = 0, routine = 0 } },
+		cards = { card13() },
+	}))
+	fake.blocks.board.event(u27State, { ev = "select", id = "main.cards.bar.kinds", item = "all" }, u27Rec.cx)
+	assert(deepHas(fake.blocks.board.view(u27State, u27Rec.cx), "No cards need you"), "U27 needs_you empty text")
+
+	-- Restore full v4 snapshot, open drawer on working card #22, verify keys 1-5 and legend 1-5.
+	u27Reader.opts.stdout(v4Json)
+	fake.blocks.board.event(u27State, { ev = "change", id = "main.cards.bar.filters.scope", value = "active" }, u27Rec.cx)
+	fake.blocks.board.event(u27State, { ev = "select", id = "main.cards.list", item = "21" }, u27Rec.cx)
+	v4 = fake.blocks.board.view(u27State, u27Rec.cx)
+	local live4 = roleNode(v4.layer, "twb.live")
+	assert(live4 ~= nil and live4.p.tone == "error", "U27 drawer liveStrip tones error phase")
+	assert(deepHas(live4, "error"), "U27 drawer liveStrip shows error phase word")
+	assert(deepHas(v4.dock, "Esc close · 1-5 status · x dismiss · g jump · c comment"), "U27 legend 1-5 status")
+	assert(findButton(v4.layer, "Needs you") ~= nil and findButton(v4.layer, "Needs you").p.disabled == "Current status", "U27 Needs you button disabled when current")
+
+	-- Move to #22 (working) and press key 5 -> bin/board update 22 --status needs_you.
+	assert(fake.blocks.board.key(u27State, { name = "down" }, u27Rec.cx) == true, "U27 move to working card")
+	assert(u27State.selected == 22, "U27 selected 22")
+	local runsBefore5 = #fake.runs
+	assert(fake.blocks.board.key(u27State, { name = "5" }, u27Rec.cx) == true, "U27 key 5 sets needs_you")
+	assert(#fake.runs == runsBefore5 + 1, "U27 key 5 ran bin/board")
+	assert(fake.runs[#fake.runs].argv[2] == "update" and fake.runs[#fake.runs].argv[3] == "22" and fake.runs[#fake.runs].argv[5] == "needs_you", "U27 key 5 argv")
+	fake.runs[#fake.runs].cb({ status = 0, stdout = "updated #22\n", stderr = "", timed_out = false })
+	u27Reader.opts.stdout(v4Json)
+	assert(fake.blocks.board.key(u27State, { name = "escape" }, u27Rec.cx) == true, "U27 close drawer")
+
+	-- Bots tab: n active · m need you.
+	assert(fake.blocks.board.key(u27State, { name = "tab" }, u27Rec.cx) == true, "U27 to monitors")
+	assert(fake.blocks.board.key(u27State, { name = "tab" }, u27Rec.cx) == true, "U27 to bots")
+	local botsV4 = fake.blocks.board.view(u27State, u27Rec.cx)
+	assert(deepHas(botsV4, "2 active · 1 need you"), "U27 bots view shows n active · m need you")
+	assert(fake.blocks.board.key(u27State, { name = "tab" }, u27Rec.cx) == true, "U27 back to cards")
+
+	-- v3 board hides Needs you in drawer and scope, legend stays 1-4 status, key 5 ignored.
+	u27Reader.opts.stdout(snapshot({
+		schema = 3,
+		dismissed = true,
+		needsYou = false,
+		counts = { open = 1, working = 1, waiting = 0, needs_you = 0, done = 0, dismissed = 0, pendingWakes = 0, kinds = { work = 2, decision = 0, alert = 0, review = 0, routine = 0 } },
+		cards = { workCard, card13() },
+	}))
+	local v3 = fake.blocks.board.view(u27State, u27Rec.cx)
+	local scope3 = findNode(v3, function(n)
+		return type(n) == "table" and n.k == "select" and n.p ~= nil and n.p.key == "scope"
+	end)
+	assert(#scope3.p.options == 7, "U27 v3 scope hides Needs you: " .. #scope3.p.options)
+	for _, opt in scope3.p.options do
+		assert(opt.value ~= "needs_you", "U27 v3 scope has no needs_you")
+	end
+	fake.blocks.board.event(u27State, { ev = "select", id = "main.cards.list", item = "22" }, u27Rec.cx)
+	u27State.notice = nil
+	v3 = fake.blocks.board.view(u27State, u27Rec.cx)
+	assert(findButton(v3.layer, "Needs you") == nil, "U27 v3 drawer hides Needs you button")
+	assert(deepHas(v3.dock, "Esc close · 1-4 status · x dismiss · g jump · c comment"), "U27 v3 legend 1-4 status")
+	local runsBeforeV3_5 = #fake.runs
+	assert(fake.blocks.board.key(u27State, { name = "5" }, u27Rec.cx) == false, "U27 v3 key 5 ignored")
+	assert(#fake.runs == runsBeforeV3_5, "U27 v3 key 5 does not run bin/board")
+
+	fake.fire("unload")
+	print("PASS U27 v4/v3 drawer keys, legend, scope hiding, empty text, phase error, widget/bots counts")
+end)()

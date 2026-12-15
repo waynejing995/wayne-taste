@@ -218,7 +218,7 @@ function readBotsAndPeers(botsDir, peersDir, warnings) {
 }
 
 const KINDS = ["work", "decision", "alert", "review", "routine"];
-const STATUSES = ["open", "working", "waiting", "done", "dismissed"];
+const STATUSES = ["open", "working", "waiting", "needs_you", "done", "dismissed"];
 const PR_LIVE_COLUMNS = ["pr_state", "ci_state", "review_verdict", "head_sha", "synced_at"];
 const PHASES = new Set(["working", "asking", "idle", "gone"]);
 const CARD_CAP = 500;
@@ -231,7 +231,7 @@ const PULL_RE = /github\.com\/([^/\s]+)\/([^/\s?#]+)\/pull\/(\d+)/;
 const NO_PR_FIELDS = { prState: null, ciState: null, reviewVerdict: null, headSha: null, syncedAt: null };
 
 function noCaps() {
-	return { kind: false, dismissed: false, agentName: false, prRef: false, prLive: false, sourceKey: false };
+	return { kind: false, dismissed: false, needsYou: false, agentName: false, prRef: false, prLive: false, sourceKey: false };
 }
 
 function emptyCounts() {
@@ -239,6 +239,7 @@ function emptyCounts() {
 		open: 0,
 		working: 0,
 		waiting: 0,
+		needs_you: 0,
 		done: 0,
 		dismissed: 0,
 		pendingWakes: 0,
@@ -386,6 +387,7 @@ function readSchema(db) {
 		caps: {
 			kind: boardColumns.has("kind"),
 			dismissed: boardSql.includes("dismissed"),
+			needsYou: boardSql.includes("needs_you"),
 			agentName: boardColumns.has("agent_name"),
 			prRef: boardColumns.has("pr_ref"),
 			prLive: PR_LIVE_COLUMNS.every((c) => prColumns.has(c)),
@@ -535,7 +537,9 @@ function readWatchState(db, tables, warnings) {
 }
 
 function agentOf(bot, name, entry, observed) {
-	const phase = observed && PHASES.has(observed.phase) ? observed.phase : "unknown";
+	const rawPhase = observed && PHASES.has(observed.phase) ? observed.phase : "unknown";
+	const hasError = typeof observed?.error === "string" && observed.error !== "";
+	const phase = rawPhase === "idle" && hasError ? "error" : rawPhase;
 	return {
 		bot,
 		name,
@@ -801,18 +805,19 @@ function readBotStats(db, tables) {
 			.prepare(
 				`SELECT owner AS slug, status, COUNT(*) AS n
 				 FROM board_cards
-				 WHERE owner IS NOT NULL AND owner != '' AND status IN ('open', 'working', 'waiting')
+				 WHERE owner IS NOT NULL AND owner != '' AND status IN ('open', 'working', 'waiting', 'needs_you')
 				 GROUP BY owner, status`,
 			)
 			.all();
 		for (const row of rows) {
 			let counts = cards.get(row.slug);
 			if (!counts) {
-				counts = { active: 0, waiting: 0 };
+				counts = { active: 0, needsYou: 0, waiting: 0 };
 				cards.set(row.slug, counts);
 			}
 			const n = Number(row.n);
 			counts.active += n;
+			if (row.status === "needs_you") counts.needsYou += n;
 			if (row.status === "waiting") counts.waiting += n;
 		}
 	}
@@ -883,8 +888,8 @@ function readBoard(boardPath, warnings, now) {
 		db.exec("PRAGMA busy_timeout = 2000");
 		schema = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
 		if (schema === 0) return missing(0);
-		if (schema > 3) {
-			warnings.push({ scope: "board", text: `Newer board schema v${schema} (expected v3)` });
+		if (schema > 4) {
+			warnings.push({ scope: "board", text: `Newer board schema v${schema} (expected v4)` });
 		}
 
 		const detected = readSchema(db);
@@ -934,7 +939,7 @@ export function buildSnapshot(opts = {}) {
 	const bots = rawBots.map((bot) => ({
 		...bot,
 		lastActivity: botStats.lastActivity.get(bot.slug) ?? null,
-		cards: botStats.cards.get(bot.slug) ?? { active: 0, waiting: 0 },
+		cards: botStats.cards.get(bot.slug) ?? { active: 0, needsYou: 0, waiting: 0 },
 		pendingWakes: botStats.pendingWakes.get(bot.slug) ?? 0,
 	}));
 	return {

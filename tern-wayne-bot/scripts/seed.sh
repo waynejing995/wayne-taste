@@ -5,10 +5,10 @@ SCRIPT_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SIBLING_BOARD_BIN="$(cd "$SCRIPT_REPO/.." && pwd)/pi-config/extensions/wayne-bot/bin/board"
 if [[ -n "${WAYNE_BOARD_BIN:-}" ]]; then
   BOARD_BIN="$WAYNE_BOARD_BIN"
-elif [[ -n "${WAYNE_SKILLS_DIR:-}" ]]; then
-  BOARD_BIN="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/board"
 elif [[ -x "$SIBLING_BOARD_BIN" ]]; then
   BOARD_BIN="$SIBLING_BOARD_BIN"
+elif [[ -n "${WAYNE_SKILLS_DIR:-}" ]]; then
+  BOARD_BIN="$WAYNE_SKILLS_DIR/pi-config/extensions/wayne-bot/bin/board"
 else
   BOARD_BIN="$HOME/wayne-skills/pi-config/extensions/wayne-bot/bin/board"
 fi
@@ -406,7 +406,7 @@ seed_v2() {
 
   "$BOARD_BIN" create "Review side-pane drawer layout and CSS tokens" \
     --kind review \
-    --status open \
+    --status waiting \
     --owner scout \
     --pr "example/tern-wayne-bot#42" \
     --summary "Verify light and dark theme tokens across narrow panes." >/dev/null
@@ -427,6 +427,8 @@ seed_v2() {
     --agent "feat-wal-standby" \
     --pr "example/tern-wayne-bot#17" \
     --summary "Needs @devkit confirmation on standby WAL replay timing; see **standby** metrics and PR #17." >/dev/null
+
+  "$BOARD_BIN" wait 8 --author atlas >/dev/null
 
   "$BOARD_BIN" comment 8 --author devkit -- "@atlas confirmed checkpoint lag; waiting on PR #17 review." >/dev/null
 
@@ -489,6 +491,9 @@ seed_v2() {
         fires: 5, next_fire: "2026-12-10T11:00:00.000Z",
         last: { status: "ok", at: iso(-600000), detail: "Cleaned 0 stale peer files" },
       }));
+
+      // Keep passive waiting card #11 below working/open cards under Updated sort.
+      db.prepare("UPDATE board_cards SET updated_at = ? WHERE id = 11").run(iso(-10 * 60 * 1000));
 
       // Ensure card #8 has created, assigned and status events before its comments.
       const card8 = db.prepare("SELECT created_at FROM board_cards WHERE id = 8").get();

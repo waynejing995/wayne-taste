@@ -23,15 +23,26 @@ local BOTS_DIR = tern.getenv("WAYNE_BOTS_DIR") or (HOME .. "/.wayne/bots")
 local IDLE_HOST = not tern.fs.exists(BOTS_DIR)
 local RELAY = IDLE_HOST
 
-local STATUSES = { "open", "working", "waiting", "done" }
+local STATUSES_V3 = { "open", "working", "waiting", "done" }
+local STATUSES = { "open", "working", "waiting", "done", "needs_you" }
 local KINDS = { "all", "work", "decision", "alert", "review", "routine" }
-local SCOPES = { "active", "open", "working", "waiting", "done", "dismissed", "all" }
+local SCOPES_V3 = { "active", "open", "working", "waiting", "done", "dismissed", "all" }
+local SCOPES = { "active", "needs_you", "open", "working", "waiting", "done", "dismissed", "all" }
 local TABS = { "cards", "monitors", "bots" }
 local MONTABS = { "agents", "prs", "crons" }
 local DRAFT_ID = "layer.drawer.composer.draft"
 local BOT_FORM_SLUG_ID = "layer.botform.slugField.slug"
 local BOT_FORM_NAME_ID = "layer.botform.nameField.name"
 local BOT_FORM_ROLE_ID = "layer.botform.roleField.role"
+
+local STATUS_LABELS: { [string]: string } = {
+	open = "Open",
+	working = "Working",
+	waiting = "Waiting",
+	done = "Done",
+	needs_you = "Needs you",
+	dismissed = "Dismissed",
+}
 
 local SORT_LABELS: { [string]: string } = {
 	updated = "Updated",
@@ -41,12 +52,12 @@ local SORT_LABELS: { [string]: string } = {
 	id = "#",
 }
 
--- Four distinct dot colors: open muted, working accent, waiting warning, done success.
--- `info` rendered the same amber as `warning` in the shots, so open does not use it.
+-- Status dot/word tones: open/waiting muted, working accent, needs_you warning, done success.
 local STATUS_TONE: { [string]: string } = {
 	open = "muted",
 	working = "accent",
-	waiting = "warning",
+	waiting = "muted",
+	needs_you = "warning",
 	done = "success",
 	dismissed = "muted",
 }
@@ -70,6 +81,7 @@ local PHASE_TONE: { [string]: string } = {
 	asking = "warning",
 	idle = "muted",
 	gone = "error",
+	error = "error",
 	unknown = "muted",
 }
 local PILL_TONE: { [string]: string } = {
@@ -529,7 +541,7 @@ end
 if not IDLE_HOST then
 	tern.chrome.widget("board", {
 		name = "Board",
-		description = "Active and waiting cards",
+		description = "Cards that need you and active cards",
 		icon = "kanban",
 		styles = { "text" },
 		render = function(_pane)
@@ -717,10 +729,32 @@ local function ownerOptions(snap: model.Snapshot): { { value: string, label: str
 	return options
 end
 
-local function scopeOptions(): { { value: string, label: string } }
+local function hasNeedsYou(snap: model.Snapshot?): boolean
+	if snap == nil then
+		return false
+	end
+	local caps = (snap :: model.Snapshot).board.caps
+	return type(caps) == "table" and caps.needsYou == true
+end
+
+local function statusesFor(snap: model.Snapshot?): { string }
+	return if hasNeedsYou(snap) then STATUSES else STATUSES_V3
+end
+
+local function scopesFor(snap: model.Snapshot?): { string }
+	return if hasNeedsYou(snap) then SCOPES else SCOPES_V3
+end
+
+local function statusLabel(s: string): string
+	return STATUS_LABELS[s] or cap(s)
+end
+
+local function scopeOptions(snap: model.Snapshot): { { value: string, label: string } }
+	local scopes = scopesFor(snap)
 	local options: { { value: string, label: string } } = {}
-	for i = 1, #SCOPES do
-		options[i] = { value = SCOPES[i], label = cap(SCOPES[i]) }
+	for i = 1, #scopes do
+		local v = scopes[i]
+		options[i] = { value = v, label = statusLabel(v) }
 	end
 	return options
 end
@@ -766,7 +800,7 @@ local function tabsRow(state: BlockState, snap: model.Snapshot?): Node
 	if snap ~= nil then
 		local s = snap :: model.Snapshot
 		local c = s.counts
-		active = c.open + c.working + c.waiting
+		active = c.open + c.working + c.waiting + (c.needs_you or 0)
 		mon = #s.monitors.agents + #s.monitors.prs + #s.monitors.crons
 		on, total = model.onlineCounts(s.bots)
 	end
@@ -807,6 +841,10 @@ local function emptyText(state: BlockState, snap: model.Snapshot): string
 	end
 	if #model.visible(snap.cards, state.kind :: (model.Kind | "all"), state.scope :: model.Scope, "any" :: model.Owner) > 0 then
 		return "No matching cards"
+	end
+	if state.scope == "needs_you" then
+		local kindWord = if state.kind == "all" then "" else state.kind .. " "
+		return "No " .. kindWord .. "cards need you"
 	end
 	local scopeWord = if state.scope == "all" then "" else state.scope .. " "
 	local kindWord = if state.kind == "all" then "" else state.kind .. " "
@@ -864,7 +902,7 @@ local function cardsToolbar(state: BlockState, snap: model.Snapshot): Node
 		key = "scope",
 		variant = "quiet",
 		value = state.scope,
-		options = scopeOptions(),
+		options = scopeOptions(snap),
 	})
 	local ownerSel = ui.node("select", {
 		key = "owner",
@@ -893,6 +931,7 @@ local function cardsView(state: BlockState, snap: model.Snapshot): Node
 	for i = 1, #cards do
 		local c = cards[i]
 		local stTone = STATUS_TONE[c.status] or "muted"
+		local stWord = if c.status == "needs_you" then "needs you" else c.status
 		local dotSpan: any = ui.span("\u{25CF} ", stTone)
 		if c.status == "working" then
 			dotSpan.fx = "pulse"
@@ -901,10 +940,10 @@ local function cardsView(state: BlockState, snap: model.Snapshot): Node
 			key = tostring(c.id),
 			label = "#" .. c.id .. " " .. c.title,
 			detail = cardDetail(c),
-			value = { dotSpan, ui.span(c.status, stTone) },
+			value = { dotSpan, ui.span(stWord, stTone) },
 			icon = KIND_ICON[c.kind],
 			tone = KIND_TONE[c.kind],
-			mark = if c.status == "working" then "working" else nil,
+			mark = if c.status == "needs_you" then "needs-you" elseif c.status == "working" then "working" else nil,
 		})
 	end
 	local listProps: { [string]: any } = {
@@ -1120,8 +1159,7 @@ end
 
 -- Drawer -----------------------------------------------------------------------
 
-local function statusButton(state: BlockState, card: model.Card, i: number): Node
-	local s = STATUSES[i]
+local function statusButton(state: BlockState, card: model.Card, i: number, s: string): Node
 	local props: { [string]: any } = {
 		key = s,
 		size = "sm",
@@ -1136,15 +1174,15 @@ local function statusButton(state: BlockState, card: model.Card, i: number): Nod
 		else
 			props.disabled = "Busy"
 		end
-		elseif card.status == s then
-			props.disabled = "Current status"
-		else
-			local blocked = mutationDisabled()
-			if blocked ~= nil then
-				props.disabled = blocked
-			end
+	elseif card.status == s then
+		props.disabled = "Current status"
+	else
+		local blocked = mutationDisabled()
+		if blocked ~= nil then
+			props.disabled = blocked
 		end
-	return ui.button(cap(s), props)
+	end
+	return ui.button(statusLabel(s), props)
 end
 
 local function dismissButton(state: BlockState, snap: model.Snapshot, card: model.Card): Node
@@ -1178,7 +1216,7 @@ local function liveStrip(card: model.Card): Node?
 			tone = "success"
 		elseif a.phase == "asking" then
 			tone = "warning"
-		elseif a.phase == "gone" then
+		elseif a.phase == "gone" or a.phase == "error" then
 			tone = "error"
 		end
 		local phaseTone = PHASE_TONE[a.phase] or "muted"
@@ -1314,9 +1352,10 @@ end
 -- composer in the foot. The ✕ button is the `end` child; a press outside closes.
 local function drawerView(state: BlockState, snap: model.Snapshot, card: model.Card): Node
 	local body: { Node } = {}
+	local statuses = statusesFor(snap)
 	local statusBtns: { Node } = {}
-	for i = 1, #STATUSES do
-		statusBtns[i] = statusButton(state, card, i)
+	for i = 1, #statuses do
+		statusBtns[i] = statusButton(state, card, i, statuses[i])
 	end
 	local actionsRow: { Node } = { ui.node("buttons", { key = "statuses" }, statusBtns) }
 	actionsRow[#actionsRow + 1] = dismissButton(state, snap, card)
@@ -1584,7 +1623,7 @@ local function dockView(state: BlockState, snap: model.Snapshot?): Node
 	else
 		hasRows = hasBoard and #visibleCards(state, snap :: model.Snapshot) > 0
 	end
-	local legend = model.legend(mode, hasBoard, hasRows)
+	local legend = model.legend(mode, hasBoard, hasRows, hasNeedsYou(snap))
 	parts[#parts + 1] = with(ui.text({ ui.span(legend, "muted") }), { key = "keys" })
 	return ui.col(parts)
 end
@@ -2129,6 +2168,9 @@ onSnapshotFor = function(state: BlockState, snap: model.Snapshot?)
 			state.botPending = nil
 		end
 	end
+	if not hasNeedsYou(snap) and state.scope == "needs_you" then
+		state.scope = "active"
+	end
 	refocus(state, snap)
 	refocusBots(state, snap)
 	clampMon(state, snap)
@@ -2357,8 +2399,12 @@ tern.block.define("board", {
 				end
 			elseif name == "j" or name == "k" or name == "f" or name == "s" or name == "o" then
 				return true -- consumed no-ops
-			elseif string.match(name, "^[1-4]$") ~= nil then
-				chooseStatus(state, c, STATUSES[tonumber(name) :: number])
+			elseif string.match(name, "^[1-5]$") ~= nil then
+				local nextStatus = statusesFor(snap)[tonumber(name) :: number]
+				if nextStatus == nil then
+					return false
+				end
+				chooseStatus(state, c, nextStatus)
 			elseif name == "x" then
 				dismissCard(state, c)
 			elseif name == "g" then
@@ -2456,7 +2502,7 @@ tern.block.define("board", {
 			state.kind = cycleValue(KINDS, state.kind, key.shift == true)
 			refocus(state, feed.latest)
 		elseif name == "s" then
-			state.scope = cycleValue(SCOPES, state.scope, key.shift == true)
+			state.scope = cycleValue(scopesFor(snap), state.scope, key.shift == true)
 			refocus(state, feed.latest)
 		elseif name == "o" then
 			local owners: { string } = { "any", "none" }
@@ -2505,7 +2551,7 @@ tern.block.define("board", {
 		elseif (ev.ev == "change" or ev.ev == "select") and id == "main.cards.bar.filters.scope" then
 			clearSticky(state)
 			local v = if type(ev.value) == "string" then ev.value else ev.item
-			if table.find(SCOPES, v) then
+			if table.find(scopesFor(feed.latest), v) then
 				state.scope = v
 				refocus(state, feed.latest)
 			end

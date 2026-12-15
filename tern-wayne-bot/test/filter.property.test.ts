@@ -10,10 +10,10 @@ import { LuauState } from "luau-web";
 import { readFileSync } from "fs";
 import { join } from "path";
 
-type Status = "open" | "working" | "waiting" | "done" | "dismissed";
+type Status = "open" | "working" | "waiting" | "needs_you" | "done" | "dismissed";
 type Kind = "work" | "decision" | "alert" | "review" | "routine";
 type Kinds = Kind | "all";
-type Scope = "active" | "open" | "working" | "waiting" | "done" | "dismissed" | "all";
+type Scope = "active" | "needs_you" | "open" | "working" | "waiting" | "done" | "dismissed" | "all";
 type Owner = "any" | "none" | string;
 interface Card {
 	id: number;
@@ -79,7 +79,11 @@ function refVisible(cards: Card[], kind: Kinds, scope: Scope, owner: Owner): Car
 	return cards.filter((c) => {
 		const kindOk = kind === "all" || c.kind === kind;
 		const scopeOk =
-			scope === "all" ? true : scope === "active" ? ["open", "working", "waiting"].includes(c.status) : c.status === scope;
+			scope === "all"
+				? true
+				: scope === "active"
+					? ["open", "working", "waiting", "needs_you"].includes(c.status)
+					: c.status === scope;
 		if (!kindOk || !scopeOk) return false;
 		if (owner === "any") return true;
 		if (owner === "none") return c.owner === null;
@@ -91,11 +95,11 @@ const slugArb = fc.constantFrom("atlas", "devkit", "scout", "zed");
 const cardArb = fc.record({
 	id: fc.nat({ max: 100000 }),
 	kind: fc.constantFrom<Kind>(...KINDS),
-	status: fc.constantFrom<Status>("open", "working", "waiting", "done", "dismissed"),
+	status: fc.constantFrom<Status>("open", "working", "waiting", "needs_you", "done", "dismissed"),
 	owner: fc.option(slugArb, { nil: null }),
 });
 const kindArb = fc.constantFrom<Kinds>("all", ...KINDS);
-const scopeArb = fc.constantFrom<Scope>("active", "open", "working", "waiting", "done", "dismissed", "all");
+const scopeArb = fc.constantFrom<Scope>("active", "needs_you", "open", "working", "waiting", "done", "dismissed", "all");
 const ownerArb = fc.oneof(fc.constant<Owner>("any"), fc.constant<Owner>("none"), slugArb);
 
 test("model.visible matches the reference for every kind, scope and owner", async () => {
@@ -250,7 +254,7 @@ interface SortCard {
 }
 
 const SORT_KEYS: SortKey[] = ["updated", "created", "status", "kind", "id"];
-const STATUS_RANK: Record<Status, number> = { waiting: 1, working: 2, open: 3, done: 4, dismissed: 5 };
+const STATUS_RANK: Record<Status, number> = { needs_you: 1, working: 2, open: 3, waiting: 4, done: 5, dismissed: 6 };
 const KIND_RANK: Record<Kind, number> = { alert: 1, decision: 2, review: 3, work: 4, routine: 5 };
 
 const isoArb = fc.constantFrom(
@@ -263,7 +267,7 @@ const isoArb = fc.constantFrom(
 const sortCardArb = fc.record({
 	id: fc.integer({ min: 1, max: 10 }),
 	kind: fc.constantFrom<Kind>(...KINDS),
-	status: fc.constantFrom<Status>("open", "working", "waiting", "done", "dismissed"),
+	status: fc.constantFrom<Status>("open", "working", "waiting", "needs_you", "done", "dismissed"),
 	createdAt: isoArb,
 	updatedAt: isoArb,
 });
@@ -298,6 +302,9 @@ function cmpTie(a: SortCard, b: SortCard): number {
 
 function refSortCards(cards: SortCard[], key: SortKey): SortCard[] {
 	return [...cards].sort((a, b) => {
+		const aNeed = a.status === "needs_you";
+		const bNeed = b.status === "needs_you";
+		if (aNeed !== bNeed) return aNeed ? -1 : 1;
 		if (key === "created") {
 			if (a.createdAt !== b.createdAt) return a.createdAt > b.createdAt ? -1 : 1;
 			return cmpTie(a, b);

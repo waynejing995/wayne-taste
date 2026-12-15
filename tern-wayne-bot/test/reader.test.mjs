@@ -14,7 +14,7 @@ const V1_STATUSES = ["open", "working", "waiting", "done"];
 const V2_STATUSES = [...V1_STATUSES, "dismissed"];
 const PR_LIVE = ["pr_state", "ci_state", "review_verdict", "head_sha", "synced_at"];
 
-// A fixture board: `cfg` picks the v2 columns, the dismissed CHECK and the pr live columns; `omit` drops tables.
+// A fixture board: `cfg` picks the v2/v4 columns, the dismissed/needs_you CHECK and the pr live columns; `omit` drops tables.
 function createBoard(dir, cfg = {}) {
 	fs.mkdirSync(dir, { recursive: true });
 	const dbPath = path.join(dir, "wayne-bot.sqlite");
@@ -23,7 +23,8 @@ function createBoard(dir, cfg = {}) {
 	fs.rmSync(`${dbPath}-shm`, { force: true });
 	const db = new DatabaseSync(dbPath);
 	const omit = new Set(cfg.omit ?? []);
-	const statuses = (cfg.dismissed ? V2_STATUSES : V1_STATUSES).map((s) => `'${s}'`).join(", ");
+	const statusList = [...(cfg.dismissed ? V2_STATUSES : V1_STATUSES), ...(cfg.needsYou ? ["needs_you"] : [])];
+	const statuses = statusList.map((s) => `'${s}'`).join(", ");
 	const cardCols = [
 		"id INTEGER PRIMARY KEY AUTOINCREMENT",
 		"title TEXT NOT NULL",
@@ -98,7 +99,7 @@ function localStamp(date) {
 	return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
 }
 
-const NO_CAPS = { kind: false, dismissed: false, agentName: false, prRef: false, prLive: false, sourceKey: false };
+const NO_CAPS = { kind: false, dismissed: false, needsYou: false, agentName: false, prRef: false, prLive: false, sourceKey: false };
 
 test("U1: a v1 database reads as v2 with every capability false, kind work, and no comments key", () => {
 	const sb = makeSandbox();
@@ -121,19 +122,25 @@ test("U1: a v1 database reads as v2 with every capability false, kind work, and 
 	}
 });
 
-test("U2: a v3 database reports all six capabilities true", () => {
+test("U2: a v3 database reports needsYou false and all other capabilities true; v4 reports all true", () => {
 	const sb = makeSandbox();
 	try {
 		createBoard(sb.botsDir, { userVersion: 3, kind: true, agentName: true, prRef: true, dismissed: true, prLive: true, sourceKey: true });
-		const snap = snapshotOf(sb.botsDir);
-		assert.equal(snap.board.schema, 3);
-		assert.deepEqual(snap.board.caps, { kind: true, dismissed: true, agentName: true, prRef: true, prLive: true, sourceKey: true });
+		const snap3 = snapshotOf(sb.botsDir);
+		assert.equal(snap3.board.schema, 3);
+		assert.deepEqual(snap3.board.caps, { kind: true, dismissed: true, needsYou: false, agentName: true, prRef: true, prLive: true, sourceKey: true });
+
+		createBoard(sb.botsDir, { userVersion: 4, kind: true, agentName: true, prRef: true, dismissed: true, needsYou: true, prLive: true, sourceKey: true });
+		const snap4 = snapshotOf(sb.botsDir);
+		assert.equal(snap4.board.schema, 4);
+		assert.deepEqual(snap4.board.caps, { kind: true, dismissed: true, needsYou: true, agentName: true, prRef: true, prLive: true, sourceKey: true });
+		assert.equal(snap4.counts.needs_you, 0);
 	} finally {
 		sb.cleanup();
 	}
 });
 
-test("U3: missing tables read as empty lists with exit 0; user_version 3 warns nothing, user_version 4 warns naming v4", () => {
+test("U3: missing tables read as empty lists with exit 0; user_version 3 and 4 warn nothing, user_version 5 warns naming v5", () => {
 	const sb = makeSandbox();
 	try {
 		createBoard(sb.botsDir, { userVersion: 2, omit: ["agent_watches", "cursors", "schedule_state", "board_events"] });
@@ -146,15 +153,21 @@ test("U3: missing tables read as empty lists with exit 0; user_version 3 warns n
 		assert.equal(snap.warnings.length, 0);
 
 		createBoard(sb.botsDir, { userVersion: 3, kind: true, dismissed: true });
-		const current = snapshotOf(sb.botsDir);
-		assert.equal(current.board.state, "ok");
-		assert.equal(current.board.schema, 3);
-		assert.equal(current.warnings.length, 0);
+		const current3 = snapshotOf(sb.botsDir);
+		assert.equal(current3.board.state, "ok");
+		assert.equal(current3.board.schema, 3);
+		assert.equal(current3.warnings.length, 0);
 
-		createBoard(sb.botsDir, { userVersion: 4, kind: true, dismissed: true });
+		createBoard(sb.botsDir, { userVersion: 4, kind: true, dismissed: true, needsYou: true });
+		const current4 = snapshotOf(sb.botsDir);
+		assert.equal(current4.board.state, "ok");
+		assert.equal(current4.board.schema, 4);
+		assert.equal(current4.warnings.length, 0);
+
+		createBoard(sb.botsDir, { userVersion: 5, kind: true, dismissed: true, needsYou: true });
 		const newer = snapshotOf(sb.botsDir);
 		assert.equal(newer.board.state, "ok");
-		assert.equal(newer.warnings.filter((w) => w.scope === "board" && w.text.includes("v4")).length, 1);
+		assert.equal(newer.warnings.filter((w) => w.scope === "board" && w.text.includes("v5")).length, 1);
 	} finally {
 		sb.cleanup();
 	}
@@ -168,9 +181,10 @@ test("U4: capabilities match the columns and CHECK text present, for any subset,
 			agentName: fc.boolean(),
 			prRef: fc.boolean(),
 			dismissed: fc.boolean(),
+			needsYou: fc.boolean(),
 			prLive: fc.boolean(),
 			sourceKey: fc.boolean(),
-			userVersion: fc.integer({ min: 1, max: 4 }),
+			userVersion: fc.integer({ min: 1, max: 5 }),
 		});
 		fc.assert(
 			fc.property(flags, (cfg) => {
@@ -182,6 +196,7 @@ test("U4: capabilities match the columns and CHECK text present, for any subset,
 				assert.deepEqual(snap.board.caps, {
 					kind: cfg.kind,
 					dismissed: cfg.dismissed,
+					needsYou: cfg.needsYou,
 					agentName: cfg.agentName,
 					prRef: cfg.prRef,
 					prLive: cfg.prLive,
@@ -653,10 +668,10 @@ test("seeded board: bin/board list order, pending wake, counts, idempotent seed"
 		const snap = runTwbSnapshot(sb.env);
 		assert.equal(snap.v, 2);
 		assert.equal(snap.board.state, "ok");
-		assert.ok(snap.board.schema >= 1 && snap.board.schema <= 3);
+		assert.ok(snap.board.schema >= 1 && snap.board.schema <= 4);
 		const capsAtSchema = snap.board.schema === 1
-			? { kind: false, dismissed: false, agentName: false, prRef: false, prLive: false, sourceKey: false }
-			: { kind: true, dismissed: true, agentName: true, prRef: true, prLive: true, sourceKey: snap.board.schema >= 3 };
+			? { kind: false, dismissed: false, needsYou: false, agentName: false, prRef: false, prLive: false, sourceKey: false }
+			: { kind: true, dismissed: true, needsYou: snap.board.schema >= 4, agentName: true, prRef: true, prLive: true, sourceKey: snap.board.schema >= 3 };
 		assert.deepEqual(snap.board.caps, capsAtSchema);
 		assert.deepEqual(
 			{ open: snap.counts.open, working: snap.counts.working, waiting: snap.counts.waiting, done: snap.counts.done },
@@ -877,7 +892,7 @@ test("L1 bots: role, onlineSince from live child pid, null when offline/exited/d
 		const startMs = Date.parse(atlas.onlineSince);
 		assert.ok(startMs >= beforeMs - 3000 && startMs <= afterMs + 3000, `onlineSince ${atlas.onlineSince} out of range [${beforeMs}, ${afterMs}]`);
 		assert.equal(atlas.lastActivity, null);
-		assert.deepEqual(atlas.cards, { active: 0, waiting: 0 });
+		assert.deepEqual(atlas.cards, { active: 0, needsYou: 0, waiting: 0 });
 		assert.equal(atlas.pendingWakes, 0);
 
 		const scout = bySlug.get("scout");
@@ -913,7 +928,7 @@ test("L1 bots: lastActivity max across cursors, board_events, board_comments; ca
 			fs.writeFileSync(path.join(sb.botsDir, slug, "bot.yaml"), `id: ${slug}\nname: "${name}"\nenabled: true\n${role ? `role: "${role}"\n` : ""}`);
 		}
 
-		const dbPath = createBoard(sb.botsDir, { userVersion: 2, kind: true, agentName: true, prRef: true, dismissed: true, prLive: true });
+		const dbPath = createBoard(sb.botsDir, { userVersion: 4, kind: true, agentName: true, prRef: true, dismissed: true, needsYou: true, prLive: true });
 		const cursorLocalDate = new Date("2026-12-09T14:00:00.000Z");
 		const cursorLocalStr = localStamp(cursorLocalDate);
 
@@ -924,6 +939,7 @@ test("L1 bots: lastActivity max across cursors, board_events, board_comments; ca
 			const c1 = insert(db, "board_cards", card({ title: "a-open", status: "open", owner: "atlas" }));
 			const c2 = insert(db, "board_cards", card({ title: "a-work", status: "working", owner: "atlas" }));
 			const c3 = insert(db, "board_cards", card({ title: "a-wait", status: "waiting", owner: "atlas" }));
+			insert(db, "board_cards", card({ title: "a-need", status: "needs_you", owner: "atlas" }));
 			insert(db, "board_cards", card({ title: "a-done", status: "done", owner: "atlas" }));
 			insert(db, "board_cards", card({ title: "a-dismissed", status: "dismissed", owner: "atlas" }));
 			insert(db, "board_cards", card({ title: "unowned", status: "waiting", owner: null }));
@@ -954,20 +970,21 @@ test("L1 bots: lastActivity max across cursors, board_events, board_comments; ca
 		const snap = snapshotOf(sb.botsDir);
 		const bySlug = new Map(snap.bots.map((b) => [b.slug, b]));
 
+		assert.equal(snap.counts.needs_you, 1);
 		assert.equal(bySlug.get("atlas").lastActivity, cursorLocalDate.toISOString());
-		assert.deepEqual(bySlug.get("atlas").cards, { active: 3, waiting: 1 });
+		assert.deepEqual(bySlug.get("atlas").cards, { active: 4, needsYou: 1, waiting: 1 });
 		assert.equal(bySlug.get("atlas").pendingWakes, 2);
 
 		assert.equal(bySlug.get("devkit").lastActivity, "2026-12-09T15:00:00.000Z");
-		assert.deepEqual(bySlug.get("devkit").cards, { active: 2, waiting: 2 });
+		assert.deepEqual(bySlug.get("devkit").cards, { active: 2, needsYou: 0, waiting: 2 });
 		assert.equal(bySlug.get("devkit").pendingWakes, 1);
 
 		assert.equal(bySlug.get("scout").lastActivity, "2026-12-09T16:00:00.000Z");
-		assert.deepEqual(bySlug.get("scout").cards, { active: 0, waiting: 0 });
+		assert.deepEqual(bySlug.get("scout").cards, { active: 0, needsYou: 0, waiting: 0 });
 		assert.equal(bySlug.get("scout").pendingWakes, 0);
 
 		assert.equal(bySlug.get("idle-bot").lastActivity, null);
-		assert.deepEqual(bySlug.get("idle-bot").cards, { active: 0, waiting: 0 });
+		assert.deepEqual(bySlug.get("idle-bot").cards, { active: 0, needsYou: 0, waiting: 0 });
 		assert.equal(bySlug.get("idle-bot").pendingWakes, 0);
 	} finally {
 		sb.cleanup();
@@ -991,8 +1008,38 @@ test("L1 bots: missing cursors/events/comments/wakes tables default cleanly", ()
 		assert.equal(atlas.role, "main");
 		assert.equal(atlas.onlineSince, null);
 		assert.equal(atlas.lastActivity, null);
-		assert.deepEqual(atlas.cards, { active: 1, waiting: 0 });
+		assert.deepEqual(atlas.cards, { active: 1, needsYou: 0, waiting: 0 });
 		assert.equal(atlas.pendingWakes, 0);
+	} finally {
+		sb.cleanup();
+	}
+});
+
+test("I7: observed idle with error maps to phase word error", () => {
+	const sb = makeSandbox();
+	try {
+		const dbPath = createBoard(sb.botsDir, { userVersion: 4, kind: true, agentName: true, prRef: true, dismissed: true, needsYou: true, prLive: true });
+		withDb(dbPath, (db) => {
+			insert(db, "agent_watches", agentWatch("atlas", "alpha"));
+			insert(db, "agent_watches", agentWatch("atlas", "beta"));
+			insert(db, "cursors", {
+				bot_slug: "atlas",
+				name: "observed",
+				value: JSON.stringify({
+					watches: {
+						alpha: { phase: "idle", error: "provider 500", at: 1765267200000, by: "event" },
+						beta: { phase: "idle", at: 1765267200000, by: "event" },
+					},
+				}),
+				updated_at: TS,
+			});
+			insert(db, "board_cards", card({ title: "errored", status: "needs_you", agent_name: "alpha" }));
+			insert(db, "board_cards", card({ title: "ok", status: "open", agent_name: "beta" }));
+		});
+		const snap = snapshotOf(sb.botsDir);
+		assert.equal(snap.cards.find((c) => c.title === "errored").agent.phase, "error");
+		assert.equal(snap.monitors.agents.find((a) => a.name === "alpha").phase, "error");
+		assert.equal(snap.cards.find((c) => c.title === "ok").agent.phase, "idle");
 	} finally {
 		sb.cleanup();
 	}

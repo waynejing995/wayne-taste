@@ -4,14 +4,14 @@
 -- mention marks (U15, U18), jump plans (U16), plus filters, counts and ages (U14).
 local model = require("model")
 
-local CAPS_ALL = { kind = true, dismissed = true, agentName = true, prRef = true, prLive = true }
+local CAPS_ALL = { kind = true, dismissed = true, needsYou = true, agentName = true, prRef = true, prLive = true }
 
 local function makeSnap(over)
 	local s = {
 		v = 2,
 		at = "",
-		board = { path = "/bots/wayne-bot.sqlite", state = "ok", error = nil, schema = 2, caps = CAPS_ALL },
-		counts = { open = 0, working = 0, waiting = 0, done = 0, dismissed = 0, pendingWakes = 0, kinds = {
+		board = { path = "/bots/wayne-bot.sqlite", state = "ok", error = nil, schema = 4, caps = CAPS_ALL },
+		counts = { open = 0, working = 0, waiting = 0, needs_you = 0, done = 0, dismissed = 0, pendingWakes = 0, kinds = {
 			work = 0, decision = 0, alert = 0, review = 0, routine = 0,
 		} },
 		cards = {},
@@ -89,31 +89,63 @@ assert(missing.tone == "muted", "missing board is muted")
 assert(missing.command == "plugin.tern-wayne-bot.toggle", "missing board command")
 
 local activeSnap = makeSnap({
-	counts = { open = 2, working = 2, waiting = 0, done = 4, dismissed = 0, pendingWakes = 0, kinds = {} },
+	counts = { open = 2, working = 2, waiting = 0, needs_you = 0, done = 4, dismissed = 0, pendingWakes = 0, kinds = {} },
 	bots = fourBots,
 })
 local active = model.widget(activeSnap, "live", nil)
 assert(active.text == "4 active · 2/4 bots", "active: " .. active.text)
-assert(active.tone == nil, "active with none waiting or asking has no tone")
+assert(active.tone == nil, "active with none needs_you or unbound asking has no tone")
 
-local waitingSnap = makeSnap({
-	counts = { open = 2, working = 1, waiting = 1, done = 4, dismissed = 0, pendingWakes = 1, kinds = {} },
+-- Waiting alone is muted; bound asking agent is not double-counted as asking.
+local passiveWaitSnap = makeSnap({
+	counts = { open = 2, working = 1, waiting = 1, needs_you = 0, done = 4, dismissed = 0, pendingWakes = 1, kinds = {} },
 	cards = { makeCard({ id = 9, status = "working", agent = agentWith("asking", "atlas") }) },
+	monitors = { agents = { agentWith("asking", "atlas") }, prs = {}, crons = {} },
 	bots = fourBots,
 })
-local waiting = model.widget(waitingSnap, "live", nil)
-assert(waiting.text == "4 active · 1 waiting · 1 asking · 2/4 bots", "waiting and asking: " .. waiting.text)
-assert(waiting.tone == "warn", "waiting or asking is warn")
+local passiveWait = model.widget(passiveWaitSnap, "live", nil)
+assert(passiveWait.text == "4 active · 2/4 bots", "passive waiting + bound asking: " .. passiveWait.text)
+assert(passiveWait.tone == nil, "waiting alone does not warn")
+
+-- needs_you + unbound asking agent warns; bound asking agent does not increment asking.
+local needSnap = makeSnap({
+	counts = { open = 2, working = 1, waiting = 1, needs_you = 2, done = 4, dismissed = 0, pendingWakes = 1, kinds = {} },
+	cards = {
+		makeCard({ id = 9, status = "needs_you", agent = agentWith("asking", "atlas") }),
+		makeCard({ id = 10, status = "done", agent = agentWith("asking", "done-agent") }),
+	},
+	monitors = {
+		agents = {
+			agentWith("asking", "atlas"),
+			agentWith("asking", "unbound-agent"),
+			agentWith("working", "worker-agent"),
+		},
+		prs = {},
+		crons = {},
+	},
+	bots = fourBots,
+})
+local needView = model.widget(needSnap, "live", nil)
+assert(needView.text == "6 active · 2 need you · 1 asking · 2/4 bots", "needs_you and unbound asking: " .. needView.text)
+assert(needView.tone == "warn", "needs_you or unbound asking is warn")
+
+local needOnlySnap = makeSnap({
+	counts = { open = 1, working = 1, waiting = 1, needs_you = 1, done = 0, dismissed = 0, pendingWakes = 0, kinds = {} },
+	bots = fourBots,
+})
+local needOnly = model.widget(needOnlySnap, "live", nil)
+assert(needOnly.text == "4 active · 1 need you · 2/4 bots", "needs_you only: " .. needOnly.text)
+assert(needOnly.tone == "warn", "needs_you is warn")
 
 local zero = model.widget(makeSnap({
-	counts = { open = 0, working = 0, waiting = 0, done = 4, dismissed = 0, pendingWakes = 0, kinds = {} },
+	counts = { open = 0, working = 0, waiting = 0, needs_you = 0, done = 4, dismissed = 0, pendingWakes = 0, kinds = {} },
 	bots = fourBots,
 }), "live", nil)
 assert(zero.text == "0 active · 2/4 bots", "zero active: " .. zero.text)
 assert(zero.tone == nil, "zero active has no tone")
 
 local alertSnap = makeSnap({
-	counts = { open = 1, working = 0, waiting = 0, done = 0, dismissed = 0, pendingWakes = 0, kinds = { alert = 1 } },
+	counts = { open = 1, working = 0, waiting = 0, needs_you = 0, done = 0, dismissed = 0, pendingWakes = 0, kinds = { alert = 1 } },
 	cards = { makeCard({ id = 3, kind = "alert", status = "open" }) },
 	bots = fourBots,
 })
@@ -136,7 +168,7 @@ print("PASS U19 widget pill copy, tone and command")
 -- U19 — hover-card bounds on 500 cards, 50 bots, 500-char titles.
 local bigCards = {}
 for i = 1, 500 do
-	local status = if i % 5 == 0 then "waiting" elseif i % 5 == 1 then "working" elseif i % 5 == 2 then "open" else "done"
+	local status = if i % 5 == 0 then "needs_you" elseif i % 5 == 1 then "working" elseif i % 5 == 2 then "waiting" elseif i % 5 == 3 then "open" else "done"
 	bigCards[i] = makeCard({
 		id = i,
 		title = string.rep("x", 500),
@@ -145,14 +177,14 @@ for i = 1, 500 do
 	})
 end
 local big = makeSnap({
-	counts = { open = 200, working = 100, waiting = 100, done = 100, dismissed = 0, pendingWakes = 3, kinds = {} },
+	counts = { open = 100, working = 100, waiting = 100, needs_you = 100, done = 100, dismissed = 0, pendingWakes = 3, kinds = {} },
 	cards = bigCards,
 	bots = makeBots(50, 20),
 })
 local rows = model.hoverCard(big, "live", nil)
 assert(#rows <= 32, "at most 32 rows: " .. #rows)
 assert(rows[1].label == nil, "summary row has no label")
-assert(rows[1].text == "200 open · 100 working · 100 waiting · 100 done", "Cards row: " .. rows[1].text)
+assert(rows[1].text == "100 need you · 100 open · 100 working · 100 waiting · 100 done", "Cards row: " .. rows[1].text)
 assert(rows[1].actions ~= nil and #rows[1].actions == 1, "Cards row has actions")
 assert(rows[1].actions[1].id == "refresh" and rows[1].actions[1].label == "Refresh", "Cards row Refresh action")
 assert(rows[2].label == "Wakes" and rows[2].text == "3 pending", "Wakes row: " .. tostring(rows[2].label))
@@ -170,7 +202,7 @@ for i = 1, #rows do
 	end
 end
 assert(cardRows == 8, "at most 8 card rows: " .. cardRows)
-assert(string.sub(rows[3].text, 1, 3) == "#5 ", "card row text starts with the id: " .. rows[3].text)
+assert(string.sub(rows[3].text, 1, 15) == "#5 needs you ·", "first hover card row is needs_you: " .. rows[3].text)
 assert(string.sub(rows[3].text, -3) == "…", "long title truncated with ellipsis")
 
 local noBoard = model.hoverCard(makeSnap({
@@ -352,7 +384,8 @@ local legends = {
 	{ model.legend("list", true, true), "↑↓ select · Enter open · f kind · s scope · o owner", "list with rows" },
 	{ model.legend("list", true, false), "f kind · s scope · o owner · Tab tabs · r refresh", "list without rows" },
 	{ model.legend("list", false, false), "Tab tabs · r refresh", "list without board" },
-	{ model.legend("drawer", true, true), "Esc close · 1-4 status · x dismiss · g jump · c comment", "drawer" },
+	{ model.legend("drawer", true, true), "Esc close · 1-5 status · x dismiss · g jump · c comment", "drawer" },
+	{ model.legend("drawer", true, true, false), "Esc close · 1-4 status · x dismiss · g jump · c comment", "drawer v3" },
 	{ model.legend("composer", true, true), "Enter send · Esc close", "composer" },
 	{ model.legend("monitors", true, true), "1-3 tab · ↑↓ select · Enter open", "monitors" },
 	{ model.legend("bots", true, true), "↑↓ select · n new · e edit · d toggle · g jump", "bots with rows" },
@@ -415,17 +448,19 @@ local cards = {
 	makeCard({ id = 3, kind = "alert", status = "done", owner = "scout" }),
 	makeCard({ id = 4, kind = "work", status = "working", owner = "atlas" }),
 	makeCard({ id = 5, kind = "review", status = "dismissed", owner = "atlas" }),
+	makeCard({ id = 6, kind = "decision", status = "needs_you", owner = "atlas" }),
 }
-assert(#model.visible(cards, "all", "active", "any") == 3, "active excludes done and dismissed")
-assert(#model.visible(cards, "all", "all", "any") == 5, "scope all keeps everything")
+assert(#model.visible(cards, "all", "active", "any") == 4, "active includes needs_you and excludes done/dismissed")
+assert(#model.visible(cards, "all", "needs_you", "any") == 1, "needs_you scope")
+assert(#model.visible(cards, "all", "all", "any") == 6, "scope all keeps everything")
 assert(#model.visible(cards, "all", "done", "any") == 1, "done scope")
 assert(#model.visible(cards, "all", "dismissed", "any") == 1, "dismissed scope")
 assert(#model.visible(cards, "all", "active", "none") == 1, "owner none matches the unowned card")
-assert(#model.visible(cards, "all", "all", "atlas") == 3, "owner slug filter")
+assert(#model.visible(cards, "all", "all", "atlas") == 4, "owner slug filter")
 assert(#model.visible(cards, "work", "all", "any") == 2, "kind filter")
 assert(#model.visible(cards, "decision", "open", "any") == 0, "kind and scope both apply")
 local ordered = model.visible(cards, "all", "all", "any")
-assert(ordered[1].id == 1 and ordered[5].id == 5, "input order preserved")
+assert(ordered[1].id == 1 and ordered[6].id == 6, "input order preserved")
 print("PASS U14 kind, scope and owner filter")
 
 -- U18 — dismiss labels and the dismissed status argv.
@@ -590,18 +625,27 @@ local sc = {
 	makeCard({ id = 3, kind = "decision", status = "working", createdAt = "2026-12-09T02:00:00Z", updatedAt = "2026-12-09T04:00:00Z" }),
 	makeCard({ id = 4, kind = "review", status = "done", createdAt = "2026-12-09T04:00:00Z", updatedAt = "2026-12-09T04:00:00Z" }),
 	makeCard({ id = 5, kind = "work", status = "dismissed", createdAt = "2026-12-09T00:00:00Z", updatedAt = "2026-12-09T01:00:00Z" }),
+	makeCard({ id = 0, kind = "routine", status = "needs_you", createdAt = "2026-12-08T00:00:00Z", updatedAt = "2026-12-08T00:00:00Z" }),
 }
 local byUpd = model.sortCards(sc, "updated")
-assert(byUpd[1].id == 1 and byUpd[2].id == 4 and byUpd[3].id == 3, "updated sort + id desc tie")
+assert(byUpd[1].status == "needs_you" and byUpd[2].id == 1 and byUpd[3].id == 4 and byUpd[4].id == 3, "updated sort pins needs_you + id desc tie")
 assert(sc[1].id == 1 and sc[2].id == 2, "sortCards does not mutate input")
 local byCre = model.sortCards(sc, "created")
-assert(byCre[1].id == 4 and byCre[2].id == 2 and byCre[5].id == 5, "created sort newest first")
+assert(byCre[1].status == "needs_you" and byCre[2].id == 4 and byCre[3].id == 2 and byCre[6].id == 5, "created sort pins needs_you, newest first")
 local bySt = model.sortCards(sc, "status")
-assert(bySt[1].status == "waiting" and bySt[2].status == "working" and bySt[3].status == "open" and bySt[4].status == "done" and bySt[5].status == "dismissed", "status order")
+assert(
+	bySt[1].status == "needs_you"
+		and bySt[2].status == "working"
+		and bySt[3].status == "open"
+		and bySt[4].status == "waiting"
+		and bySt[5].status == "done"
+		and bySt[6].status == "dismissed",
+	"status order"
+)
 local byKi = model.sortCards(sc, "kind")
-assert(byKi[1].kind == "alert" and byKi[2].kind == "decision" and byKi[3].kind == "review" and byKi[4].kind == "work" and byKi[5].kind == "routine", "kind order")
+assert(byKi[1].status == "needs_you" and byKi[2].kind == "alert" and byKi[3].kind == "decision" and byKi[4].kind == "review" and byKi[5].kind == "work" and byKi[6].kind == "routine", "kind order pins needs_you")
 local byId = model.sortCards(sc, "id")
-assert(byId[1].id == 5 and byId[5].id == 1, "id descending")
+assert(byId[1].status == "needs_you" and byId[2].id == 5 and byId[6].id == 1, "id descending pins needs_you")
 -- Stability on equal sort key + tie-breakers:
 local dup1 = makeCard({ id = 7, title = "first", updatedAt = "2026-12-09T05:00:00Z" })
 local dup2 = makeCard({ id = 7, title = "second", updatedAt = "2026-12-09T05:00:00Z" })
@@ -644,12 +688,12 @@ local rFull = model.botRow({
 	presence = "online",
 	onlineSince = "2026-12-09T12:30:00.000Z",
 	lastActivity = "2026-12-09T15:26:00.000Z",
-	cards = { active = 2, waiting = 1 },
+	cards = { active = 2, needsYou = 1, waiting = 1 },
 	pendingWakes = 3,
 }, now)
 assert(rFull.title == "Atlas", "botRow title")
 assert(rFull.meta == "home · up 3h · active 4m ago", "botRow full meta: " .. rFull.meta)
-assert(rFull.counts == "2 active · 1 waiting", "botRow counts: " .. tostring(rFull.counts))
+assert(rFull.counts == "2 active · 1 need you", "botRow counts: " .. tostring(rFull.counts))
 assert(rFull.wakes == 3, "botRow wakes")
 
 local rOffline = model.botRow({
@@ -660,7 +704,7 @@ local rOffline = model.botRow({
 	presence = "offline",
 	onlineSince = nil,
 	lastActivity = nil,
-	cards = { active = 0, waiting = 0 },
+	cards = { active = 0, needsYou = 0, waiting = 0 },
 	pendingWakes = 0,
 }, now)
 assert(rOffline.meta == "offline", "botRow offline omits nulls: " .. rOffline.meta)
@@ -674,10 +718,10 @@ local rActiveNoWait = model.botRow({
 	enabled = true,
 	presence = "online",
 	onlineSince = "2026-12-09T15:29:40.000Z",
-	cards = { active = 1, waiting = 0 },
+	cards = { active = 1, needsYou = 0, waiting = 1 },
 }, now)
 assert(rActiveNoWait.meta == "qa · up <1m", "botRow sub-minute uptime: " .. rActiveNoWait.meta)
-assert(rActiveNoWait.counts == "1 active", "botRow active without waiting: " .. tostring(rActiveNoWait.counts))
+assert(rActiveNoWait.counts == "1 active", "botRow active without needs_you: " .. tostring(rActiveNoWait.counts))
 
 local panes = {
 	{ pane = 10, cwd = "/bots/atlaso" },

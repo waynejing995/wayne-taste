@@ -5,9 +5,9 @@
 
 local model = {}
 
-export type Status = "open" | "working" | "waiting" | "done" | "dismissed"
+export type Status = "open" | "working" | "waiting" | "needs_you" | "done" | "dismissed"
 export type Kind = "work" | "decision" | "alert" | "review" | "routine"
-export type Scope = "active" | "open" | "working" | "waiting" | "done" | "dismissed" | "all"
+export type Scope = "active" | "needs_you" | "open" | "working" | "waiting" | "done" | "dismissed" | "all"
 export type Owner = "any" | "none" | string
 
 export type Agent = {
@@ -95,7 +95,7 @@ export type Bot = {
 	peer: { pid: number, sessionId: string, cwd: string, updatedAt: string }?,
 	onlineSince: string?,
 	lastActivity: string?,
-	cards: { active: number, waiting: number }?,
+	cards: { active: number, needsYou: number?, waiting: number? }?,
 	pendingWakes: number?,
 }
 
@@ -120,12 +120,13 @@ export type Snapshot = {
 		state: string,
 		error: string?,
 		schema: number?,
-		caps: { kind: boolean, dismissed: boolean, agentName: boolean, prRef: boolean, prLive: boolean },
+		caps: { kind: boolean, dismissed: boolean, needsYou: boolean?, agentName: boolean, prRef: boolean, prLive: boolean },
 	},
 	counts: {
 		open: number,
 		working: number,
 		waiting: number,
+		needs_you: number?,
 		done: number,
 		dismissed: number,
 		pendingWakes: number,
@@ -168,10 +169,10 @@ local MAX_TEXT = 200
 local MAX_CARD_ROWS = 8
 local PAGE_SIZE = 20
 
-local ACTIVE: { [string]: boolean } = { open = true, working = true, waiting = true }
+local ACTIVE: { [string]: boolean } = { open = true, working = true, waiting = true, needs_you = true }
 
 -- Cards passing the kind, scope and owner filters, in the input order. Scope `active` is
--- open, working and waiting; `dismissed` and `done` keep only their status. Owner `none`
+-- open, working, waiting and needs_you; `dismissed` and `done` keep only their status. Owner `none`
 -- matches cards without an owner.
 function model.visible(cards: { Card }, kind: Kind | "all", scope: Scope, owner: Owner): { Card }
 	local out: { Card } = {}
@@ -229,16 +230,26 @@ function model.widget(snap: Snapshot?, health: string, err: string?): WidgetView
 	end
 
 	local c = snap.counts
-	local active = c.open + c.working + c.waiting
+	local needsYou = c.needs_you or 0
+	local active = c.open + c.working + c.waiting + needsYou
+	local boundLive: { [string]: boolean } = {}
 	local asking = 0
 	local alert = false
 	for i = 1, #snap.cards do
 		local card = snap.cards[i]
-		if card.agent ~= nil and card.agent.phase == "asking" then
-			asking += 1
-		end
 		if card.kind == "alert" and ACTIVE[card.status] == true then
 			alert = true
+		end
+		if card.agent ~= nil and ACTIVE[card.status] == true then
+			boundLive[card.agent.bot .. "\0" .. card.agent.name] = true
+		end
+	end
+	if snap.monitors ~= nil and snap.monitors.agents ~= nil then
+		for i = 1, #snap.monitors.agents do
+			local a = snap.monitors.agents[i]
+			if a.phase == "asking" and not boundLive[a.bot .. "\0" .. a.name] then
+				asking += 1
+			end
 		end
 	end
 	local on, total = model.onlineCounts(snap.bots)
@@ -256,8 +267,8 @@ function model.widget(snap: Snapshot?, health: string, err: string?): WidgetView
 	end
 
 	local parts: { string } = { `{active} active` }
-	if c.waiting > 0 then
-		parts[#parts + 1] = `{c.waiting} waiting`
+	if needsYou > 0 then
+		parts[#parts + 1] = `{needsYou} need you`
 	end
 	if asking > 0 then
 		parts[#parts + 1] = `{asking} asking`
@@ -267,7 +278,7 @@ function model.widget(snap: Snapshot?, health: string, err: string?): WidgetView
 	local tone: string? = nil
 	if alert then
 		tone = "error"
-	elseif c.waiting > 0 or asking > 0 then
+	elseif needsYou > 0 or asking > 0 then
 		tone = "warn"
 	end
 	return { text = table.concat(parts, " · "), tone = tone, command = WIDGET_COMMAND }
@@ -302,16 +313,17 @@ function model.hoverCard(snap: Snapshot?, health: string, err: string?): { Widge
 		}
 	else
 		local c = snap.counts
+		local needsYou = c.needs_you or 0
 		rows[#rows + 1] = {
 			id = "cards",
-			text = `{c.open} open · {c.working} working · {c.waiting} waiting · {c.done} done`,
+			text = `{needsYou} need you · {c.open} open · {c.working} working · {c.waiting} waiting · {c.done} done`,
 			actions = { { id = "refresh", label = "Refresh" } },
 		}
 		if c.pendingWakes > 0 then
 			rows[#rows + 1] = { id = "wakes", label = "Wakes", text = `{c.pendingWakes} pending` }
 		end
 
-		-- Up to 8 card rows: waiting cards first, then alert, then working ones; a card
+		-- Up to 8 card rows: needs_you cards first, then alert, then working ones; a card
 		-- appears once.
 		local shown = 0
 		local picked: { [number]: boolean } = {}
@@ -323,7 +335,7 @@ function model.hoverCard(snap: Snapshot?, health: string, err: string?): { Widge
 				local card = snap.cards[i]
 				local wanted: boolean
 				if pass == 1 then
-					wanted = card.status == "waiting"
+					wanted = card.status == "needs_you"
 				elseif pass == 2 then
 					wanted = card.kind == "alert" and ACTIVE[card.status] == true
 				else
@@ -332,7 +344,8 @@ function model.hoverCard(snap: Snapshot?, health: string, err: string?): { Widge
 				if wanted and not picked[i] then
 					picked[i] = true
 					shown += 1
-					local text = `#{card.id} {card.status} · {card.title}`
+					local st = if card.status == "needs_you" then "needs you" else card.status
+					local text = `#{card.id} {st} · {card.title}`
 					if card.owner ~= nil then
 						text ..= ` · @{card.owner}`
 					end
@@ -519,9 +532,10 @@ end
 
 -- The dock's key legend for a mode, at most five keys. A notice replaces it; the model
 -- does not know about notices.
-function model.legend(mode: string, hasBoard: boolean, hasRows: boolean): string
+function model.legend(mode: string, hasBoard: boolean, hasRows: boolean, hasNeedsYou: boolean?): string
 	if mode == "drawer" then
-		return "Esc close · 1-4 status · x dismiss · g jump · c comment"
+		local range = if hasNeedsYou == false then "1-4" else "1-5"
+		return `Esc close · {range} status · x dismiss · g jump · c comment`
 	elseif mode == "composer" then
 		return "Enter send · Esc close"
 	elseif mode == "botconfirm" then
@@ -841,11 +855,12 @@ end
 model.SORTS = { "updated", "created", "status", "kind", "id" }
 
 local SORT_STATUS_RANK: { [string]: number } = {
-	waiting = 1,
+	needs_you = 1,
 	working = 2,
 	open = 3,
-	done = 4,
-	dismissed = 5,
+	waiting = 4,
+	done = 5,
+	dismissed = 6,
 }
 
 local SORT_KIND_RANK: { [string]: number } = {
@@ -856,9 +871,10 @@ local SORT_KIND_RANK: { [string]: number } = {
 	routine = 5,
 }
 
--- Stable card sort. `updated`/`created` newest first; `status` waiting, working, open,
--- done, dismissed; `kind` alert, decision, review, work, routine; `id` descending; ties
--- by updatedAt desc then id desc, then original input order.
+-- Stable card sort. `needs_you` is pinned first under every sort key; `updated`/`created`
+-- newest first; `status` needs_you, working, open, waiting, done, dismissed; `kind`
+-- alert, decision, review, work, routine; `id` descending; ties by updatedAt desc then
+-- id desc, then original input order.
 function model.sortCards(cards: { Card }, key: SortKey | string): { Card }
 	local indexed: { { card: Card, idx: number } } = {}
 	for i = 1, #cards do
@@ -878,6 +894,11 @@ function model.sortCards(cards: { Card }, key: SortKey | string): { Card }
 	end
 
 	table.sort(indexed, function(a, b): boolean
+		local aNeed = a.card.status == "needs_you"
+		local bNeed = b.card.status == "needs_you"
+		if aNeed ~= bNeed then
+			return aNeed
+		end
 		if key == "created" then
 			local ca = a.card.createdAt or ""
 			local cb = b.card.createdAt or ""
@@ -1008,9 +1029,9 @@ function model.botRow(bot: Bot, nowEpoch: number): BotRow
 	local counts: string? = nil
 	if bot.cards ~= nil and (bot.cards.active or 0) > 0 then
 		local active = bot.cards.active
-		local waiting = bot.cards.waiting or 0
-		if waiting > 0 then
-			counts = `{active} active · {waiting} waiting`
+		local needsYou = bot.cards.needsYou or 0
+		if needsYou > 0 then
+			counts = `{active} active · {needsYou} need you`
 		else
 			counts = `{active} active`
 		end

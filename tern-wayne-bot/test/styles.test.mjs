@@ -55,3 +55,10 @@ test("widget pill is pushed to the right end of the bar", () => {
 	assert.match(pill[1], /margin-inline-start:\s*auto/);
 	assert.match(pill[1], /border-radius:\s*999px/);
 });
+
+test("needs-you rows have a 3px warn left edge preserved on hover and selection", () => {
+	const css = fs.readFileSync(path.join(REPO_ROOT, "board.css"), "utf8");
+	assert.match(css, /\[data-mark='needs-you'\]/);
+	assert.match(css, /\.sf-item\.sel\[data-mark='needs-you'\]/);
+	assert.match(css, /border-left:\s*3px solid var\(--warn\)/);
+});
