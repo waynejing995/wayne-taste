@@ -53,6 +53,17 @@ function clip(s: string, max: number): string {
 	return s.length <= max ? s : s.slice(0, max) + "…";
 }
 
+/** The error text of the last assistant message, when it stopped with `stopReason: "error"`. */
+function lastAssistantError(messages: unknown): string | undefined {
+	if (!Array.isArray(messages)) return;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i];
+		if (!msg || typeof msg !== "object" || !("role" in msg) || msg.role !== "assistant") continue;
+		const { stopReason, errorMessage } = msg as Record<string, unknown>;
+		return stopReason === "error" && typeof errorMessage === "string" && errorMessage ? errorMessage : undefined;
+	}
+}
+
 function lastAssistantText(messages: unknown): string | undefined {
 	if (!Array.isArray(messages)) return;
 	for (let i = messages.length - 1; i >= 0; i--) {
@@ -199,10 +210,10 @@ export default function (pi: ExtensionAPI) {
 				kind: ask.kind,
 			};
 		}
-		// Under 4 KiB, so concurrent appends from several sessions do not interleave: shorten text first, then the question.
+		// Under 4 KiB, so concurrent appends from several sessions do not interleave: shorten text, question, then error.
 		let line = JSON.stringify(rec);
-		for (const field of ["text", "question"] as const) {
-			const holder = (field === "text" ? rec : rec.ask) as Record<string, unknown> | undefined;
+		for (const field of ["text", "question", "error"] as const) {
+			const holder = (field === "question" ? rec.ask : rec) as Record<string, unknown> | undefined;
 			while (Buffer.byteLength(line) >= 4096 && typeof holder?.[field] === "string" && holder[field]) {
 				const t = holder[field] as string;
 				const core = t.endsWith("…") ? t.slice(0, -1) : t;
@@ -234,7 +245,10 @@ export default function (pi: ExtensionAPI) {
 		if (result?.status && result.version !== reported) {
 			reported = result.version;
 			emit("result", { text, result });
-		} else emit("idle", { text });
+		} else {
+			const error = lastAssistantError(event?.messages);
+			emit("idle", { text, ...(error ? { error: clip(error, 1500) } : {}) });
+		}
 	}
 
 	/** An agent_start within the hold: the turn goes on (a provider retry, or a new prompt that aborted it). */

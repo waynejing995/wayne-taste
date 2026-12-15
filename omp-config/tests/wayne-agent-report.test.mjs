@@ -410,4 +410,22 @@ await check("14. working says whether a prompt started the turn", async () => {
 	);
 });
 
+await check("U19: a turn that settles on an error carries its error on the idle line; a normal end carries none", async () => {
+	const failing = await load({ watch: "w" });
+	failing.handlers.session_start({}, ui);
+	failing.handlers.agent_start({}, ui);
+	failing.handlers.agent_end({ messages: [{ role: "assistant", stopReason: "error", errorMessage: "503 service unavailable", content: [] }] }, ui);
+	elapse();
+	const [idle] = events(failing.file).filter((e) => e.type === "idle");
+	strictEqual(idle.error, "503 service unavailable");
+
+	const normal = await load({ watch: "w" });
+	normal.handlers.session_start({}, ui);
+	normal.handlers.agent_start({}, ui);
+	normal.handlers.agent_end(said("all good"), ui);
+	elapse();
+	const [plain] = events(normal.file).filter((e) => e.type === "idle");
+	strictEqual("error" in plain, false, "no error field on a normal end");
+});
+
 process.exit(failed === 0 ? 0 : 1);

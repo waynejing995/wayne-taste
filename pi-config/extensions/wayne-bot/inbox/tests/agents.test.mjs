@@ -6,12 +6,15 @@ import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import YAML from "yaml";
 import { AgentTailer } from "../agents.ts";
-import { readAgents, writeAgents } from "../cli/agents.ts";
+import { addAgent, readAgents, writeAgents } from "../cli/agents.ts";
 import { InboxError } from "../cli/ledger.ts";
 import { readObserved, updateObserved } from "../cli/observed.ts";
 import { openStore } from "../cli/store.ts";
 import { getCursor, putCursor } from "../../state/cursors.ts";
+import { openBoard } from "../../state/board.ts";
 import { withWrite } from "../../state/db.ts";
+import { board } from "../../board/cli.ts";
+import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 
 
 let failed = 0;
@@ -90,10 +93,20 @@ function fixture(home, extra = {}) {
 
 async function withFixture(fn, extra) {
 	const savedHome = process.env.HOME;
+	const savedBots = process.env.WAYNE_BOTS_DIR;
+	const savedPeers = process.env.WAYNE_BOT_PEERS_DIR;
 	const home = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-agents-home-"));
 	process.env.HOME = home;
 	const f = fixture(home, extra);
-	try { await fn(f); } finally { if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome; f.close(); fs.rmSync(home, { recursive: true, force: true }); }
+	process.env.WAYNE_BOTS_DIR = path.join(f.dir, "bots");
+	process.env.WAYNE_BOT_PEERS_DIR = path.join(f.dir, "peers");
+	try { await fn(f); } finally {
+		if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+		if (savedBots === undefined) delete process.env.WAYNE_BOTS_DIR; else process.env.WAYNE_BOTS_DIR = savedBots;
+		if (savedPeers === undefined) delete process.env.WAYNE_BOT_PEERS_DIR; else process.env.WAYNE_BOT_PEERS_DIR = savedPeers;
+		f.close();
+		fs.rmSync(home, { recursive: true, force: true });
+	}
 }
 const arg = (row, key) => row[row.indexOf(key) + 1];
 const fields = (row) => row.flatMap((item, index) => item === "--field" ? [row[index + 1]] : []);
@@ -443,7 +456,7 @@ await check("the same RESULT version again is a no-result row, not a second resu
 	f.append(f.event("ended", 3));
 	await f.tailer.poke();
 	deepStrictEqual([...f.rows.keys()], ["agents:one:result:0000000000000001", "agents:one:session:idle:2"], "the same version is seen; the exit is no row");
-	equal(f.observed().one.phase, "idle", "an exit says no phase: only the probe sees that no agent is left in the pane");
+	equal(f.observed().one.phase, "gone", "an exit marks the watch gone; the exit makes no row");
 	f.advance(1000);
 	f.writeRules([f.watched("one", "local", f.since())]);
 	await f.tailer.poke();
@@ -686,5 +699,219 @@ await check("AgentTailer.readEntries reads agent_watches and defaults empty host
 	writeAgents(f.store, [{ name: "one", mux: "tern", pane: "1", host: "", push: true, generation: "one" }]);
 	deepStrictEqual(f.tailer.readEntries().map((entry) => [entry.name, entry.host]), [["one", "local"]]);
 }));
+
+/** The status of the agent card `agent:alfred:<name>` on the board, or undefined when there is none. */
+function agentCardStatus(store, name) {
+	const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+	try {
+		return db?.prepare("SELECT status FROM board_cards WHERE source_key = ?").get(`agent:alfred:${name}`)?.status;
+	} finally {
+		db?.close();
+	}
+}
+
+// U5: the tailer's phase lines move the watch's bound card through the phase projection (RED on 02f0ce2: card stays working)
+await check("U5: working, ask, ask-resolved, idle lines move the bound card working, needs_you, working, waiting", () =>
+	withFixture(async (f) => {
+		makeBot(path.join(f.dir, "bots"), "alfred", { inbox: f.dir });
+		const liveAgent = async () => ({
+			alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_session.jsonl", cwd: "/w", state: "", smtime: Math.floor(Date.now() / 1000),
+			waiting: false, text: "", rmtime: 0, rfile: "", rhash: "", rstatus: "", ropen_text: "", rverified: "", now: Math.floor(Date.now() / 1000), events: 0,
+		});
+		await addAgent(f.store, { name: "one", mux: "tern", pane: "1" }, liveAgent);
+		f.tailer.start();
+		const statuses = [];
+		for (const [seq, type, extra] of [
+			[1, "working", {}],
+			[2, "ask", { ask: { kind: "ask", question: "Choose?" } }],
+			[3, "ask-resolved", {}],
+			[4, "idle", { text: "done" }],
+		]) {
+			f.append(f.event(type, seq, { ts: new Date().toISOString(), ...extra }));
+			await f.tailer.poke();
+			statuses.push(agentCardStatus(f.store, "one"));
+		}
+		deepStrictEqual(statuses, ["working", "needs_you", "working", "waiting"]);
+	}));
+
+/** Starts one live bound watch `one` with its card, through the real CLI add; returns the fixture with the tailer started. */
+async function boundWatch(f) {
+	makeBot(path.join(f.dir, "bots"), "alfred", { inbox: f.dir });
+	const liveAgent = async () => ({
+		alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_session.jsonl", cwd: "/w", state: "", smtime: Math.floor(Date.now() / 1000),
+		waiting: false, text: "", rmtime: 0, rfile: "", rhash: "", rstatus: "", ropen_text: "", rverified: "", now: Math.floor(Date.now() / 1000), events: 0,
+	});
+	await addAgent(f.store, { name: "one", mux: "tern", pane: "1" }, liveAgent);
+	f.tailer.start();
+	return f;
+}
+
+// U6: an idle line with an error makes the card needs_you and the record carries the error; the next working clears both
+await check("U6: idle with error is needs_you and keeps the error; the next working is working with no error", () =>
+	withFixture(async (f) => {
+		await boundWatch(f);
+		f.append(f.event("idle", 1, { ts: new Date().toISOString(), text: "stopped", error: "503 service unavailable" }));
+		await f.tailer.poke();
+		equal(agentCardStatus(f.store, "one"), "needs_you");
+		equal(f.observed().one.error, "503 service unavailable");
+		f.append(f.event("working", 2, { ts: new Date().toISOString() }));
+		await f.tailer.poke();
+		equal(agentCardStatus(f.store, "one"), "working");
+		equal("error" in f.observed().one, false, "a working record has no error");
+	}));
+
+// U20: an ended line marks the watch gone with the newest RESULT status (read through resultOf, injected here); a RESULT done is not gone
+for (const [status, gone] of [["partial", true], ["done", false]]) {
+	await check(`U20: ended after RESULT ${status} ${gone ? "marks" : "does not mark"} the watch gone`, () =>
+		withFixture(async (f) => {
+			await boundWatch(f);
+			f.append(f.event("ended", 1, { ts: new Date().toISOString() }));
+			await f.tailer.poke();
+			equal(agentGone(f.store, "one"), gone, "the gone mark is on the entry");
+			equal(f.observed().one.phase, "gone", "ended sets the phase gone whatever the RESULT");
+		}, { result: async () => ({ version: "v1", status, open: "", file: "", mtime: 0, retro: false }) }));
+}
+
+// U8: a repeated result or started (phase and error unchanged) leaves an explicit working card as working
+await check("U8: a repeated result and a started line leave an explicit working card as working", () =>
+	withFixture(async (f) => {
+		await boundWatch(f);
+		f.append(f.event("idle", 1, { ts: new Date().toISOString(), text: "done" }));
+		await f.tailer.poke();
+		equal(agentCardStatus(f.store, "one"), "waiting");
+		// An explicit working set on the bound card, with the record unchanged.
+		const db = openBoard({ root: f.store.root, busyTimeoutMs: 5000, create: false });
+		db.prepare("UPDATE board_cards SET status = 'working' WHERE source_key = ?").run("agent:alfred:one");
+		db.close();
+		f.append(f.event("started", 2, { ts: new Date().toISOString() }));
+		f.append(f.event("result", 3, { ts: new Date().toISOString(), text: "again", result: { status: "done", path: "/r", version: "v3", retro: false } }));
+		await f.tailer.poke();
+		equal(agentCardStatus(f.store, "one"), "working");
+	}));
+
+/** Whether the watch's entry carries the gone mark `markGone` writes. */
+function agentGone(store, name) {
+	return readAgents(store).find((e) => e.name === name)?.gone !== undefined;
+}
+
+// U9: a projection that throws rolls back its savepoint alone: the cursor commits, the card is unchanged, the failure is logged, and wb board auto sync recovers
+await check("U9: a failing projection commits the cursor, leaves the card, logs the watch, and auto sync projects", () =>
+	withFixture(async (f) => {
+		await boundWatch(f);
+		const db = openBoard({ root: f.store.root, busyTimeoutMs: 5000, create: false });
+		db.exec("CREATE TRIGGER fail_phase_card BEFORE UPDATE OF status ON board_cards BEGIN SELECT RAISE(ABORT, 'card write refused'); END");
+		db.close();
+		const logged = [];
+		const orig = console.error;
+		console.error = (...a) => logged.push(a.map(String).join(" "));
+		try {
+			f.append(f.event("ask", 1, { ts: new Date().toISOString(), ask: { kind: "ask", question: "now?" } }));
+			await f.tailer.poke();
+		} finally {
+			console.error = orig;
+		}
+		equal(f.observed().one.phase, "asking", "the cursor committed the phase");
+		equal(agentCardStatus(f.store, "one"), "working", "the card is unchanged");
+		ok(logged.some((l) => l.includes("wayne-bot: auto card agent-phase one failed")), logged.join("\n"));
+		const db2 = openBoard({ root: f.store.root, busyTimeoutMs: 5000, create: false });
+		db2.exec("DROP TRIGGER fail_phase_card");
+		db2.close();
+		await board(["auto", "sync"]);
+		equal(agentCardStatus(f.store, "one"), "needs_you", "wb board auto sync repairs the card");
+	}));
+
+await check("U9: a failing gone-mark projection commits cursor and gone mark, leaves the card, and auto sync reopens it", () =>
+	withFixture(async (f) => {
+		await boundWatch(f);
+		const db = openBoard({ root: f.store.root, busyTimeoutMs: 5000, create: false });
+		db.exec("CREATE TRIGGER fail_phase_card BEFORE UPDATE OF status ON board_cards BEGIN SELECT RAISE(ABORT, 'card write refused'); END");
+		db.close();
+		const logged = [];
+		const orig = console.error;
+		console.error = (...a) => logged.push(a.map(String).join(" "));
+		try {
+			f.append(f.event("ended", 1, { ts: new Date().toISOString() }));
+			await f.tailer.poke();
+		} finally {
+			console.error = orig;
+		}
+		equal(f.observed().one.phase, "gone", "the cursor committed gone");
+		equal(agentGone(f.store, "one"), true, "the gone mark committed");
+		equal(agentCardStatus(f.store, "one"), "working", "the card is unchanged");
+		ok(logged.some((l) => l.includes("wayne-bot: auto card agent") && l.includes("failed")), logged.join("\n"));
+		const db2 = openBoard({ root: f.store.root, busyTimeoutMs: 5000, create: false });
+		db2.exec("DROP TRIGGER fail_phase_card");
+		db2.close();
+		await board(["auto", "sync"]);
+		equal(agentCardStatus(f.store, "one"), "open", "wb board auto sync repairs the gone card");
+	}));
+
+// U34: a record from an earlier dispatch is stale for the new dispatch; the re-add lifts the card, and the new session's first started + idle/ask line projects it
+for (const [stale, line, want] of [["idle", "idle", "waiting"], ["asking", "ask", "needs_you"]]) {
+	await check(`U34: a stale ${stale} record lifts on re-add, then started + ${line} projects to ${want}`, () =>
+		withFixture(async (f) => {
+			makeBot(path.join(f.dir, "bots"), "alfred", { inbox: f.dir });
+			const liveAgent = async () => ({
+				alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_session.jsonl", cwd: "/w", state: "", smtime: Math.floor(Date.now() / 1000),
+				waiting: false, text: "", rmtime: 0, rfile: "", rhash: "", rstatus: "", ropen_text: "", rverified: "", now: Math.floor(Date.now() / 1000), events: 0,
+			});
+			await addAgent(f.store, { name: "one", mux: "tern", pane: "1" }, liveAgent);
+			// The earlier dispatch's record, older than the re-add's since.
+			await updateObserved(f.store, (state) => {
+				state.watches.one.phase = stale;
+				state.watches.one.at = Date.now() - 60_000;
+			});
+			const card = openBoard({ root: f.store.root, busyTimeoutMs: 5000, create: false });
+			const id = card.prepare("SELECT id FROM board_cards WHERE source_key = ?").get("agent:alfred:one").id;
+			card.close();
+			await addAgent(f.store, { name: "one", mux: "tern", pane: "1", card: id }, liveAgent);
+			equal(agentCardStatus(f.store, "one"), "working", "the re-add lifts the card");
+			f.tailer.start();
+			const extra = line === "ask" ? { ask: { kind: "ask", question: "now?" } } : { text: "done" };
+			f.append(f.event("started", 1, { ts: new Date().toISOString() }));
+			f.append(f.event(line, 2, { ts: new Date().toISOString(), ...extra }));
+			await f.tailer.poke();
+			equal(agentCardStatus(f.store, "one"), want);
+			const eventsBefore = boardEventCount(f.store, id);
+			f.append(f.event(line, 3, { ts: new Date().toISOString(), ...extra }));
+			await f.tailer.poke();
+			equal(boardEventCount(f.store, id), eventsBefore, "replaying the same line adds no board event");
+			equal(agentCardStatus(f.store, "one"), want);
+		}));
+}
+
+function boardEventCount(store, cardId) {
+	const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+	try {
+		return db.prepare("SELECT COUNT(*) AS n FROM board_events WHERE card_id = ?").get(cardId).n;
+	} finally {
+		db.close();
+	}
+}
+
+// U21: an appended line reaches the card through the directory watch, without a tick; a watch failure is logged once and the tick still delivers
+await check("U21: an appended working line projects within 1 s without a tick", () =>
+	withFixture(async (f) => {
+		await boundWatch(f);
+		f.append(f.event("idle", 1, { ts: new Date().toISOString(), text: "done" }));
+		await f.tailer.poke();
+		equal(agentCardStatus(f.store, "one"), "waiting");
+		f.append(f.event("working", 2, { ts: new Date().toISOString() }));
+		const deadline = Date.now() + 1000;
+		while (agentCardStatus(f.store, "one") !== "working") {
+			if (Date.now() > deadline) throw new Error("the line was not applied within 1 s");
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		}
+	}));
+
+await check("U21: a watch failure is logged once and the tick still delivers the line", () =>
+	withFixture(async (f) => {
+		await boundWatch(f);
+		f.tailer["watcher"].emit("error", new Error("watch broken"));
+		f.append(f.event("ask", 1, { ts: new Date().toISOString(), ask: { kind: "ask", question: "now?" } }));
+		await f.tailer.tick();
+		equal(agentCardStatus(f.store, "one"), "needs_you", "the tick delivers the line");
+		equal(f.warnings.filter((l) => l.includes("watch broken")).length, 1, "the failure is logged once");
+	}));
 
 process.exit(failed === 0 ? 0 : 1);

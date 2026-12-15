@@ -22,6 +22,8 @@ import { setRows } from "../cli/ledger.ts";
 import { readObserved, updateObserved } from "../cli/observed.ts";
 import { cardStatus, latestLine, paneLine, phaseOf, probeAgents, resultOf, runProbe, teamsSender } from "../cli/probe.ts";
 import { openStore } from "../cli/store.ts";
+import { openBoard } from "../../state/board.ts";
+import { makeBot } from "../../tests/helpers/bot-fixture.mjs";
 import { readThens } from "../cli/thens.ts";
 import { getCursor, putCursor } from "../../state/cursors.ts";
 import { withRows } from "../../state/rows.ts";
@@ -1692,6 +1694,98 @@ await check("the record of a name that is no longer watched is deleted on the ne
 		deepStrictEqual(Object.keys(f.state().watches), ["beta"]);
 	}),
 );
+
+function probeCardStatus(store, name) {
+	const db = openBoard({ root: store.root, busyTimeoutMs: 5000, create: false });
+	try {
+		return db?.prepare("SELECT status FROM board_cards WHERE source_key = ?").get(`agent:alfred:${name}`)?.status;
+	} finally {
+		db?.close();
+	}
+}
+
+/** One live bound watch driven by the fake probe, with its card. */
+async function boundProbe(f) {
+	makeBot(path.join(f.dir, "bots"), "alfred", { inbox: f.dir });
+	const liveAgent = async () => ({
+		alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", cwd: "/w", state: "", smtime: f.now, waiting: false,
+		text: "", rmtime: 0, rfile: "", rhash: "", rstatus: "", ropen_text: "", rverified: "", now: f.now, events: 0,
+	});
+	if (!fs.existsSync(path.join(f.dir, "rules.yaml"))) fs.writeFileSync(path.join(f.dir, "rules.yaml"), YAML.stringify({ agents: { "*": [{ action: "notify", tag: "agent" }] } }));
+	await addAgent(f.store, { name: "alpha", mux: "tern", pane: "1" }, liveAgent);
+}
+
+// U7: the fake probe's working, asking, working and idle phases move the bound card as the tailer does
+await check("U7: a fake probe working, asking, working and idle gives the same card statuses as the tailer", () =>
+	withFixture(async (f) => {
+		await boundProbe(f);
+		f.now = Math.floor(Date.now() / 1000) + 5;
+		const statuses = [];
+		for (const probe of [
+			(now) => ({ alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", state: "", smtime: now, waiting: false, text: "", rmtime: 0, rstatus: "", now }),
+			(now) => ({ alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", state: "blocked", smtime: now, waiting: false, text: "", rmtime: 0, rstatus: "", now }),
+			(now) => ({ alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", state: "", smtime: now, waiting: false, text: "", rmtime: 0, rstatus: "", now }),
+			(now) => ({ alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", state: "", smtime: now, waiting: true, text: "", rmtime: 0, rstatus: "", now }),
+		]) {
+			f.now += 10;
+			f.behaviour.alpha = probe;
+			await f.run({ noDigest: true });
+			statuses.push(probeCardStatus(f.store, "alpha"));
+		}
+		deepStrictEqual(statuses, ["working", "needs_you", "working", "waiting"]);
+	}));
+
+// U10: the tailer and the probe commit the same turn end as one status and one no-result row (in both orders)
+await check("U10: tailer and probe commit one turn end as one status and one no-result row", () =>
+	withFixture(async (f) => {
+		await boundProbe(f);
+		const base = Math.floor(Date.now() / 1000) + 5;
+		await tail(f, ["working", base], ["idle", base + 10, { text: "round over" }]);
+		f.behaviour.alpha = (now) => ({ alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", state: "", smtime: now, waiting: true, text: "", rmtime: 0, rstatus: "", now });
+		f.now = base + 30;
+		await f.run({ noDigest: true });
+		strictEqual(probeCardStatus(f.store, "alpha"), "waiting");
+		strictEqual(f.reportedKeys("agents:alpha:").filter((k) => k.includes(":idle:")).length, 1, "one no-result row");
+
+		// Reverse order on a second turn: probe commits idle first, then the tailer sees the same turn end.
+		f.behaviour.alpha = (now) => ({ alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", state: "", smtime: now, waiting: false, text: "", rmtime: 0, rstatus: "", now });
+		f.now = base + 50;
+		await f.run({ noDigest: true });
+		strictEqual(probeCardStatus(f.store, "alpha"), "working");
+		f.behaviour.alpha = (now) => ({ alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", state: "", smtime: now, waiting: true, text: "", rmtime: 0, rstatus: "", now });
+		f.now = base + 70;
+		await f.run({ noDigest: true });
+		await tail(f, ["idle", base + 71, { text: "second round over" }]);
+		strictEqual(probeCardStatus(f.store, "alpha"), "waiting");
+		strictEqual(f.reportedKeys("agents:alpha:").filter((k) => k.includes(":idle:")).length, 2, "one no-result row per turn");
+	}));
+
+// U34 (probe half): a stale record from an earlier dispatch; the probe observing the new session's first phase projects the card
+for (const [stale, probe, want] of [
+	["idle", (now) => ({ alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", state: "", smtime: now, waiting: true, text: "", rmtime: 0, rstatus: "", now }), "waiting"],
+	["asking", (now) => ({ alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", state: "blocked", smtime: now, waiting: false, text: "", rmtime: 0, rstatus: "", now }), "needs_you"],
+]) {
+	await check(`U34: a stale ${stale} record projects to ${want} on the probe's first observation`, () =>
+		withFixture(async (f) => {
+			await boundProbe(f);
+			await updateObserved(f.store, (state) => {
+				state.watches.alpha.phase = stale;
+				state.watches.alpha.at = Date.now() - 60_000;
+			});
+			const card = openBoard({ root: f.store.root, busyTimeoutMs: 5000, create: false });
+			const id = card.prepare("SELECT id FROM board_cards WHERE source_key = ?").get("agent:alfred:alpha").id;
+			card.close();
+			await addAgent(f.store, { name: "alpha", mux: "tern", pane: "1", card: id }, async () => ({
+				alive: true, agent: "omp", agent_pid: 17, session: "/s/0001_sess.jsonl", cwd: "/w", state: "", smtime: f.now, waiting: false,
+				text: "", rmtime: 0, rfile: "", rhash: "", rstatus: "", ropen_text: "", rverified: "", now: f.now, events: 0,
+			}));
+			strictEqual(probeCardStatus(f.store, "alpha"), "working", "the re-add lifts the card");
+			f.now = Math.floor(Date.now() / 1000) + 5;
+			f.behaviour.alpha = probe;
+			await f.run({ noDigest: true });
+			strictEqual(probeCardStatus(f.store, "alpha"), want);
+		}));
+}
 
 console.log(failed === 0 ? "all green" : `${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

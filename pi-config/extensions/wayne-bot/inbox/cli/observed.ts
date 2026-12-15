@@ -8,9 +8,14 @@
  */
 import * as fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { getCursor, putCursor } from "../../state/cursors.ts";
+import { projectAgentCard } from "../../state/auto-cards.ts";
+import { withCardSavepoint } from "../../state/board.ts";
+import { getCursor } from "../../state/cursors.ts";
+import { inboxErrors, signalChange, withBotWrite } from "../../state/db.ts";
 import { ensureBotImported } from "../../state/legacy-import.ts";
-import { InboxError } from "./ledger.ts";
+import { markGoneTx } from "../../state/watches.ts";
+import type { SqliteDb } from "./sqlite.ts";
+import { InboxError, stamp } from "./ledger.ts";
 import type { InboxStore } from "./store.ts";
 
 export type Phase = "working" | "asking" | "idle" | "gone";
@@ -50,12 +55,62 @@ export function readObserved(store: InboxStore): ObservedFile {
 	return { ...saved, watches: saved.watches ?? {} };
 }
 
+/** What a change owes the commit: a gone mark of a watch, applied in the commit's transaction. */
+export interface ObservedTx {
+	markGone(name: string, since: string | undefined, resultStatus: string | undefined): void;
+}
+
+/** The fields of a record the card reads, as they were before a change. */
+type Seen = Pick<Observed, "phase" | "error" | "at">;
+
 /**
- * One read-modify-write of the records under their lock. `change` edits the state object in place and may await
- * or record the rows the change owes (no SQLite write transaction is held across `change`); when it throws,
- * nothing is saved, so the same change is seen (and owed) again.
+ * Whether a watch's record changed in the way its card reads: its phase or error changed, or it just became current for
+ * its dispatch (before absent or older than `since`, after at or after it: the freshness rule `projectAgentCard` applies).
  */
-export async function updateObserved<T>(store: InboxStore, change: (state: ObservedFile) => T | Promise<T>): Promise<T> {
+function recordChanged(prev: Seen | undefined, next: Observed, since: string | undefined): boolean {
+	if (prev === undefined || prev.phase !== next.phase || prev.error !== next.error) return true;
+	const sinceMs = since === undefined ? NaN : Date.parse(since);
+	return Number.isFinite(sinceMs) && next.at >= sinceMs && prev.at < sinceMs;
+}
+
+/** The `since` of a watch's entry, read inside the caller's transaction. */
+function sinceOf(db: SqliteDb, bot: string, name: string): string | undefined {
+	const row = db.prepare("SELECT body FROM agent_watches WHERE bot_slug = ? AND name = ?").get(bot, name);
+	return row === undefined ? undefined : (JSON.parse(String(row.body)) as { since?: string }).since;
+}
+
+/**
+ * The one commit of a record change, in one `BEGIN IMMEDIATE`: the cursor, the queued gone marks, and the projection of
+ * every watch whose record changed or was gone-marked. Each projection runs in its own savepoint, so a failed card write
+ * is logged and rolled back alone while the cursor and the gone marks still commit.
+ */
+function commitObserved(store: InboxStore, state: ObservedFile, before: Map<string, Seen>, gone: Array<{ name: string; since: string | undefined; resultStatus: string | undefined }>): void {
+	const bot = store.slug;
+	inboxErrors(() =>
+		withBotWrite(store, (db) => {
+			db.prepare(
+				"INSERT INTO cursors (bot_slug, name, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(bot_slug, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+			).run(bot, "observed", JSON.stringify(state), stamp(new Date(), true));
+			const goneNames = new Set<string>();
+			for (const g of gone) {
+				markGoneTx(db, bot, g.name, g.since, g.resultStatus);
+				goneNames.add(g.name);
+			}
+			for (const [name, watch] of Object.entries(state.watches)) {
+				if (!goneNames.has(name) && !recordChanged(before.get(name), watch, sinceOf(db, bot, name))) continue;
+				withCardSavepoint(db, `agent-phase ${name}`, () => projectAgentCard(db, bot, name, watch));
+			}
+		}),
+	);
+	if (gone.length > 0) signalChange(store);
+}
+
+/**
+ * One read-modify-write of the records under their lock. `change` edits the state object in place and queues the gone
+ * marks it owes through `tx`; it may await, but no SQLite transaction is held across it. When it throws, nothing is
+ * saved, so the same change is seen (and owed) again. A record keeps `error` only while its phase is `idle`.
+ */
+export async function updateObserved<T>(store: InboxStore, change: (state: ObservedFile, tx: ObservedTx) => T | Promise<T>): Promise<T> {
 	ensureBotImported(store);
 	const lock = store.file("cursors", "agents.json.lock");
 	fs.mkdirSync(store.file("cursors"), { recursive: true });
@@ -75,8 +130,11 @@ export async function updateObserved<T>(store: InboxStore, change: (state: Obser
 	}
 	try {
 		const state = readObserved(store);
-		const out = await change(state);
-		putCursor(store, "observed", state);
+		const before = new Map(Object.entries(state.watches).map(([name, w]) => [name, { phase: w.phase, error: w.error, at: w.at }]));
+		const gone: Array<{ name: string; since: string | undefined; resultStatus: string | undefined }> = [];
+		const out = await change(state, { markGone: (name, since, resultStatus) => void gone.push({ name, since, resultStatus }) });
+		for (const watch of Object.values(state.watches)) if (watch.phase !== "idle") delete watch.error;
+		commitObserved(store, state, before, gone);
 		return out;
 	} finally {
 		fs.rmSync(lock, { force: true });

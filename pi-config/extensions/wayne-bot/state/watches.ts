@@ -150,25 +150,28 @@ function readAgentEntry(db: SqliteDb, bot: string, name: string): AgentEntry | u
 }
 
 /**
- * Mark a watched session gone (without RESULT `done`) inside one `withBotChange`: when the stored entry
+ * Mark a watched session gone (without RESULT `done`) inside the caller's transaction: when the stored entry
  * `(name, since)` exists, is not `closing`, has no `gone` mark, and `resultStatus !== "done"`, sets
  * `entry.gone = { at }` in its body, adds `"agent <name> gone without RESULT done"` as `"agent-probe"`,
  * and settles the agent card (gone branch). Otherwise makes no change. Returns the resulting card status.
  */
+export function markGoneTx(db: SqliteDb, slug: string, name: string, since: string | undefined, resultStatus: string | undefined): { status?: CardStatus } {
+	const entry = readAgentEntry(db, slug, name) as (AgentEntry & { gone?: { at: string } | boolean }) | undefined;
+	if (!entry || entry.since !== since || entry.closing || entry.gone || resultStatus === "done") {
+		const card = agentCardFor(db, slug, name);
+		return card ? { status: card.status } : {};
+	}
+	const updated: AgentEntry & { gone: { at: string } } = { ...entry, gone: { at: stamp(new Date(), true) } };
+	db.prepare("UPDATE agent_watches SET body = ? WHERE bot_slug = ? AND name = ?").run(JSON.stringify(updated), slug, name);
+	const target = agentCardFor(db, slug, name);
+	addSystemComment(db, "agent-probe", target?.sourceKey ?? agentKey(slug, name), `agent ${name} gone without RESULT done`);
+	const settled = settleAgentCard(db, slug, name, { entry: updated as AgentEntry });
+	return settled.status !== undefined ? { status: settled.status } : {};
+}
+
+/** `markGoneTx` in its own `withBotChange`: the delivery watchers see the change. */
 export function markGone(store: InboxStore, name: string, since: string | undefined, resultStatus: string | undefined): { status?: CardStatus } {
-	return withBotChange(store, (db) => {
-		const entry = readAgentEntry(db, store.slug, name) as (AgentEntry & { gone?: { at: string } | boolean }) | undefined;
-		if (!entry || entry.since !== since || entry.closing || entry.gone || resultStatus === "done") {
-			const card = agentCardFor(db, store.slug, name);
-			return card ? { status: card.status } : {};
-		}
-		const updated: AgentEntry & { gone: { at: string } } = { ...entry, gone: { at: stamp(new Date(), true) } };
-		db.prepare("UPDATE agent_watches SET body = ? WHERE bot_slug = ? AND name = ?").run(JSON.stringify(updated), store.slug, name);
-		const target = agentCardFor(db, store.slug, name);
-		addSystemComment(db, "agent-probe", target?.sourceKey ?? agentKey(store.slug, name), `agent ${name} gone without RESULT done`);
-		const settled = settleAgentCard(db, store.slug, name, { entry: updated as AgentEntry });
-		return settled.status !== undefined ? { status: settled.status } : {};
-	});
+	return withBotChange(store, (db) => markGoneTx(db, store.slug, name, since, resultStatus));
 }
 
 /** Upserts one agent watch for this bot; `append` moves an existing entry to the end (`ord = MAX + 1`). `card` binds that card to the watch before the card rule runs. */

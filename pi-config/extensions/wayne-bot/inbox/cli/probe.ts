@@ -56,7 +56,6 @@ async function loadDigestSurface() {
 }
 import { runProcess } from "./jobs.ts";
 import { rowsWithKeyPrefix } from "../../state/rows.ts";
-import { markGone } from "../../state/watches.ts";
 import { InboxError, readRulesPath } from "./ledger.ts";
 import { readObserved, updateObserved, type Observed, type Phase } from "./observed.ts";
 import { m365Dir, type InboxStore } from "./store.ts";
@@ -670,7 +669,7 @@ export async function probeAgents(store: InboxStore, o: ProbeOptions): Promise<s
 		try {
 			// The record changes and its rows are written under the record's lock, and the record is saved only when
 			// every row was: a failed row is owed again on the next pass, and the tailer cannot report the same change.
-			const seen = await updateObserved(store, (state) => {
+			const seen = await updateObserved(store, (state, tx) => {
 				const prev = state.watches[a.name];
 				// An event newer than this probe already told what happened since.
 				if (prev && prev.at > p.now * 1000) return { made: [], recorded: false, active: prev.active };
@@ -695,7 +694,7 @@ export async function probeAgents(store: InboxStore, o: ProbeOptions): Promise<s
 					.filter((e) => !(e.event === "ask" && askShown(store, a.name)) && !(e.event === "idle" && turnEndShown(store, a.name, next.active ?? 0)) && !(e.event === "stalled" && stallShown(store, a.name, e.key)));
 				for (const e of owed.filter((event) => event.event !== "idle")) {
 					add(e);
-					if (e.event === "ended") markGone(store, a.name, a.since, p.rstatus);
+					if (e.event === "ended") tx.markGone(a.name, a.since, p.rstatus);
 				}
 				if (!resultNew) for (const e of owed.filter((event) => event.event === "idle")) add(e);
 				state.watches[a.name] = next;

@@ -42,6 +42,8 @@ interface Event {
 	/** WAYNE_AGENT_WATCH of the launch; empty for a pane session nobody named. */
 	name: string;
 	pid: number; session: string; seq: number; type: string; text?: string;
+	/** On `idle`: the settled turn's error text (the reporter's `stopReason === "error"`). */
+	error?: string;
 	sessionFile?: string;
 	cwd?: string;
 	/** Where the session runs now. Absent from an older reporter, and from a session outside any pane. */
@@ -76,7 +78,7 @@ function remoteCommand(offset: number): string {
 }
 
 /** The phase an event puts the session in. `started` keeps the phase unless the session was gone; `hb` (older reporters) and `ended` say none. */
-const PHASE: Record<string, Observed["phase"]> = { working: "working", ask: "asking", "ask-resolved": "working", idle: "idle", result: "idle" };
+const PHASE: Record<string, Observed["phase"]> = { working: "working", ask: "asking", "ask-resolved": "working", idle: "idle", result: "idle", ended: "gone" };
 
 export class AgentTailer {
 	private readonly store: InboxStore;
@@ -97,6 +99,8 @@ export class AgentTailer {
 	private connectedSince = new Map<string, number>();
 	private linkDown = new Map<string, string>();
 	private errors = new Map<string, string>();
+	private watcher: fs.FSWatcher | undefined;
+	private pokeTimer: NodeJS.Timeout | undefined;
 
 	constructor(deps: Deps) {
 		this.deps = deps;
@@ -127,11 +131,39 @@ export class AgentTailer {
 		this.running = true;
 		this.cursor("local");
 		this.connectedSince.set("local", this.now());
+		this.watchEvents();
 		void this.poke();
+	}
+
+	/** The local file's directory: an appended line is read within the debounce, not at the next tick. */
+	private watchEvents(): void {
+		const dir = path.dirname(this.eventsFile);
+		try {
+			fs.mkdirSync(dir, { recursive: true });
+			this.watcher = fs.watch(dir, () => {
+				clearTimeout(this.pokeTimer);
+				this.pokeTimer = setTimeout(() => {
+					this.pokeTimer = undefined;
+					void this.poke();
+				}, 50);
+				this.pokeTimer.unref?.();
+			});
+			this.watcher.on("error", (e) => {
+				this.watcher?.close();
+				this.watcher = undefined;
+				this.fail("watch", e);
+			});
+		} catch (e) {
+			this.fail("watch", e);
+		}
 	}
 
 	stop(): void {
 		this.running = false;
+		clearTimeout(this.pokeTimer);
+		this.pokeTimer = undefined;
+		this.watcher?.close();
+		this.watcher = undefined;
 		for (const stream of this.remotes.values()) {
 			clearTimeout(stream.timer);
 			stream.child?.kill();
@@ -366,6 +398,8 @@ export class AgentTailer {
 		const turnEnd = ev.type === "result" || ev.type === "idle";
 		const readResult = this.deps.result ?? ((entry: Entry) => resultOf(this.store, entry));
 		// Read before the record's lock is taken: it can wait on ssh. Only use a probed retro flag for the same version.
+		// An ended session is marked gone with the status of its newest RESULT, read as the probe reads it.
+		const last = ev.type === "ended" ? await readResult(first) : undefined;
 		let found;
 		if (turnEnd && ev.result?.version) {
 			const eventResult = ev.result;
@@ -373,7 +407,7 @@ export class AgentTailer {
 			found = { version: eventResult.version, status: eventResult.status, open: eventResult.open ?? "", mtime: 0,
 				retro: typeof eventResult.retro === "boolean" ? eventResult.retro : probed?.version === eventResult.version && probed.retro };
 		} else if (turnEnd) found = await readResult(first);
-		await updateObserved(this.store, async (state) => {
+		await updateObserved(this.store, async (state, tx) => {
 			// `inbox agent add` bound the records anew while the RESULT was read: the line is read again.
 			if (this.match(state.watches, ev, host) !== first) throw new Error(`${first.name}: its session changed while seq ${ev.seq} was read`);
 			const entry = first;
@@ -382,6 +416,12 @@ export class AgentTailer {
 			const next: Observed = { ...prev, phase: phase ?? (prev && prev.phase !== "gone" ? prev.phase : "idle"), at, by: "event", active: Math.max(prev?.active ?? 0, Math.floor(at / 1000)) };
 			// Sightings are the probe's count of an ask it has not recorded; an event's ask is recorded at once.
 			delete next.ask;
+			// The error is the settled turn's own: an idle line without one ends the error an earlier idle carried.
+			if (ev.type === "idle" || ev.type === "result") {
+				delete next.error;
+				if (ev.type === "idle" && ev.error) next.error = ev.error;
+			}
+			if (ev.type === "ended") tx.markGone(entry.name, entry.since, last?.status);
 			const same = prev?.agent?.session === ev.session ? prev.agent : undefined;
 			next.agent = { pid: ev.pid, session: ev.session, sessionFile: ev.sessionFile ?? same?.sessionFile ?? "", cwd: ev.cwd ?? same?.cwd ?? "" };
 			// The session runs in another pane of its mux now (resumed there): the watch follows it. The reporter names
