@@ -77,14 +77,14 @@ function buildV2(root) {
 
 const tmp = mkdtempSync(join(tmpdir(), "wayne-bot-migrate-v3-"));
 try {
-	await check("U1: fresh root migrates to user_version 3 with source_key, source_event_key, and board_cards_source_key index", () => {
-		strictEqual(SCHEMA_VERSION, 3);
+	await check("U1: fresh root migrates to user_version 4 with source_key, source_event_key, and board_cards_source_key index", () => {
+		strictEqual(SCHEMA_VERSION, 4);
 		ok(typeof MIGRATE_V3 === "string" && MIGRATE_V3.includes("board_cards_source_key"));
 		const root = join(tmp, "u1");
 		const db = openState(root, { write: true });
 		ok(db, "openState returned nothing");
 		try {
-			strictEqual(Number(db.prepare("PRAGMA user_version").get().user_version), 3);
+			strictEqual(Number(db.prepare("PRAGMA user_version").get().user_version), SCHEMA_VERSION);
 			strictEqual(Number(db.prepare("PRAGMA foreign_keys").get().foreign_keys), 1);
 			const cols = rows(db, "PRAGMA table_info(board_cards)").map((c) => c.name);
 			ok(cols.includes("source_key"), `missing source_key in ${cols}`);
@@ -99,13 +99,28 @@ try {
 		}
 	});
 
-	await check("U2: v2 file migrates to v3 preserving cards, comments, sqlite_sequence without table rebuild", () => {
+	await check("U2: v2 file migrates to v3 without table rebuild and reaches v4 preserving cards, comments, sqlite_sequence", () => {
+		// Verify the v3 migration step itself adds columns via ALTER TABLE without rebuilding board_cards.
+		const v3Root = join(tmp, "u2-v3-step");
+		const { tableSql: v2SqlBefore } = buildV2(v3Root);
+		const v3Db = openSqlite(stateDbPath(v3Root));
+		try {
+			v3Db.exec(MIGRATE_V3);
+			v3Db.exec("PRAGMA user_version = 3");
+			const v3Sql = v3Db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'board_cards'").get().sql;
+			const v2Body = v2SqlBefore.slice(0, v2SqlBefore.lastIndexOf(")"));
+			ok(v3Sql.startsWith(v2Body), `v3 step rebuilt board_cards instead of ALTER TABLE ADD COLUMN:\nbefore:\n${v2SqlBefore}\nafter:\n${v3Sql}`);
+			ok(v3Sql.includes("source_key TEXT") && v3Sql.includes("source_event_key TEXT"), v3Sql);
+		} finally {
+			v3Db.close();
+		}
+
 		const root = join(tmp, "u2");
-		const { before, tableSql, seq } = buildV2(root);
+		const { before, seq } = buildV2(root);
 		const db = openState(root, { write: true });
 		ok(db, "openState returned nothing");
 		try {
-			strictEqual(Number(db.prepare("PRAGMA user_version").get().user_version), 3);
+			strictEqual(Number(db.prepare("PRAGMA user_version").get().user_version), SCHEMA_VERSION);
 			strictEqual(Number(db.prepare("PRAGMA foreign_keys").get().foreign_keys), 1);
 			deepStrictEqual(dumpV2(db), before);
 			deepStrictEqual(
@@ -120,20 +135,14 @@ try {
 				.prepare("INSERT INTO board_cards (title, created_by, created_at, updated_at) VALUES ('after', 'alfred', 't', 't')")
 				.run();
 			strictEqual(Number(next.lastInsertRowid), seq + 1);
-
-			// SQLite ALTER TABLE ADD COLUMN appends columns to the existing CREATE TABLE SQL without rebuilding.
-			const newSql = db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'board_cards'").get().sql;
-			const v2Body = tableSql.slice(0, tableSql.lastIndexOf(")"));
-			ok(newSql.startsWith(v2Body), `board_cards was rebuilt instead of ALTER TABLE ADD COLUMN:\nbefore:\n${tableSql}\nafter:\n${newSql}`);
-			ok(newSql.includes("source_key TEXT") && newSql.includes("source_event_key TEXT"), newSql);
 		} finally {
 			db.close();
 		}
 
-		// Reopen v3 is idempotent.
+		// Reopen is idempotent.
 		const again = openState(root, { write: true });
 		try {
-			strictEqual(Number(again.prepare("PRAGMA user_version").get().user_version), 3);
+			strictEqual(Number(again.prepare("PRAGMA user_version").get().user_version), SCHEMA_VERSION);
 			strictEqual(again.prepare("SELECT COUNT(*) AS n FROM board_cards").get().n, 3);
 		} finally {
 			again.close();

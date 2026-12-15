@@ -20,7 +20,7 @@ const { listOwners, claim } = await jiti.import("pi-ext-m365/lease");
 const { storeForBot } = await jiti.import("../inbox/cli/store.ts");
 const { makeDue, readJobs, writeJobs } = await jiti.import("../inbox/cli/jobs.ts");
 const { doneRows } = await jiti.import("../inbox/cli/ledger.ts");
-const { stateDbPath } = await jiti.import("../state/db.ts");
+const { SCHEMA_VERSION, stateDbPath } = await jiti.import("../state/db.ts");
 const { runStates } = await jiti.import("../state/schedule.ts");
 const { readArchive, readLive } = await jiti.import("../state/rows.ts");
 
@@ -474,7 +474,7 @@ try {
 		}
 	});
 
-	await check("U29: schema and PRAGMA user_version 3 stay identical before and after a daemon run with job, rows, and wake", async () => {
+	await check("U29: schema and PRAGMA user_version 4 stay identical before and after a daemon run with job, rows, and wake", async () => {
 		const storeA = storeForBot(alpha);
 		readJobs(storeA);
 		const snap = () => {
@@ -488,7 +488,7 @@ try {
 			}
 		};
 		const before = snap();
-		strictEqual(before.version, 3);
+		strictEqual(before.version, SCHEMA_VERSION);
 
 		const marker = join(temp, "u29-done");
 		writeJobs(storeA, [{ name: "u29job", enabled: true, every: 1, action: { kind: "shell", argv: [process.execPath, "-e", `console.log('u29-out');require('fs').writeFileSync(${JSON.stringify(marker)},'1')`] } }]);
@@ -517,7 +517,7 @@ try {
 		}
 
 		const after = snap();
-		strictEqual(after.version, 3);
+		strictEqual(after.version, SCHEMA_VERSION);
 		deepStrictEqual(after.schema, before.schema);
 		const wakeDb = new DatabaseSync(stateDbPath(root), { readOnly: true });
 		try {

@@ -124,7 +124,8 @@ try {
 		const rCard = cards.find((c) => c.sourceKey === `inbox-row:alfred:${routineRow.id}`);
 		ok(dCard, "decision card exists");
 		strictEqual(dCard.kind, "decision");
-		strictEqual(dCard.status, "waiting");
+		strictEqual(dCard.status, "needs_you");
+		strictEqual(dCard.hold, "rule");
 		strictEqual(dCard.owner, "alfred");
 		strictEqual(dCard.title, decisionRow.subject);
 
@@ -144,7 +145,7 @@ try {
 		ok(afterDone.every((c) => c.status === "done"), "done closes tagged schedule cards");
 	});
 
-	await check("U28 extra: quiet success and judge SKIP log rows create no card; gap rows keep ask-wayne decision/waiting", async (store, dir) => {
+	await check("U28 extra: quiet success and judge SKIP log rows create no card; gap rows keep ask-wayne decision/needs_you", async (store, dir) => {
 		seedRulesAndState(store, dir, [
 			{
 				name: "quiet-tagged",
@@ -205,7 +206,8 @@ try {
 		const schedCard = cards.find((c) => c.sourceKey === `inbox-row:alfred:${gappyScheduleRow.id}`);
 		ok(gapCard && schedCard);
 		strictEqual(gapCard.kind, "decision");
-		strictEqual(gapCard.status, "waiting");
+		strictEqual(gapCard.status, "needs_you");
+		strictEqual(gapCard.hold, "rule");
 		strictEqual(schedCard.kind, "routine");
 		strictEqual(schedCard.status, "working");
 		strictEqual(cards.length, 3, "gappy-routine first fire + gap row + gappy-routine second fire");

@@ -82,12 +82,12 @@ delete process.env.WAYNE_INBOX_DIR;
 try {
 	const root = join(tmp, "bots");
 
-	await check("U1: a fresh root gets the WAL file at <root>/wayne-bot.sqlite at user_version 3, with every table keyed by bot_slug", () => {
+	await check("U1: a fresh root gets the WAL file at <root>/wayne-bot.sqlite at user_version 4, with every table keyed by bot_slug", () => {
 		const file = stateDbPath(root);
 		strictEqual(file, join(root, "wayne-bot.sqlite"));
 		withWrite(root, () => {});
 		ok(existsSync(file), "the database file was not created");
-		strictEqual(SCHEMA_VERSION, 3);
+		strictEqual(SCHEMA_VERSION, 4);
 		const version = withRead(root, -1, (db) => Number(db.prepare("PRAGMA user_version").get().user_version));
 		strictEqual(version, SCHEMA_VERSION);
 		const mode = withRead(root, "", (db) => String(Object.values(db.prepare("PRAGMA journal_mode").get())[0]));

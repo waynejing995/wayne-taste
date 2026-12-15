@@ -191,10 +191,10 @@ await check("U40: a MERGED poll after the merge adds no second merged comment", 
 
 await check("U40: the last open PR of a closing agent merges and closes its card", (ctx) => {
 	ctx.liveAgent([2, 3], true);
-	strictEqual(cardStatus(ctx.botsDir, "n"), "working", "open PRs keep the closing agent's card working");
+	strictEqual(cardStatus(ctx.botsDir, "n"), "waiting", "open PRs keep the closing agent's card waiting");
 	let r = ctx.wb(["pr", "merge", "o/r#2", "--match-head", "head2"]);
 	strictEqual(r.status, 0, r.stderr);
-	strictEqual(r.stdout.trim().split("\n").at(-1), "agent n card: working");
+	strictEqual(r.stdout.trim().split("\n").at(-1), "agent n card: waiting");
 	r = ctx.wb(["pr", "merge", "o/r#3", "--match-head", "head3"]);
 	strictEqual(r.status, 0, r.stderr);
 	strictEqual(r.stdout.trim().split("\n").at(-1), "agent n card: done");
@@ -333,9 +333,9 @@ await check(
 
 /**
  * Owner `n` gets the keyed agent card A, bound and open (not live). The PR 1 watch row is seeded directly — through
- * `watchPr` it would settle A, and A's open PR lifts it to working [I12], so the failing-CI alert would absorb into A
+ * `watchPr` it would settle A, and A's open PR lifts it to waiting [I12], so the failing-CI alert would absorb into A
  * instead of opening its own card. Seeded, the alert opens the `pr:` card B while A is open, not live. The live watch
- * then raises A to working, and the closing watch keeps it working with PR 1 still open. A and B are separate rows, so
+ * then raises A to working, and the closing watch holds it at waiting with PR 1 still open. A and B are separate rows, so
  * each side effect of the merge is its own write.
  */
 async function ownerWithAlert(ctx) {
@@ -352,7 +352,7 @@ async function ownerWithAlert(ctx) {
 	putAgentWatch(ctx.store, entryOf("n"), { card: cardId });
 	putAgentWatch(ctx.store, { ...entryOf("n"), closing: { at: "t", ack: "a", note: "k" } });
 	ok(cardOf(ctx.botsDir, "pr:o/r#1") !== undefined, "setup: the pr card exists");
-	strictEqual(cardStatus(ctx.botsDir, "n"), "working", "setup: the owner card is working");
+	strictEqual(cardStatus(ctx.botsDir, "n"), "waiting", "setup: the owner card is waiting");
 }
 
 function ownerCardId(botsDir) {

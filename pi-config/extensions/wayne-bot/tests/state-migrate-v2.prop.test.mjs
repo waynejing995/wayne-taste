@@ -165,7 +165,7 @@ try {
 				}
 				deepStrictEqual(
 					once.cards.map(({ kind, agent_name, pr_ref, ...card }) => card),
-					before.cards,
+					before.cards.map((c) => ({ ...c, status: c.status === "waiting" ? "needs_you" : c.status })),
 				);
 				deepStrictEqual(
 					once.cards.map((c) => ({ kind: c.kind, agent_name: c.agent_name, pr_ref: c.pr_ref })),
