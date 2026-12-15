@@ -4,14 +4,15 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { describeOwner, claim, listOwners } from "pi-ext-m365/lease";
 import { ringBell } from "../board/bell.ts";
+import { nextCronSlot } from "../board/wake-time.ts";
 import { Heartbeat } from "../bots/heartbeat.ts";
 import { createHost } from "../bots/host.ts";
-import { BotConfigError, leaseIds, listBots, type BotProfile } from "../bots/registry.ts";
+import { BotConfigError, defaultBotSlug, leaseIds, listBots, type BotProfile } from "../bots/registry.ts";
 import { readCursor, readRows, PUSHED } from "../inbox/delivery.ts";
 import { readJobs, type Verdict } from "../inbox/cli/jobs.ts";
 import { storeForBot } from "../inbox/cli/store.ts";
 import { headlessJudge } from "../inbox/schedule.ts";
-import { openBoard, pendingWakes } from "../state/board.ts";
+import { fireDueCardWakes, openBoard, pendingWakes } from "../state/board.ts";
 import { callDaemon, ControlBusy, listenControl, type BotStatus, type ControlReply, type ControlRequest, type DaemonStatus } from "./control.ts";
 import type { ClockReading } from "../bots/clock.ts";
 import type { Server } from "node:net";
@@ -81,10 +82,42 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 	let ringing = false;
 	let heartbeat!: Heartbeat;
 	const hostErrorsLogged = new Map<string, string>();
+	const wakeErrorsLogged = new Map<number, Set<string>>();
 
 	const judge = o.judge ?? ((prompt: string, output: string) => headlessJudge(prompt, output, { signal: controller.signal, graceMs: 500 }));
 	const allBots = (): Array<BotProfile | BotConfigError> => listBots(root);
 	const enabledBots = (): BotProfile[] => allBots().filter((entry): entry is BotProfile => !(entry instanceof BotConfigError) && entry.enabled);
+	const fireCardWakes = (): void => {
+		try {
+			const db = openBoard({ root, busyTimeoutMs: 200, create: false });
+			if (!db) return;
+			try {
+				const enabled = enabledBots().map((bot) => bot.slug).sort();
+				const def = defaultBotSlug();
+				const fallback = enabled.includes(def) ? def : (enabled[0] ?? null);
+				const { fired, failed } = fireDueCardWakes(db, new Date(now().wall), nextCronSlot, fallback);
+				for (const entry of fired) {
+					wakeErrorsLogged.delete(entry.cardId);
+					log(`wake #${entry.cardId} → ${entry.target} (${entry.cron === null ? "one-shot" : "cron"})`);
+				}
+				for (const entry of failed) {
+					let seen = wakeErrorsLogged.get(entry.cardId);
+					if (!seen) {
+						seen = new Set<string>();
+						wakeErrorsLogged.set(entry.cardId, seen);
+					}
+					if (!seen.has(entry.message)) {
+						seen.add(entry.message);
+						log(`wake #${entry.cardId} failed: ${entry.message}`);
+					}
+				}
+			} finally {
+				db.close();
+			}
+		} catch (e) {
+			log(`wake fire failed: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	};
 	const checkRings = async (): Promise<void> => {
 		if (ringing || controller.signal.aborted) return;
 		ringing = true;
@@ -163,6 +196,7 @@ export async function startDaemon(o: DaemonOptions): Promise<Daemon> {
 		},
 		clearInterval: timerStop,
 		onTick: () => {
+			fireCardWakes();
 			lastTick = new Date(now().wall).toISOString();
 			void checkRings();
 		},
