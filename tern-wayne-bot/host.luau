@@ -1442,13 +1442,16 @@ local function wakeRowView(state: BlockState, snap: model.Snapshot, card: model.
 	end
 	if card.wake ~= nil then
 		local w = card.wake :: model.WakeSchedule
-		local children: { Node } = {
+		local badge: { Node } = {
 			ui.text({ ui.span(model.wakeBadge(w, os.time())) }),
 			wakeControl("Edit", "edit", "wake-edit", pending),
+		}
+		local line: { Node } = {
+			ui.node("row", { key = "when", gap = "sm", align = "center" }, badge),
 			wakeControl("✕", "clear", "wake-clear", pending, { title = "Clear wake" }),
 		}
 		local rows: { Node } = {
-			ui.node("row", { key = "line", gap = "sm", align = "center", justify = "between", wrap = true }, children),
+			ui.node("row", { key = "line", gap = "sm", align = "center", justify = "between", wrap = true }, line),
 		}
 		if w.note ~= nil and w.note ~= "" then
 			rows[#rows + 1] = ui.node("text", { key = "note", role = "twb.wakenote", spans = { ui.span(w.note :: string, "muted") } })

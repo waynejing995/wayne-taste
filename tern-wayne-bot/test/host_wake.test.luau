@@ -180,6 +180,9 @@ assert(deepHas(wakeRow, "⏰ "), "U27 armed row shows the badge")
 assert(roleNode(u27View.layer, "twb.wakenote") ~= nil and deepHas(roleNode(u27View.layer, "twb.wakenote"), "check prod"), "U27 note line")
 assert(findButton(wakeRow, "Edit") ~= nil and findButton(wakeRow, "✕") ~= nil, "U27 Edit and clear")
 assert(findButton(wakeRow, "✕").p.title == "Clear wake", "U27 clear title")
+local wakeLine = wakeRow.c[1]
+assert(#wakeLine.c == 2 and deepHas(wakeLine.c[1], "⏰ ") and findButton(wakeLine.c[1], "Edit") ~= nil, "U27 Edit sits beside the badge in the first child")
+assert(wakeLine.c[2].k == "button" and wakeLine.c[2].p.t == "✕", "U27 ✕ is the flush-right last child")
 
 -- ✕ runs --wake-clear.
 local runsBeforeClear = #fake.runs
