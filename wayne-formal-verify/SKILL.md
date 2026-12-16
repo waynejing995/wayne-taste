@@ -1,6 +1,6 @@
 ---
 name: wayne-formal-verify
-description: Proves design or code invariants in Lean 4 (Veil for multi-actor protocols) in an offline sandbox, shows each check can fail, and resyncs code checks after drift. Use for "formal verify", "prove this design", "Lean 4", "Veil", "形式化验证", "resync the formal check"; design skills call it for state or concurrency designs. Not for tests (wayne-test-design).
+description: Proves design or code invariants in Lean 4 (Veil for multi-actor protocols) in an offline sandbox, shows each check can fail, and resyncs code checks after drift. Use for "formal verify", "prove this design", "Lean 4", "Veil", "形式化验证", "resync the formal check"; design skills call it for new feature / architecture / protocol designs. Not for bug fixes or hotfixes, and not for tests (wayne-test-design).
 ---
 
 # Wayne Formal Verify
@@ -9,7 +9,7 @@ Prove that a design or the code keeps its invariants for every interleaving or i
 
 ## Boundary
 
-`wayne-test-design` owns example, property, and E2E tests. This skill owns the proof: a Lean 4 model, its theorems, and their counterexample traces. It runs in one of three modes:
+`wayne-test-design` owns example, property, and E2E tests. Never run this skill (including design, code, or resync mode) for bug fixes or hotfixes. Bug fixes prove correctness with RED-to-GREEN regression tests, property tests, and integration or E2E tests. This skill owns proofs and resyncs only for new features, architecture designs, and protocol redesigns. It runs in one of three modes:
 
 - **Design**: the input is a design candidate (`spec.md` or `design.md`) before any code exists. The model lives in the run directory. The result goes back into the design.
 - **Code**: the input is a repository at one commit. The model lives in the repository with a coverage record pinned to `sync_commit`.

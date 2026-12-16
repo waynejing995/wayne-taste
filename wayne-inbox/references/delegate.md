@@ -23,7 +23,7 @@ When a target repository maintains an in-repo glossary (e.g. `docs/current_statu
 
 Start every brief with `Pain:`, `Goal:`, and an explicit top-level `Skill: Follow <exact skill>` line (instructing the executor to read `skill://<name>` first) per [_shared/task-prompt.md](../../_shared/task-prompt.md#sections); put who asked, where, and when (`Asia/Shanghai`) as a quote in `Pain:`. **Never assemble a `tern` brief OR a coordinator `task()` call for code/fix/design/review work without explicitly naming its governing skill at the top** — omitting the skill makes workers improvise ad-hoc. `Inputs` names the files and URLs; `Report` names the deliverable and the facts that must be rechecked at source.
 
-For any task changing user-facing UI, interaction, or copy, include the [UI flow](../../_shared/task-prompt.md#ui-flow) in `Tasks:` and require its comparison table and review resolutions in RESULT.
+For **medium or large** tasks introducing or redesigning user-facing UI, interaction, or copy (new page, page restructure, new interactive workflow, multi-component UX redesign), include the [UI flow](../../_shared/task-prompt.md#ui-flow) in `Tasks:`, pass `--ui` to `wb dispatch`, and require its comparison table and review resolutions in RESULT. **Skip the dual-model UI flow** (and omit `--ui`) for small, localized UI bug fixes (single-component layout tweak, simple collapse/toggle, overflow/style fix, or clear copy fix): route straight to fast lite `wayne-plan` + `wayne-work`, while still requiring before/after screenshots in `Verification` and `Report`.
 
 Coding and testing subagents (in every brief and in coordinator `task` calls) MUST use only the default `task` role model (or `small-model`) — attach this rule in every delegated task brief. Never self-promote a coding/testing subagent to Opus or `highend-nonopus`; if stuck or hitting a model failure, stop and ask the coordinator for help instead. Non-coding/testing agents (e.g. Gemini UI design/review, review voices, writer, scout) keep their own configured models untouched.
 
@@ -33,7 +33,8 @@ Coding and testing subagents (in every brief and in coordinator `task` calls) MU
 
 | Work                                         | Skill                         |
 | -------------------------------------------- | ----------------------------- |
-| New medium or large task: design, then build | `wayne-auto-design-task`      |
+| New medium or large task (incl. big UI redesign): design, then build | `wayne-auto-design-task`      |
+| Small bug fix (backend or localized single-component UI fix) | fast `wayne-plan` (lite) + `wayne-work` (skip dual-model design; keep before/after screenshots for UI) |
 | Urgent production hotfix (root cause known)  | fast `wayne-plan` (lite) + `wayne-work` (skip dual-proposal design) |
 | Implementation of an approved plan           | `wayne-work`                  |
 | Review fixes                                 | `wayne-fix-review`            |

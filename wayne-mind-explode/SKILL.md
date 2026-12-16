@@ -217,7 +217,7 @@ A checker that cannot run is a hard stop: report the missing capability rather t
 
 ### FV. Formally verify the candidate
 
-Decide applicability from the candidate. Formal verification applies when the design introduces or changes any of these: a state machine or lifecycle, concurrency or a race between writers, a cross-process or network protocol, a lock or lease, crash and restart recovery, a hot-deploy live handoff, a data-integrity migration, or a core safety invariant. If none applies (UI styling, copy, simple CRUD with no state-machine invariant), write one line in `## Verification`: `Formal verification: not applicable — <reason>.` Then go to V. Do not model a design that has nothing to prove: a model with no invariant at risk costs a review round and proves nothing.
+Decide applicability from the candidate. Never run formal verification (design, code, or resync) on bug fixes or hotfixes. Bug fixes rely on RED-to-GREEN regression, property, and E2E tests. Formal verification applies only to new features, architecture designs, or protocol redesigns. It covers state machines, concurrency, cross-process protocols, locks, leases, crash recovery, hot-deploy handoffs, migrations, or core safety invariants. If none applies (bug fixes, hotfixes, UI styling, copy, or simple CRUD), write one line in `## Verification`: `Formal verification: not applicable — <reason>.` Then go to V. Do not model a design with no invariant at risk.
 
 If it applies, run `wayne-formal-verify` in design mode on `<state>/runs/<topic>/spec.md`. Carry its result into the candidate before V, so that the user approves the verified bytes:
 

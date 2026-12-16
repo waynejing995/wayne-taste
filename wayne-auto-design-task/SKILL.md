@@ -11,7 +11,7 @@ Turn Wayne's raw request into a verified, built result. Wayne takes part only tw
 
 `wayne-mind-explode` puts each design choice to Wayne and ends with an approved living spec. This skill makes those choices itself from evidence and two independent proposals, and it ends with built, verified work. Reuse mind-explode's research, decision log, conflict review, spec contract, and architecture bar as linked below. Do not use its question loop, its living-spec promotion, or its three-voice review.
 
-A small task (a fix of a few dozen lines, a review finding, a copy change of a few words) needs neither skill. Do it directly. An urgent production hotfix with a confirmed root cause also skips dual-proposal design: go straight to a fast `wayne-plan` (lite path) and `wayne-work` fix.
+A small task needs neither `wayne-auto-design-task` nor the dual-model Gemini UI flow. This includes localized UI bug fixes where scope and impact are clear, such as layout, collapse, styling, overflow, or copy fixes. Go straight to a fast `wayne-plan` (lite path) and `wayne-work` fix, and keep before/after screenshots for UI changes. Urgent production hotfixes with a confirmed root cause also skip dual-proposal design the same way.
 
 Route to `wayne-mind-explode` and stop if any of these is true:
 
@@ -110,7 +110,7 @@ Follow mind-explode section G: re-read the existing plans, specs, and repository
 
 ### FV. Formally verify the design
 
-Follow mind-explode [section FV](../wayne-mind-explode/SKILL.md#fv-formally-verify-the-candidate) for the applicability gate and for how the result goes into the design, with `design.md` as the candidate. These differences apply:
+Follow mind-explode [section FV](../wayne-mind-explode/SKILL.md#fv-formally-verify-the-candidate) for applicability and result wiring, using `design.md` as the candidate. Run FV only for new features, architecture designs, or protocol redesigns. Skip FV for bug fixes and hotfixes. These differences apply:
 
 - A design finding goes back to D, not to a question for Wayne. Decide it from the counterexample and the architecture bar, append a `decision` record with the counterexample steps as evidence, change `design.md`, and rerun FV. Never change a theorem or a bound to make the gate pass. Ask Wayne at Q only when the fix is an ask-first item in G.
 - A `blocked` result is an environment gap: ask Wayne at Q whether to provide the toolchain or to waive the verification. Record a waiver as a `decision`, and add a `## Verification` line that names it.
