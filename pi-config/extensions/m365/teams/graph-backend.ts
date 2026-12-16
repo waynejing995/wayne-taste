@@ -19,7 +19,7 @@ import { tokenClaim } from "../core/auth.ts";
 import { GraphError, type GraphClient } from "../core/graph.ts";
 import { colleagueId, type Person, searchPeople } from "../core/people.ts";
 import { type DownloadedFile, downloadShared } from "../core/shares.ts";
-import type { Backend, ChatAddr, SelfHistoryPage, SelfMessage, UnreadItem, UnreadPayload } from "./backend.ts";
+import type { Backend, ChatAddr, EditTarget, SelfHistoryPage, SelfMessage, UnreadItem, UnreadPayload } from "./backend.ts";
 import type { ChannelAddr } from "./channel.ts";
 import { HISTORY_MESSAGES, type ChannelPost, type ChannelRef, type ChannelRoot, type ChatRef, type ChatsPage, type HistoryMessage, type SendTarget } from "./types.ts";
 import { attachedCardText, CARD_CONTENT_TYPE, isCardType } from "./card.ts";
@@ -907,6 +907,44 @@ export class GraphBackend implements Backend {
 		const chat = encodeURIComponent(chatId);
 		const message = encodeURIComponent(messageId);
 		await this.graph.post(`/chats/${chat}/messages/${message}/${remove ? "unsetReaction" : "setReaction"}`, { reactionType });
+	}
+
+	/**
+	 * Replace the body of a message I sent. Graph PATCHes the message in place, so the same id keeps its reactions and
+	 * its place in the thread. A chat's self-chat is "48:notes" here too, as in react. `html` is the rendered body
+	 * (the caller adds the agent footer, as it does for a send); `mentions` resolve as they do for a send.
+	 */
+	async editMessage(target: EditTarget, messageId: string, html: string, mentions: Mention[] = []): Promise<void> {
+		const resolved = await resolveMentions(this.graph, mentions);
+		const content = fillMentions(html, resolved, (m, i) => `<at id="${i}">${escapeHtml(m.name)}</at>`);
+		const graphMentions = resolved.map((m, i) => ({
+			id: i,
+			mentionText: m.name,
+			mentioned:
+				"app" in m
+					? {
+							application: {
+								"@odata.type": "#microsoft.graph.teamworkApplicationIdentity",
+								id: m.app,
+								displayName: m.name,
+								applicationIdentityType: "bot",
+							},
+						}
+					: { user: { id: m.oid, displayName: m.name, userIdentityType: "aadUser" } },
+		}));
+		const body = {
+			body: { contentType: "html", content },
+			...(graphMentions.length > 0 ? { mentions: graphMentions } : {}),
+		};
+		const message = encodeURIComponent(messageId);
+		let path: string;
+		if (target.kind === "chat") {
+			path = `/chats/${encodeURIComponent(target.chatId)}/messages/${message}`;
+		} else {
+			const base = `/teams/${encodeURIComponent(target.addr.teamId)}/channels/${encodeURIComponent(target.addr.channelId)}/messages`;
+			path = target.replyTo ? `${base}/${encodeURIComponent(target.replyTo)}/replies/${message}` : `${base}/${message}`;
+		}
+		await this.graph.patch(path, body);
 	}
 
 	/** Fetch a shared file to disk; see downloadShared. */

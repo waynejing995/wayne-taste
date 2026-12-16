@@ -2374,6 +2374,46 @@ export function createTeams(pi: TeamsHost) {
 	});
 
 	pi.registerTool({
+		name: "teams_edit",
+		label: "Teams Edit",
+		description:
+			"Edit an already-sent Microsoft Teams message in place instead of sending a follow-up correction message. " +
+			"Use it to fix a typo, a wrong number, or a stale status in a message you (or the user) sent. " +
+			"`message_id` is the id teams_read or teams_send prints. In a chat, give `chat_id` (from teams_chats, or \"48:notes\" " +
+			"for the self-chat). In a team channel, give `team_id` and `channel_id` instead, and `reply_to` when the message is a " +
+			"reply to a root post. `message` replaces the whole body, not a part of it: send the full new text. Markdown is " +
+			"converted the same way teams_send converts it, and the agent footer is kept, so an edited message still says an " +
+			"agent wrote it. Only the author can edit a message; Teams refuses any other edit with the error it returns.",
+		parameters: Type.Object({
+			chat_id: Type.Optional(Type.String({ description: "The chat the message is in: an id from teams_chats, or 48:notes for the self-chat" })),
+			team_id: Type.Optional(Type.String({ description: "The channel's team id, from teams_channels (with channel_id, instead of chat_id)" })),
+			channel_id: Type.Optional(Type.String({ description: "The channel's id, from teams_channels (with team_id, instead of chat_id)" })),
+			reply_to: Type.Optional(Type.String({ description: "With a channel: the root post's id when the message is a reply" })),
+			message_id: Type.String({ description: "The id of the message to edit, as teams_read or teams_send prints it" }),
+			message: Type.String({ description: "The complete new body, in Markdown. It replaces the old body; it is not a patch." }),
+		}),
+		async execute(_id, params) {
+			const inChannel = params.team_id !== undefined || params.channel_id !== undefined;
+			const complete = params.team_id !== undefined && params.channel_id !== undefined;
+			const addresses = (params.chat_id !== undefined ? 1 : 0) + (inChannel ? 1 : 0);
+			if (addresses !== 1 || (inChannel && !complete))
+				throw new Error("teams_edit needs exactly one of chat_id, or team_id together with channel_id");
+			if (!inChannel && params.reply_to !== undefined) throw new Error("teams_edit: reply_to is only for a channel reply, not a chat message");
+			const { html, mentions } = renderWithMentions(params.message + agentFooter());
+			if (complete) {
+				const addr = await backend.resolveChannel({ teamId: params.team_id, channelId: params.channel_id });
+				await backend.editMessage({ kind: "channel", addr, replyTo: params.reply_to }, params.message_id, html, mentions);
+				const where = params.reply_to ? `reply ${params.message_id} in channel ${addr.label}` : `message ${params.message_id} in channel ${addr.label}`;
+				return { content: [{ type: "text", text: `Edited ${where}.` }], details: {} };
+			}
+			const chatId = params.chat_id as string;
+			await backend.editMessage({ kind: "chat", chatId }, params.message_id, html, mentions);
+			const where = chatId === SELF_CHAT ? "the self-chat" : `chat ${chatId}`;
+			return { content: [{ type: "text", text: `Edited message ${params.message_id} in ${where}.` }], details: {} };
+		},
+	});
+
+	pi.registerTool({
 		name: "teams_board",
 		label: "Teams Board",
 		description:
@@ -2763,7 +2803,10 @@ export function createTeams(pi: TeamsHost) {
 				// rules.yaml and pass it through this tool, though: allow it only when the target IDs and policy match the
 				// saved row. A changed policy still faces the template check.
 				const settingPolicy = params.policy !== undefined && params.policy.trim() !== "";
-				const selfChat = params.chat_id === SELF_CHAT || params.chat?.trim().toLowerCase() === "self";
+				const channelStart = params.team_id !== undefined || params.channel_id !== undefined;
+				// A channel start must not inherit self-chat exemption from an unrelated chat field. chat_id wins
+				// over chat when the tool contains both, matching the rest of startWatch's target resolution.
+				const selfChat = !channelStart && (params.chat_id === SELF_CHAT || (params.chat_id === undefined && params.chat?.trim().toLowerCase() === "self"));
 				if (settingPolicy && !selfChat) {
 					const list = savedWatches();
 					const policy = params.policy?.trim();

@@ -347,6 +347,13 @@ console.log("\n== teams_watch rejects a new ambiguous policy but resumes an exac
 		changed = e.message;
 	}
 	check("a changed legacy policy is still rejected", /Missing Inject when: and Ignore when:/.test(changed), true);
+	let mixed = "";
+	try {
+		await watch({ action: "start", team_id: "team-1", channel_id: "channel-1", chat: "self", policy: "ambiguous mixed target" });
+	} catch (e) {
+		mixed = e.message;
+	}
+	check("channel IDs cannot hide behind a self-chat name", /Missing Inject when: and Ignore when:/.test(mixed), true);
 	const cleared = await watch({ action: "start", chat_id: GROUP, policy: "" });
 	check("an empty policy is accepted and clears it", cleared.includes("policy cleared"), true);
 	const self = await watch({ action: "start", chat_id: "48:notes", policy: "self chat accept no pi" });

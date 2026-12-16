@@ -21,6 +21,8 @@ const GUID = "2B4C9ABD-2954-4C9F-AF98-87D2EE333032";
 const CARD = { type: "AdaptiveCard", version: "1.5", body: [] };
 const MENTION = { name: "Synthetic User", email: "synthetic@contoso.test" };
 const MENTION_HTML = renderWithMentions("see @[Synthetic User](synthetic@contoso.test)").html;
+/** What an edit sends for MENTION_HTML: the mention placeholder filled with the resolved person. */
+const MENTION_HTML_FILLED = `<p>see <at id="0">Synthetic User</at></p>\n`;
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const TOKEN = `${b64({ alg: "none" })}.${b64({ oid: OID, tid: "tid-1" })}.sig`;
@@ -139,6 +141,27 @@ describe("GraphBackend channel operations", () => {
 		{ url: `${GRAPH}/teams/${TEAM}/channels/${CHANNEL}/messages/m-0/replies/m-2/unsetReaction`, method: "POST", body: { reactionType: "🤖" } },
 		]);
 	});
+	test("U11b: an edit PATCHes the chat, root and reply URLs, resolves mentions, and reads a 204 as success", async () => {
+		const { b, seen } = fakeGraph((url, method) => (method === "PATCH" ? { status: 204, json: "" } : undefined));
+		const addr = { teamId: TEAM, channelId: CHANNEL };
+		await b.editMessage({ kind: "chat", chatId: "48:notes" }, "m-1", MENTION_HTML, [MENTION]);
+		await b.editMessage({ kind: "channel", addr }, "m-2", "<p>root</p>");
+		await b.editMessage({ kind: "channel", addr, replyTo: "m-0" }, "m-3", "<p>reply</p>");
+		const patches = seen.filter((s) => s.method === "PATCH");
+		expect(patches.map(({ url, method, body }) => ({ url, method, body }))).toEqual([
+			{ url: `${GRAPH}/chats/48:notes/messages/m-1`, method: "PATCH", body: { body: { contentType: "html", content: MENTION_HTML_FILLED }, mentions: [{ id: 0, mentionText: "Synthetic User", mentioned: { user: { id: OTHER, displayName: "Synthetic User", userIdentityType: "aadUser" } } }] } },
+			{ url: `${GRAPH}/teams/${TEAM}/channels/${CHANNEL}/messages/m-2`, method: "PATCH", body: { body: { contentType: "html", content: "<p>root</p>" } } },
+			{ url: `${GRAPH}/teams/${TEAM}/channels/${CHANNEL}/messages/m-0/replies/m-3`, method: "PATCH", body: { body: { contentType: "html", content: "<p>reply</p>" } } },
+		]);
+	});
+
+	test("U11c: an edit that Graph refuses names the status and the reason, and does not look like a success", async () => {
+		const { b } = fakeGraph((url, method) =>
+			method === "PATCH" ? { status: 403, json: { error: { code: "Forbidden", message: "synthetic: not the author" } } } : undefined,
+		);
+		await expect(b.editMessage({ kind: "chat", chatId: "48:notes" }, "m-1", "<p>x</p>")).rejects.toThrow("Graph 403");
+	});
+
 	test("channels filters by team or channel name and maps fields; resolveChannel prefers ids", async () => {
 		const { b, seen } = fakeGraph((url) => {
 			if (url === `${GRAPH}/me/joinedTeams`)

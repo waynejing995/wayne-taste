@@ -336,3 +336,67 @@ describe("teams_react channel addressing", () => {
 		expect(seen).toHaveLength(0);
 	});
 });
+
+describe("teams_edit", () => {
+	const MSG = "1700000000301";
+	const REPLY = "1700000000302";
+	const CHAT = "19:fake-chat@thread.skype";
+	const ROOT = `${GRAPH}/teams/${TEAM}/channels/${CHANNEL}/messages/${MSG}`;
+
+	test("U20: a chat edit PATCHes the chat message, renders Markdown and keeps the agent footer; 204 is success", async () => {
+		const { seen, backend } = fakeGraph((path, method) => (method === "PATCH" ? { status: 204, json: "" } : undefined));
+		const call = teamsTools(backend);
+		const text = await call("teams_edit", { chat_id: CHAT, message_id: MSG, message: "Fixed **the** number" });
+		expect(text).toBe(`Edited message ${MSG} in chat ${CHAT}.`);
+		const patches = seen.filter((s) => s.method === "PATCH");
+		expect(patches).toHaveLength(1);
+		expect(patches[0].url).toBe(`${GRAPH}/chats/${CHAT}/messages/${MSG}`);
+		const content = (patches[0].body as { body: { contentType: string; content: string } }).body;
+		expect(content.contentType).toBe("html");
+		expect(content.content).toContain("<strong>the</strong>");
+		expect(content.content).toContain("sent by");
+		expect(content.content).toContain("agent");
+	});
+
+	test("U21: a self-chat edit PATCHes 48:notes, the same address react uses", async () => {
+		const { seen, backend } = fakeGraph((path, method) => (method === "PATCH" ? { status: 204, json: "" } : undefined));
+		const text = await teamsTools(backend)("teams_edit", { chat_id: "48:notes", message_id: MSG, message: "status" });
+		expect(text).toBe(`Edited message ${MSG} in the self-chat.`);
+		expect(seen.filter((s) => s.method === "PATCH").map((s) => s.url)).toEqual([`${GRAPH}/chats/48:notes/messages/${MSG}`]);
+	});
+
+	test("U22: a channel root edit PATCHes the root post", async () => {
+		const { seen, backend } = fakeGraph((path, method) => (method === "PATCH" ? { status: 204, json: "" } : path === BASE ? { json: CHANNEL_JSON } : undefined));
+		const text = await teamsTools(backend)("teams_edit", { team_id: TEAM, channel_id: CHANNEL, message_id: MSG, message: "root" });
+		expect(text).toBe(`Edited message ${MSG} in channel General.`);
+		expect(seen.filter((s) => s.method === "PATCH").map((s) => s.url)).toEqual([ROOT]);
+	});
+
+	test("U23: a channel reply edit PATCHes the reply under its root", async () => {
+		const { seen, backend } = fakeGraph((path, method) => (method === "PATCH" ? { status: 204, json: "" } : path === BASE ? { json: CHANNEL_JSON } : undefined));
+		const text = await teamsTools(backend)("teams_edit", { team_id: TEAM, channel_id: CHANNEL, reply_to: MSG, message_id: REPLY, message: "reply" });
+		expect(text).toBe(`Edited reply ${REPLY} in channel General.`);
+		expect(seen.filter((s) => s.method === "PATCH").map((s) => s.url)).toEqual([`${ROOT}/replies/${REPLY}`]);
+	});
+
+	test("U24: addressing validation throws before any request, and reply_to is refused on a chat", async () => {
+		const { seen, backend } = fakeGraph();
+		const call = teamsTools(backend);
+		const base = { message_id: MSG, message: "x" };
+		await expect(call("teams_edit", { ...base, chat_id: CHAT, team_id: TEAM, channel_id: CHANNEL })).rejects.toThrow("exactly one");
+		await expect(call("teams_edit", base)).rejects.toThrow("exactly one");
+		await expect(call("teams_edit", { ...base, team_id: TEAM })).rejects.toThrow("exactly one");
+		await expect(call("teams_edit", { ...base, channel_id: CHANNEL })).rejects.toThrow("exactly one");
+		await expect(call("teams_edit", { ...base, chat_id: CHAT, reply_to: MSG })).rejects.toThrow("only for a channel reply");
+		expect(seen).toHaveLength(0);
+	});
+
+	test("U25: a Graph error surfaces with its status and message, not as a silent success", async () => {
+		const { backend } = fakeGraph((path, method) =>
+			method === "PATCH" ? { status: 403, json: { error: { code: "Forbidden", message: "synthetic: not the author" } } } : undefined,
+		);
+		await expect(teamsTools(backend)("teams_edit", { chat_id: CHAT, message_id: MSG, message: "x" })).rejects.toThrow(
+			"Graph 403 on",
+		);
+	});
+});

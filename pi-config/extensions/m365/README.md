@@ -37,7 +37,7 @@ and `outlook_*` tool. No UI: no overlays, status bar or commands.
 - **Sign-in** is omp's: the server reads the token cache `/teams init` wrote (`~/.cache/pi/teams-auth/`) and
   refuses to start without it (`run /teams init in omp`). There is no second login.
 - **Pictures** come back as MCP image content, each with the local file path (`[image n saved: <file>]`).
-- **Write tools** (`teams_send`, `teams_react`, `teams_board`, `outlook_send`, `outlook_draft`, `outlook_move`, `outlook_mark`) have no confirmation of their own
+- **Write tools** (`teams_send`, `teams_edit`, `teams_react`, `teams_board`, `outlook_send`, `outlook_draft`, `outlook_move`, `outlook_mark`) have no confirmation of their own
   in the server: approval is the client's job (Claude Code permissions or `allowedTools`, Codex `approval_mode`,
   Cursor's tool approval).
 - **Channel**: the server always declares Claude Code's `claude/channel`. A client that can take pushes (it

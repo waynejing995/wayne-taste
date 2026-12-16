@@ -73,9 +73,12 @@ rules([]);
 	const { tools } = await client.listTools();
 	const names = tools.map((t) => t.name);
 	check("lists every teams_* tool", () =>
-		deepStrictEqual(names.filter((n) => n.startsWith("teams_")).sort(), ["teams_board", "teams_channels", "teams_chats", "teams_download", "teams_people", "teams_react", "teams_read", "teams_send", "teams_transcript", "teams_unread", "teams_watch"]),
+		deepStrictEqual(names.filter((n) => n.startsWith("teams_")).sort(), ["teams_board", "teams_channels", "teams_chats", "teams_download", "teams_edit", "teams_people", "teams_react", "teams_read", "teams_send", "teams_transcript", "teams_unread", "teams_watch"]),
 	);
 	const props = (name) => Object.keys(tools.find((t) => t.name === name).inputSchema.properties);
+	check("teams_edit takes a chat or channel address, the message id and the new body", () =>
+		deepStrictEqual([props("teams_edit"), tools.find((t) => t.name === "teams_edit").inputSchema.required], [["chat_id", "team_id", "channel_id", "reply_to", "message_id", "message"], ["message_id", "message"]]),
+	);
 	check("teams_send takes files, teams_react a chat or channel, message and reaction", () =>
 		deepStrictEqual([props("teams_send").includes("files"), props("teams_react"), tools.find((t) => t.name === "teams_react").inputSchema.required], [true, ["chat_id", "team_id", "channel_id", "reply_to", "message_id", "reaction", "remove"], ["message_id", "reaction"]]),
 	);

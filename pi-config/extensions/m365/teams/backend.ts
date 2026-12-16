@@ -120,6 +120,8 @@ export interface Backend {
 	send(target: SendTarget, message: string, html: boolean, mentions?: Mention[], images?: string[], card?: Record<string, unknown>, files?: string[]): Promise<ChannelPost | void>;
 	/** Add (or with `remove`, take back) my reaction to one message. `reactionType` is the emoji (reactions.ts). */
 	react(chatId: string, messageId: string, reactionType: string, remove?: boolean): Promise<void>;
+	/** Replace the body of a message I sent, in place. `html` carries the mention placeholders `mentions` fill. */
+	editMessage(target: EditTarget, messageId: string, html: string, mentions?: Mention[]): Promise<void>;
 	channels(query?: string): Promise<ChannelRef[]>;
 	resolveChannel(addr: { teamId?: string; channelId?: string; team?: string; channel?: string }): Promise<ChannelAddr & { label: string }>;
 	channelRoots(addr: ChannelAddr, top: number): Promise<{ roots: ChannelRoot[]; me: string }>;
@@ -129,6 +131,9 @@ export interface Backend {
 	channelStream(addr: ChannelAddr, pageSize: number, cursor?: string): Promise<{ raw: RawSkypeMessage[]; older?: string }>;
 	me(): Promise<{ oid: string; name: string }>;
 }
+
+/** Where a message to edit lives: a chat (or the self-chat), or a channel root post, or a reply in its thread. */
+export type EditTarget = { kind: "chat"; chatId: string } | { kind: "channel"; addr: ChannelAddr; replyTo?: string };
 
 /** The script logs progress to stderr and emits exactly one JSON line on stdout. */
 export function lastJsonLine<T>(stdout: string): T {
@@ -209,6 +214,10 @@ export class ScriptBackend implements Backend {
 
 	react(): Promise<never> {
 		return Promise.reject(new Error('reactions need the graph backend; set "backend": "graph" in ~/.pi/agent/teams.json'));
+	}
+
+	editMessage(): Promise<never> {
+		return Promise.reject(new Error('message edits need the graph backend; set "backend": "graph" in ~/.pi/agent/teams.json'));
 	}
 
 	transcript(): Promise<never> {
