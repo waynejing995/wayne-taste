@@ -36,7 +36,9 @@ Answer each check with yes, no, or not applicable. Cite the design section or `p
 9. **Every automatic loop is bounded.** Each retry, repair, poll, and agent iteration has a cap, a stop condition, an observable state, and one owner.
 10. **User-facing interactions do not block on slow work without explicit justification.** For each user-facing action, declare the target time to interactive feedback and to completion (as `Current / Target / Acceptance` per `spec-contract.md`), and explicitly question whether any synchronous blocking on the request path is actually necessary. Slow I/O or batch work (git operations, file parsing/indexing, external network calls, long batches) must not freeze the user's subsequent actions unless a stated requirement demands synchronous completion; work offloaded to the background must be persisted in durable state and recoverable across restarts and hot deploys, with observable progress and failure recovery.
 
-Checks 1, 2, 4, 5, 9, and 10 guard runtime behavior: a "no" can produce a wrong result, unbounded work, or a frozen user workflow. Checks 3, 6, 7, and 8 guard the cost of change. Each consumer of this file maps the two classes to its own severity scale.
+11. **Every error and abnormal behavior surfaces visibly without crashing the system.** Logging alone is never sufficient. Request-path failures propagate an explicit error to the caller; background, async, and loop anomalies (silent failures, non-convergence, stalled jobs, unexpected refusals, invariant breaks) emit through the repository's active alerting/error channel with deduplication so operators see them immediately. Runtime faults are isolated to the failing request, task, or item and never crash the service (only broken startup config/env crashes at boot).
+
+Checks 1, 2, 4, 5, 9, 10, and 11 guard runtime behavior: a "no" can produce a wrong result, unbounded work, silent failures, or a frozen user workflow. Checks 3, 6, 7, and 8 guard the cost of change. Each consumer of this file maps the two classes to its own severity scale.
 
 ## Make the answer hold after the review
 

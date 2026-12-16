@@ -27,9 +27,9 @@ An observation that contradicts the conclusion changes the conclusion; never exp
 
 Each piece of state lives in one place; derived views (UI, cache, index, replicas) are reconstructible from it. The bug is one concept stored in several places with different semantics. Schema first: define the data shape before behavior; two answers to "where does this state live" → not designed yet.
 
-### Fail Loud
+### Fail Loud, Never Crash the System
 
-A failure raises or gets logged — that is the whole bar; how much to defend is Occam's call. Fallbacks are explicit: a log warning that names the fallback and why it fired, plus a test. Never `try/except: pass`; no sentinel defaults (empty string, UTC, empty list) hiding a fallback. Missing config, unsupported platform, bad env → crash at startup.
+Logging alone is not failure handling. Every error or abnormal behavior (raised failures, silent/non-converging loops, stalled async work, unexpected refusals, invariant violations) must surface visibly: on a request path, propagate/return the error to the caller; on a background/async path with no waiting caller, report it through the repository's active alerting/error channel (with deduplication) and record visible error state. Never crash the process/service on a runtime fault — isolate the failure to the affected request, task, or item so healthy work keeps serving (only broken startup config, unsupported platform, or bad env crashes at boot). Fallbacks are explicit: log + surface/metric + test; never `try/except: pass` or silent sentinel defaults.
 
 ### Push, Don't Poll
 

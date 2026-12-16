@@ -32,7 +32,7 @@ Keep the Gemini subagent read-only (no repository edits). If the Gemini call fai
 - Components and ownership
 - Data and state ownership
 - Interfaces and boundaries
-- Failure behavior and rollback
+- Failure behavior, anomaly alerting (never log-only; reuse the repo's active alerting/error channel for background/loop/invariant anomalies; isolate runtime faults so the service never crashes), and rollback
 - User-perceived latency and async boundary (per user action: interactive feedback vs completion path, explicit justification for any step that blocks synchronously, where slow work decouples off the request path, and how background work survives restarts/hot deploys)
 - Verification plan
 - Any unverified inference labeled `[guess]` so Node D checks it against code, logs, or production data before adoption
@@ -57,7 +57,7 @@ Cover:
 2. Components and ownership
 3. Data and state ownership
 4. Interfaces
-5. Failure behavior and rollback
+5. Failure behavior, anomaly alerting (never log-only; isolate faults so the system never crashes), and rollback
 6. User-perceived latency and async boundary
 7. Verification
 
