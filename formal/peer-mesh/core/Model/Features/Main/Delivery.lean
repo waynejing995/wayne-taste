@@ -41,7 +41,7 @@ structure Inv (s : St) : Prop where
   lo : s.crashes ≤ s.injections
   hi : s.injections ≤ s.crashes + 1
   fresh : s.db = .none → Fresh s
-  win : s.window = true → s.injections = s.crashes + 1 ∧ s.mem = false ∧ s.pending = false
+  win : s.window = true → s.injections = s.crashes ∧ s.mem = false ∧ s.pending = false
   memU : s.mem = true → s.injections = s.crashes + 1
   pendMem : s.pending = true → s.mem = true
   prot : s.injections = s.crashes + 1 → s.window = false → s.mem = false →
@@ -60,7 +60,7 @@ theorem db_ne_none_of_down (s : St) (h : Inv s) (f : Down) (rest : List Down)
   simp [this] at hd
 
 theorem inv_recvFrame (s : St) (f : Down) (rest : List Down) (h : Inv s)
-    (hd : s.down = f :: rest) (hw : s.window = false) : Inv (recvFrame s f rest) := by
+    (hd : s.down = f :: rest) : Inv (recvFrame s f rest) := by
   have hne := db_ne_none_of_down s h f rest hd
   obtain ⟨lo, hi, fresh, win, memU, pendMem, prot, sorted, ackd, upInj, delInj⟩ := h
   have hsr : Sorted rest := sorted_tail f rest (hd ▸ sorted)
@@ -71,7 +71,7 @@ theorem inv_recvFrame (s : St) (f : Down) (rest : List Down) (h : Inv s)
     have hnd : .deliver ∉ rest := by rw [hd] at sorted; exact sorted
     refine ⟨lo, hi, ?_, ?_, ?_, ?_, ?_, hsr, ?_, upInj, delInj⟩
     · intro h0; exact absurd h0 hne
-    · intro h1; simp [hw] at h1
+    · intro h1; exact ⟨(win h1).1, rfl, rfl⟩
     · intro h1; simp at h1
     · intro h1; simp at h1
     · intro _ _ _; exact ⟨ha.1, hnd⟩
@@ -84,7 +84,7 @@ theorem inv_recvFrame (s : St) (f : Down) (rest : List Down) (h : Inv s)
       have hu := memU hm
       refine ⟨lo, hi, ?_, ?_, ?_, ?_, ?_, hsr, ?_, ?_, delInj⟩
       · intro h0; exact absurd h0 hne
-      · intro h1; simp [hw] at h1
+      · intro h1; have := (win h1).2.1; simp [hm] at this
       · intro _; exact hu
       · intro _; rfl
       · intro _ _ h2; simp at h2
@@ -96,22 +96,32 @@ theorem inv_recvFrame (s : St) (f : Down) (rest : List Down) (h : Inv s)
         cases hp : s.pending
         · rfl
         · have := pendMem hp; simp [hm] at this
-      have hlt : s.injections ≠ s.crashes + 1 := by
-        intro heq
-        have := (prot heq hw hm).2
-        simp [hd] at this
-      refine ⟨by simp; omega, by simp; omega, ?_, ?_, ?_, ?_, ?_, hsr, ?_, ?_, ?_⟩
-      · intro h0; exact absurd h0 hne
-      · intro _; exact ⟨by simp; omega, rfl, hp⟩
-      · intro h2; simp at h2
-      · intro h2; simp [hp] at h2
-      · intro _ h2; simp at h2
-      · intro hm'; exact ackd (by simp [hd, hm'])
-      · intro _; simp
-      · intro _; simp
+      cases hw : s.window with
+      | true =>
+        simp only [ite_true]
+        refine ⟨lo, hi, ?_, ?_, ?_, ?_, ?_, hsr, ?_, upInj, delInj⟩
+        · intro h0; exact absurd h0 hne
+        · intro _; exact ⟨(win hw).1, rfl, hp⟩
+        · intro h2; simp at h2
+        · intro h2; simp [hp] at h2
+        · intro _ h2; simp at h2
+        · intro hm'; exact ackd (by simp [hd, hm'])
+      | false =>
+        simp only [Bool.false_eq_true, ite_false]
+        have hlt : s.injections ≠ s.crashes + 1 := by
+          intro heq
+          have := (prot heq hw hm).2
+          simp [hd] at this
+        refine ⟨lo, hi, ?_, ?_, ?_, ?_, ?_, hsr, ?_, upInj, delInj⟩
+        · intro h0; exact absurd h0 hne
+        · intro _; refine ⟨?_, rfl, hp⟩; show s.injections = s.crashes; omega
+        · intro h2; simp at h2
+        · intro h2; simp [hp] at h2
+        · intro _ h2; simp at h2
+        · intro hm'; exact ackd (by simp [hd, hm'])
 
 theorem inv_step (s : St) (e : Ev) (h : Inv s) (he : e ≠ .clientRecvReordered)
-    (ht : e ≠ .clientRecvThrows true) (hk : e ≠ .takeover) : Inv (step s e) := by
+    (ht : e ≠ .clientInjectFails true) (hk : e ≠ .takeover) : Inv (step s e) := by
   have h0 := h
   obtain ⟨lo, hi, fresh, win, memU, pendMem, prot, sorted, ackd, upInj, delInj⟩ := h
   cases e with
@@ -172,14 +182,10 @@ theorem inv_step (s : St) (e : Ev) (h : Inv s) (he : e ≠ .clientRecvReordered)
     · intro h1 h2 h3; exact (prot h1 h2 h3).1
   | clientRecv =>
     simp only [step]
-    cases hw : s.window with
-    | true => simp only [ite_true]; exact h0
-    | false =>
-      simp only [Bool.false_eq_true, ite_false]
-      cases hd : s.down with
-      | nil => exact h0
-      | cons f rest => exact inv_recvFrame s f rest h0 hd hw
-  | clientRecvThrows q =>
+    cases hd : s.down with
+    | nil => exact h0
+    | cons f rest => exact inv_recvFrame s f rest h0 hd
+  | clientInjectFails q =>
     have hq : q = false := by
       cases q
       · rfl
@@ -187,31 +193,18 @@ theorem inv_step (s : St) (e : Ev) (h : Inv s) (he : e ≠ .clientRecvReordered)
     subst hq
     simp only [step]
     cases hw : s.window with
-    | true => simp only [ite_true]; exact h0
-    | false =>
-      simp only [Bool.false_eq_true, ite_false]
-      cases hd : s.down with
-      | nil => exact h0
-      | cons f rest =>
-        cases f with
-        | acked => exact inv_recvFrame s .acked rest h0 hd hw
-        | deliver =>
-          simp only
-          cases hm : s.mem with
-          | true => simp only [ite_true]; exact inv_recvFrame s .deliver rest h0 hd hw
-          | false =>
-            simp only [Bool.false_eq_true, ite_false]
-            have hne := db_ne_none_of_down s h0 .deliver rest hd
-            have hsr : Sorted rest := sorted_tail .deliver rest (hd ▸ sorted)
-            refine ⟨lo, hi, ?_, ?_, ?_, ?_, ?_, hsr, ?_, upInj, delInj⟩
-            · intro h1; exact absurd h1 hne
-            · intro h1; simp at h1
-            · intro h1; simp at h1
-            · intro h1; have := pendMem h1; simp [hm] at this
-            · intro h1 _ _
-              have := (prot h1 hw hm).2
-              simp [hd] at this
-            · intro hm'; exact ackd (by simp [hd, hm'])
+    | false => simp only [Bool.not_false, ite_true]; exact h0
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ite_false]
+      have hwi := win hw
+      have hne : s.db ≠ .none := fun h1 => by
+        have := (fresh h1).2.2.2.2.2.2; simp [hw] at this
+      refine ⟨lo, hi, ?_, ?_, ?_, ?_, ?_, sorted, ackd, upInj, delInj⟩
+      · intro h1; exact absurd h1 hne
+      · intro h1; simp at h1
+      · intro h1; simp [hwi.2.1] at h1
+      · intro h1; simp [hwi.2.2] at h1
+      · intro h1; simp at h1; omega
   | clientMark fileOk =>
     simp only [step]
     cases hw : s.window with
@@ -221,13 +214,14 @@ theorem inv_step (s : St) (e : Ev) (h : Inv s) (he : e ≠ .clientRecvReordered)
       have hwi := win hw
       have hne : s.db ≠ .none := fun h1 => by
         have := (fresh h1).2.2.2.2.2.2; simp [hw] at this
-      refine ⟨lo, hi, ?_, ?_, ?_, ?_, ?_, sorted, ackd, ?_, delInj⟩
+      refine ⟨by simp; omega, by simp; omega, ?_, ?_, ?_, ?_, ?_, sorted, ackd, ?_, ?_⟩
       · intro h1; exact absurd h1 hne
       · intro h1; simp at h1
-      · intro _; exact hwi.1
+      · intro _; simp; omega
       · intro _; rfl
       · intro _ _ h3; simp at h3
-      · intro _; simp; omega
+      · intro _; simp
+      · intro _; simp
   | hubRecvAck =>
     simp only [step]
     by_cases hu : s.up = 0
@@ -262,7 +256,7 @@ theorem inv_step (s : St) (e : Ev) (h : Inv s) (he : e ≠ .clientRecvReordered)
       · simp [Sorted]
       · simp
       · intro h1; simp at h1
-      · intro h1; exact delInj h1
+      · intro h1; simp
     | false =>
       cases hm : s.mem with
       | true =>
@@ -385,7 +379,7 @@ theorem queued_leaves_only_by_ack_or_expiry (evs : List Ev) (e : Ev) (hf : FifoT
   have hinv := inv_run init evs inv_init hf ht hk
   generalize runTrace init evs = s at hinv hq hn ⊢
   have recv_db : ∀ f rest, (recvFrame s f rest).db = s.db := by
-    intro f rest; cases f <;> simp only [recvFrame] <;> (try split) <;> rfl
+    intro f rest; cases f <;> simp only [recvFrame] <;> (repeat' split) <;> rfl
   cases e with
   | hubRecvAck =>
     left; refine ⟨rfl, ?_⟩
@@ -403,24 +397,13 @@ theorem queued_leaves_only_by_ack_or_expiry (evs : List Ev) (e : Ev) (hf : FifoT
   | clientRecv =>
     exfalso; apply hn; simp only [step]; split
     · exact hq
-    · split
-      · exact hq
-      · rw [recv_db]; exact hq
+    · rw [recv_db]; exact hq
   | clientRecvReordered =>
     exfalso; apply hn; simp only [step]; split
     · exact hq
-    · split
-      · exact hq
-      · rw [recv_db]; exact hq
-  | clientRecvThrows q =>
-    exfalso; apply hn; simp only [step]; split
-    · exact hq
-    · split
-      · split
-        · rw [recv_db]; exact hq
-        · exact hq
-      · rw [recv_db]; exact hq
-      · exact hq
+    · rw [recv_db]; exact hq
+  | clientInjectFails q =>
+    exfalso; apply hn; simp only [step]; split <;> simp [hq]
 
 /-- Definitional check of the hello branch: a recipient that connects while its row is queued
 gets the row as its only frame. -/

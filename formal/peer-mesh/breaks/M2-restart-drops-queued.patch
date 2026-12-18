@@ -1,7 +1,7 @@
 diff -r a/Model/Features/Main/MeshVeil.lean b/Model/Features/Main/MeshVeil.lean
 --- a/Model/Features/Main/MeshVeil.lean
 +++ b/Model/Features/Main/MeshVeil.lean
-@@ -94,6 +94,7 @@
+@@ -102,6 +102,7 @@
  
  -- SIGTERM: every socket closes with 1012; SQLite and receiver files survive.
  action hubRestart {

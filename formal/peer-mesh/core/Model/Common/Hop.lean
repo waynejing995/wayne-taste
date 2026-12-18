@@ -1,8 +1,8 @@
 import Model.Common.Boundary
 
 /-!
-Hop counting and the client chain parent: `omp-config/peer-mesh/store.ts:166-216` (insert) and
-`omp-config/extensions/peer-mesh.ts` (chain parent: deliver 245, peer_send 448, input 522).
+Hop counting and the client chain parent: `omp-config/peer-mesh/store.ts::openStore` (insertTx) and
+`omp-config/extensions/peer-mesh.ts` (chain parent: `deliver`, `peer_send`, the `input` handler).
 
 The store computes a new row's hop from the stored hops of its parents and the client's
 `chain_hop` (D22); the client passes as `chain` and `chain_hop` the highest-hop message it
@@ -33,7 +33,7 @@ def maxOpt : Option Nat → Option Nat → Option Nat
   | some a, none => some a
   | some a, some b => some (max a b)
 
-/-- `store.ts:197` (D22): `0` when no parent hop is known, else one more than the highest of the
+/-- `store.ts::openStore` insertTx (D22): `0` when no parent hop is known, else one more than the highest of the
 stored `reply_to` hop, the stored `chain` hop and the client's `chain_hop`. -/
 def newHop (rows : Rows) (replyTo chain chainHop : Option Nat) : Nat :=
   match maxOpt (maxOpt (hopOf rows replyTo) (hopOf rows chain)) chainHop with
@@ -65,13 +65,13 @@ structure HSt where
 inductive HEv where
   /-- Any peer's `send`, as the store receives it. -/
   | insert (id : Nat) (replyTo chain chainHop : Option Nat)
-  /-- The client under study injects stored row `id` (`extensions/peer-mesh.ts:245`). -/
+  /-- The client under study injects stored row `id` (`extensions/peer-mesh.ts::deliver`). -/
   | inject (id : Nat)
-  /-- An `input` event with source `interactive` (D23, `extensions/peer-mesh.ts:522`). -/
+  /-- An `input` event with source `interactive` (D23, `extensions/peer-mesh.ts` `input` handler). -/
   | humanInput
-  /-- The sweep deletes a finished row (`store.ts:233`). -/
+  /-- The sweep deletes a finished row (`store.ts::openStore` sweepTx). -/
   | retain (id : Nat)
-  /-- The client under study calls `peer_send`; the extension adds its chain parent (`extensions/peer-mesh.ts:448`). -/
+  /-- The client under study calls `peer_send`; the extension adds its chain parent (`extensions/peer-mesh.ts` `peer_send`). -/
   | clientSend (id : Nat) (replyTo : Option Nat)
 
 def hinit : HSt := ⟨fun _ => none, fun _ => false, none, none⟩

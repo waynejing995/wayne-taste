@@ -26,3 +26,5 @@ Model.Tests.trace_throw_after_queue_duplicates
 Model.Tests.trace_chain_hop_without_row
 Model.Tests.trace_takeover_duplicates
 Model.Tests.trace_retained_chain_keeps_hop
+Model.Tests.trace_redelivery_in_flight_no_duplicate
+Model.Tests.trace_inject_fails_redelivered_once

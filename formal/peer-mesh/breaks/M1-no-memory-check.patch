@@ -1,12 +1,12 @@
 diff -r a/Model/Features/Main/MeshVeil.lean b/Model/Features/Main/MeshVeil.lean
 --- a/Model/Features/Main/MeshVeil.lean
 +++ b/Model/Features/Main/MeshVeil.lean
-@@ -105,7 +105,7 @@
+@@ -113,7 +113,7 @@
+ action recvDeliver (m : msg) {
    require chDel m
-   require ∀ W, window W → dst W ≠ dst m
    chDel m := false
 -  if mem m then
 +  if false then
      chAck m := true
    else
-     if injected m then
+     if ¬ window m then

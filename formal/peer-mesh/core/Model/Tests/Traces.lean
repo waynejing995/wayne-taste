@@ -18,16 +18,34 @@ theorem trace_lost_ack_hub_restart_no_duplicate :
     s.injections = 1 ∧ s.db = .delivered := by
   decide
 
-/-- D10 accepted cost: omp dies between injecting and recording; the id is injected again. -/
+/-- D10 accepted cost: omp dies while the `sendUserMessage` call is in flight; the id is
+injected again. -/
 theorem trace_crash_in_window_duplicates :
-    let s := runTrace init [.connect true, .send true, .clientRecv, .clientCrash, .connect true, .clientRecv]
+    let s := runTrace init [.connect true, .send true, .clientRecv, .clientCrash, .connect true, .clientRecv,
+      .clientMark true]
     s.injections = 2 ∧ s.crashes = 1 := by
+  decide
+
+/-- The call is in flight when the socket drops; the redelivery on the new socket is dropped,
+and the settling call acks on the new socket. One injection, row delivered. -/
+theorem trace_redelivery_in_flight_no_duplicate :
+    let s := runTrace init [.connect true, .send true, .clientRecv, .disconnect, .connect true, .clientRecv,
+      .clientMark true, .hubRecvAck]
+    s.injections = 1 ∧ s.db = .delivered := by
+  decide
+
+/-- The call rejects asynchronously (OBL-OMP-01 holds: nothing queued): nothing is recorded or
+acked, the row stays queued, and the next redelivery injects it once. -/
+theorem trace_inject_fails_redelivered_once :
+    let s := runTrace init [.connect true, .send true, .clientRecv, .clientInjectFails false, .disconnect,
+      .connect true, .clientRecv, .clientMark true, .hubRecvAck]
+    s.injections = 1 ∧ s.db = .delivered := by
   decide
 
 /-- OBL-NET-01 violated: the acked frame overtakes the redelivered deliver frame. -/
 theorem trace_reorder_duplicates :
     let s := runTrace init [.connect true, .send true, .clientRecv, .clientMark true, .disconnect,
-      .connect true, .hubRecvAck, .clientRecvReordered, .clientRecv]
+      .connect true, .hubRecvAck, .clientRecvReordered, .clientRecv, .clientMark true]
     s.injections = 2 ∧ s.crashes = 0 := by
   decide
 
@@ -69,14 +87,14 @@ theorem trace_file_write_fails_no_duplicate :
 /-- D19 accepted cost: the file write failed and omp died before the ack committed. -/
 theorem trace_file_fail_then_crash_duplicates :
     let s := runTrace init [.connect true, .send true, .clientRecv, .clientMark false, .clientCrash,
-      .connect true, .clientRecv]
+      .connect true, .clientRecv, .clientMark true]
     s.injections = 2 ∧ s.crashes = 1 := by
   decide
 
-/-- OBL-OMP-01 violated: sendUserMessage queued the text and then threw. -/
+/-- OBL-OMP-01 violated: sendUserMessage queued the text and then rejected. -/
 theorem trace_throw_after_queue_duplicates :
-    let s := runTrace init [.connect true, .send true, .clientRecvThrows true, .disconnect,
-      .connect true, .clientRecv]
+    let s := runTrace init [.connect true, .send true, .clientRecv, .clientInjectFails true, .disconnect,
+      .connect true, .clientRecv, .clientMark true]
     s.injections = 2 ∧ s.crashes = 0 := by
   decide
 
@@ -95,7 +113,7 @@ theorem trace_retained_chain_keeps_hop :
 /-- OBL-CALLER-01 violated: a second live process takes the address while a deliver is on the
 older socket; each process injects the id once. -/
 theorem trace_takeover_duplicates :
-    let s := runTrace init [.connect true, .send true, .takeover, .clientRecv]
+    let s := runTrace init [.connect true, .send true, .takeover, .clientRecv, .clientMark true]
     s.injections = 2 ∧ s.crashes = 0 := by
   decide
 

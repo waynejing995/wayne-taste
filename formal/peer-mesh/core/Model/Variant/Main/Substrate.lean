@@ -3,23 +3,23 @@ import Model.Common.Hop
 
 namespace Model.Main
 
-/-- `DEFAULT_MAX_HOPS`, `omp-config/peer-mesh/protocol.ts:10` (default 6). -/
+/-- `DEFAULT_MAX_HOPS`, `omp-config/peer-mesh/protocol.ts::DEFAULT_MAX_HOPS` (default 6). -/
 def maxHops : Nat := 6
 
 def obligations : List OpenObligation := [
   { id := "OBL-NET-01", owner := "platform"
-    source := { file := "omp-config/extensions/peer-mesh.ts", lines := "341-385 (connect: one WebSocket)", rev := "sync_commit" }
+    source := { file := "omp-config/extensions/peer-mesh.ts", lines := "connect (one WebSocket)", rev := "sync_commit" }
     assumption := "Frames on one WebSocket reach the peer in the order they were sent (TCP, RFC 6455)."
     hypothesis := ``Model.FifoTrace
     ifViolated := "An acked frame overtaking a deliver frame removes the id from the receiver set first; the id is injected twice. See Model.Tests.trace_reorder_duplicates." },
   { id := "OBL-OMP-01", owner := "external"
-    source := { file := "omp-config/extensions/peer-mesh.ts", lines := "232-237", rev := "sync_commit" }
-    assumption := "A pi.sendUserMessage call that throws queued nothing into the session."
+    source := { file := "omp-config/extensions/peer-mesh.ts", lines := "deliver (await sendUserMessage, catch)", rev := "sync_commit" }
+    assumption := "A pi.sendUserMessage call that throws, or whose promise rejects, queued nothing into the session."
     hypothesis := ``Model.ThrowQueuesNothing
     ifViolated := "The unrecorded id is redelivered after reconnect and injected again. See Model.Tests.trace_throw_after_queue_duplicates." },
   { id := "OBL-CALLER-01", owner := "caller"
-    source := { file := "omp-config/peer-mesh/protocol.ts", lines := "486-487 (PEER_MESH_NAME from env only)", rev := "sync_commit" }
-    assumption := "One live omp process per peer address (PEER_MESH_NAME comes from the process environment only)."
+    source := { file := "omp-config/extensions/peer-mesh.ts", lines := "acquireAddressLock (one live pid per address on a host); protocol.ts::peerAddress (host label in the address)", rev := "sync_commit" }
+    assumption := "One live omp process per peer address: the address lock enforces it on one host; across hosts it holds when every host has its own host label."
     hypothesis := ``Model.OneProcessPerAddress
     ifViolated := "A deliver already on the older socket and the redelivery to the newer one are each injected once. See Model.Tests.trace_takeover_duplicates." }
 ]
@@ -27,15 +27,15 @@ def obligations : List OpenObligation := [
 def approximations : List ApproxLedgerEntry := [
   { id := "APX-01", element := "Lean core delivery: one message id"
     kind := "over"
-    evidence := "Hub and extension transitions touch one id; the synchronous deliver handler (extensions/peer-mesh.ts:227-244, D19) blocks other ids while it runs, so dropping them only adds interleavings."
+    evidence := "Hub and extension transitions touch one id: receiverIds and injecting are per-id sets in extensions/peer-mesh.ts::deliver, and persistReceiverIds rewrites the whole set synchronously, so another id never drops this id's entry; dropping the other ids only adds interleavings."
     trust := .agentReviewed },
-  { id := "APX-02", element := "Deliver handler as clientRecv then clientMark, with crash points between and after"
+  { id := "APX-02", element := "Deliver handler as clientRecv (call started) then clientMark or clientInjectFails (call settled), other frames read in between, crash points anywhere"
     kind := "exact"
-    evidence := "extensions/peer-mesh.ts:227-246 (D19): check, sendUserMessage (returns void), memory, writeFileSync+renameSync, ack, with no await."
+    evidence := "extensions/peer-mesh.ts::deliver: known id -> ack; id in injecting -> drop; else add to injecting, await sendUserMessage (omp returns its promise), catch -> notify and record nothing; then memory, writeFileSync+renameSync, ack. The listeners read no frame after session_shutdown (clientCrash)."
     trust := .agentReviewed },
   { id := "APX-03", element := "SQLite rows survive hubRestart"
     kind := "exact"
-    evidence := "store.ts:79 (WAL, synchronous=FULL); hub.ts answers each frame after the store call returns."
+    evidence := "store.ts::openStore (WAL, synchronous=FULL); hub.ts::startHub answers each frame after the store call returns."
     trust := .unreviewed },
   { id := "APX-04", element := "Veil: one boolean per frame kind and message; chAck kept nondeterministically after hubAck"
     kind := "over"
