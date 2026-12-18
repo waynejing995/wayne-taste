@@ -155,6 +155,8 @@ export function startHub(opts: HubOptions): RunningHub {
     }
   }
 
+  runSweep();
+
   let server: Server<SocketState>;
   try {
     server = Bun.serve<SocketState>({
@@ -472,7 +474,6 @@ export function startHub(opts: HubOptions): RunningHub {
     throw err;
   }
 
-  runSweep();
   const timer = setInterval(runSweep, sweepMs);
   const actualPort = server.port ?? requestedPort;
   logEvent("listening", { port: actualPort, listen: opts.listen });
