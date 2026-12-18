@@ -129,7 +129,6 @@ export function openStore(dbPath: string): Store {
   `);
   const touchPeerStmt = db.query("UPDATE peers SET last_seen = ? WHERE peer = ?");
   const knownPeersStmt = db.query("SELECT peer, host, name, last_seen, session, cwd FROM peers");
-  const getHopStmt = db.query<{ hop: number }, [string]>("SELECT hop FROM messages WHERE msg_id = ?");
   const findMessageStmt = db.query<{ to_peer: string; hop: number }, [string]>(
     "SELECT to_peer, hop FROM messages WHERE msg_id = ?",
   );
@@ -178,7 +177,7 @@ export function openStore(dbPath: string): Store {
 
   const insertTx = db.transaction(
     (m: Parameters<Store["insertMessage"]>[0]): ReturnType<Store["insertMessage"]> => {
-      const existing = getHopStmt.get(m.msg_id);
+      const existing = findMessageStmt.get(m.msg_id);
       if (existing) {
         return { status: "duplicate", hop: existing.hop };
       }
@@ -186,7 +185,7 @@ export function openStore(dbPath: string): Store {
       const candidates: number[] = [];
       let replyParentStored = false;
       if (m.reply_to !== undefined) {
-        const replyRow = getHopStmt.get(m.reply_to);
+        const replyRow = findMessageStmt.get(m.reply_to);
         if (!replyRow) {
           return { error: "bad_reply_to" };
         }
@@ -196,7 +195,7 @@ export function openStore(dbPath: string): Store {
 
       let chainParentStored = false;
       if (m.chain !== undefined) {
-        const chainRow = getHopStmt.get(m.chain);
+        const chainRow = findMessageStmt.get(m.chain);
         if (chainRow) {
           chainParentStored = true;
           candidates.push(chainRow.hop);

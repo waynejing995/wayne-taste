@@ -199,7 +199,6 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 				return true;
 			}
 			if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
-				receiverReady = false;
 				status(`mesh: address in use by pid ${pid}`);
 				notify(`peer-mesh: address ${address} in use by pid ${pid}`);
 				return false;
@@ -619,16 +618,8 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		pending.clear();
 		current?.close(1000, "omp shutdown");
 		current = undefined;
-		if (lockFile) {
-			try {
-				if (fs.readFileSync(lockFile, "utf8").trim() === String(process.pid)) {
-					fs.unlinkSync(lockFile);
-				}
-			} catch (error) {
-				const code = errorCode(error);
-				if (code !== "ENOENT" && code !== "ENOTDIR") surface(error);
-			}
-			lockFile = undefined;
-		}
+		const ownLock = lockFile;
+		lockFile = undefined;
+		if (ownLock && fs.existsSync(ownLock) && fs.readFileSync(ownLock, "utf8").trim() === String(process.pid)) fs.unlinkSync(ownLock);
 	}));
 }
