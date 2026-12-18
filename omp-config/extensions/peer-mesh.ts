@@ -22,6 +22,7 @@ import {
 } from "../peer-mesh/protocol.ts";
 
 const PEER_TOOLS = ["peer_list", "peer_send", "peer_history"];
+const AUTH_PROBE_TIMEOUT_MS = 10_000;
 type RootContext = {
 	hasUI: boolean;
 	mode: string;
@@ -54,8 +55,24 @@ type MeshPi = ExtensionAPI & {
 	};
 	getActiveTools(): string[];
 	setActiveTools(names: string[]): unknown;
-	sendUserMessage(text: string, options: { deliverAs: "followUp" | "steer"; attribution: "agent" }): void;
+	sendUserMessage(text: string, options: { deliverAs: "followUp" | "steer"; attribution: "agent" }): void | Promise<void>;
 };
+
+function errorCode(error: unknown): string | undefined {
+	if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
+		return error.code;
+	}
+	return undefined;
+}
+
+function isPidAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return errorCode(error) === "EPERM";
+	}
+}
 
 function homeDirectory(): string {
 	return process.env.HOME || os.homedir();
@@ -97,12 +114,15 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 	let receiverReady = false;
 	let address: string | undefined;
 	let receiverFile: string | undefined;
+	let lockFile: string | undefined;
 	let config = resolved.kind === "on" ? resolved.config : undefined;
 	const receiverIds = new Set<string>();
+	const injecting = new Set<string>();
 	const pending = new Map<string, Pending>();
 	const notifiedErrors = new Set<string>();
 	let current: WebSocket | undefined;
 	let welcomed = false;
+	let connectGeneration = 0;
 	let reconnectTimer: unknown;
 	let heartbeatTimer: unknown;
 	let reconnectDelay = 0;
@@ -154,10 +174,50 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		fs.renameSync(temp, receiverFile);
 	}
 
+	function writeLockFile(lockPath: string): void {
+		const fd = fs.openSync(lockPath, "wx", 0o600);
+		try {
+			fs.writeFileSync(fd, String(process.pid));
+		} finally {
+			fs.closeSync(fd);
+		}
+	}
+
+	function acquireAddressLock(lockPath: string): boolean {
+		fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+		fs.chmodSync(path.dirname(lockPath), 0o700);
+		try {
+			writeLockFile(lockPath);
+			lockFile = lockPath;
+			return true;
+		} catch (error) {
+			if (errorCode(error) !== "EEXIST") throw error;
+			const raw = fs.readFileSync(lockPath, "utf8").trim();
+			const pid = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+			if (pid === process.pid) {
+				lockFile = lockPath;
+				return true;
+			}
+			if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
+				receiverReady = false;
+				status(`mesh: address in use by pid ${pid}`);
+				notify(`peer-mesh: address ${address} in use by pid ${pid}`);
+				return false;
+			}
+			fs.rmSync(lockPath, { force: true });
+			writeLockFile(lockPath);
+			lockFile = lockPath;
+			return true;
+		}
+	}
+
 	function loadReceiverIds(): boolean {
 		if (!address) return false;
-		receiverFile = path.join(homeDirectory(), ".wayne", "peer-mesh", "client", `${address}.json`);
+		const clientDir = path.join(homeDirectory(), ".wayne", "peer-mesh", "client");
+		receiverFile = path.join(clientDir, `${address}.json`);
+		const lockPath = path.join(clientDir, `${address}.lock`);
 		try {
+			if (!acquireAddressLock(lockPath)) return false;
 			if (fs.existsSync(receiverFile)) {
 				const parsed: unknown = JSON.parse(fs.readFileSync(receiverFile, "utf8"));
 				if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === "string")) throw new Error("receiver set is not a JSON string array");
@@ -194,7 +254,7 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 	}
 
 	function scheduleReconnect(): void {
-		if (stopped || reconnectTimer !== undefined || !ctx) return;
+		if (stopped || current || reconnectTimer !== undefined || !ctx) return;
 		reconnectDelay = nextBackoff(reconnectDelay, Math.random);
 		status("mesh ↻");
 		reconnectTimer = ctx.setTimeout(safe(() => {
@@ -204,14 +264,22 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 	}
 
 	async function probeAuth(): Promise<void> {
-		if (!config) return;
+		if (!config || !ctx) return;
+		const generation = connectGeneration;
+		const probeCtx = ctx;
 		const url = new URL(config.url);
 		url.protocol = url.protocol === "wss:" ? "https:" : "http:";
 		url.pathname = "/v1/auth";
 		url.search = "";
 		url.hash = "";
+		const abort = new AbortController();
+		const timer = probeCtx.setTimeout(() => abort.abort(), AUTH_PROBE_TIMEOUT_MS);
 		try {
-			const response = await fetch(url, { headers: { Authorization: `Bearer ${config.token}` } });
+			const response = await fetch(url, {
+				headers: { Authorization: `Bearer ${config.token}` },
+				signal: abort.signal,
+			});
+			if (generation !== connectGeneration || current) return;
 			if (response.status === 401) {
 				stopped = true;
 				status("mesh: auth failed");
@@ -220,20 +288,27 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 			}
 			scheduleReconnect();
 		} catch {
+			if (generation !== connectGeneration || current) return;
 			scheduleReconnect();
+		} finally {
+			probeCtx.clearTimer(timer);
 		}
 	}
 
-	function deliver(frame: Extract<HubFrame, { t: "deliver" }>): void {
+	async function deliver(frame: Extract<HubFrame, { t: "deliver" }>): Promise<void> {
 		if (receiverIds.has(frame.msg_id)) {
 			send({ t: "ack", msg_id: frame.msg_id });
 			return;
 		}
+		if (injecting.has(frame.msg_id)) return;
+		injecting.add(frame.msg_id);
 		try {
-			pi.sendUserMessage(formatInbound(frame), { deliverAs: frame.deliver_as, attribution: "agent" });
+			await pi.sendUserMessage(formatInbound(frame), { deliverAs: frame.deliver_as, attribution: "agent" });
 		} catch (error) {
 			notify(`peer-mesh: delivery failed: ${errorText(error)}`);
 			return;
+		} finally {
+			injecting.delete(frame.msg_id);
 		}
 		receiverIds.add(frame.msg_id);
 		try {
@@ -273,7 +348,7 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		}
 	}
 
-	function handleFrame(raw: unknown): void {
+	function handleFrame(raw: unknown): void | Promise<void> {
 		lastFrameAt = Date.now();
 		const parsed = parseHubFrame(typeof raw === "string" ? raw : String(raw));
 		if ("error" in parsed) {
@@ -303,8 +378,7 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 				}), HEARTBEAT_MS);
 				break;
 			case "deliver":
-				deliver(parsed);
-				break;
+				return deliver(parsed);
 			case "acked":
 				if (receiverIds.delete(parsed.msg_id)) {
 					try {
@@ -340,11 +414,13 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 
 	function connect(): void {
 		if (stopped || !ctx || !config || !address || !receiverReady || current || reconnectTimer !== undefined) return;
+		connectGeneration++;
 		const socket = new WebSocket(config.url, { headers: { Authorization: `Bearer ${config.token}` } });
 		current = socket;
 		welcomed = false;
 		status("mesh ↻");
 		socket.addEventListener("open", safe(() => {
+			if (current !== socket || stopped) return;
 			lastFrameAt = Date.now();
 			const name = address!.split(":").slice(1).join(":");
 			const host = address!.slice(0, -(name.length + 1));
@@ -358,8 +434,12 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 				cwd: ctx!.cwd,
 			} satisfies ClientFrame));
 		}));
-		socket.addEventListener("message", safe((event: MessageEvent) => handleFrame(event.data)));
+		socket.addEventListener("message", safe((event: MessageEvent) => {
+			if (current !== socket || stopped) return;
+			return handleFrame(event.data);
+		}));
 		socket.addEventListener("error", safe((event: Event) => {
+			if (current !== socket || stopped) return;
 			const detail = "message" in event ? String(event.message) : "websocket error";
 			status(`mesh: ${detail}`);
 		}));
@@ -418,7 +498,7 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		pi.registerTool({
 			name: "peer_list",
 			label: "Peer List",
-			description: "List peer mesh addresses",
+			description: "List peer-mesh addresses of omp sessions on other machines. For sessions on this machine use agent://peers?all.",
 			parameters: z.object({}),
 			execute: safe(async (_id: string, _params: Record<string, never>, _signal: AbortSignal, _update: unknown, toolCtx: RootContext) => {
 				return isRoot(toolCtx) ? queueRequest("list", { t: "list", req: crypto.randomUUID() }, undefined, _signal) : rootError();
@@ -427,7 +507,7 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		pi.registerTool({
 			name: "peer_send",
 			label: "Peer Send",
-			description: "Send a message to another peer",
+			description: "Send a message to an omp session on another machine through the peer mesh. Sessions on this machine must use omp local peer talk instead: list them with agent://peers?all and message agent://<pid>. peer_send refuses targets on this machine.",
 			parameters: z.object({
 				to: (z.string() as { describe(text: string): unknown }).describe("Peer address"),
 				text: (z.string() as { describe(text: string): unknown }).describe("Message text"),
@@ -436,6 +516,15 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 			}),
 			execute: safe(async (_id: string, params: { to: string; text: string; deliver_as?: "followUp" | "steer"; reply_to?: string }, signal: AbortSignal, _update: unknown, toolCtx: RootContext) => {
 				if (!isRoot(toolCtx)) return rootError();
+				if (address) {
+					const ownHost = address.split(":")[0];
+					if (params.to === ownHost || params.to.startsWith(`${ownHost}:`)) {
+						return {
+							content: [{ type: "text", text: `same_host: ${params.to} is on this machine; use omp local peer talk (agent://peers?all, agent://<pid>), not peer-mesh` }],
+							isError: true,
+						};
+					}
+				}
 				if (Buffer.byteLength(params.text, "utf8") > MAX_TEXT_BYTES) return { content: [{ type: "text", text: "too_large: message text exceeds 32768 bytes" }], isError: true };
 				const frame: Extract<ClientFrame, { t: "send" }> = {
 					t: "send",
@@ -530,5 +619,16 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		pending.clear();
 		current?.close(1000, "omp shutdown");
 		current = undefined;
+		if (lockFile) {
+			try {
+				if (fs.readFileSync(lockFile, "utf8").trim() === String(process.pid)) {
+					fs.unlinkSync(lockFile);
+				}
+			} catch (error) {
+				const code = errorCode(error);
+				if (code !== "ENOENT" && code !== "ENOTDIR") surface(error);
+			}
+			lockFile = undefined;
+		}
 	}));
 }

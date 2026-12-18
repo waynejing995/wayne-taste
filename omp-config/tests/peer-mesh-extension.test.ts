@@ -68,7 +68,7 @@ function makeContext(overrides: Record<string, unknown> = {}) {
 	};
 }
 
-async function load(options: { injectError?: Error } = {}) {
+async function load(options: { injectError?: Error; inject?: (text: string, options: Record<string, unknown>) => void | Promise<void> } = {}) {
 	const loadOptions = options;
 	const handlers = new Map<string, Array<(event: any, ctx: any) => unknown>>();
 	const tools = new Map<string, any>();
@@ -90,6 +90,17 @@ async function load(options: { injectError?: Error } = {}) {
 		sendUserMessage(text: string, options: any) {
 			if (options.injectError) throw options.injectError;
 			if (loadOptions.injectError) throw loadOptions.injectError;
+			if (loadOptions.inject) {
+				const result = loadOptions.inject(text, options);
+				if (result instanceof Promise) {
+					return result.then((value) => {
+						injections.push([text, options]);
+						return value;
+					});
+				}
+				injections.push([text, options]);
+				return result;
+			}
 			injections.push([text, options]);
 		},
 	};
@@ -762,5 +773,359 @@ describe("I4 extension", () => {
 		expect(view.statuses.some(([key, text]) => key === "peer-mesh" && text?.startsWith("mesh: "))).toBe(true);
 		await loaded.emit("session_shutdown", {}, view.ctx);
 		server.stop(true);
+	});
+
+	test("R1-1: deliver sent in same tick as session_shutdown is ignored", async () => {
+		const home = newHome();
+		let client: ServerWebSocket | undefined;
+		const acks: string[] = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					client = ws;
+					ws.send(JSON.stringify({ t: "welcome", peer: "shutdown-race", max_hops: 6, lease_ms: 45000 }));
+				},
+				message(_ws, raw) {
+					const frame = JSON.parse(String(raw)) as ClientFrame;
+					if (frame.t === "ack") acks.push(frame.msg_id);
+				},
+			},
+		});
+		try {
+			configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "shutdown-race" });
+			const loaded = await load();
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => client !== undefined && view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+			client!.send(JSON.stringify({ t: "deliver", msg_id: "shutdown-race-id", from: "h:a", text: "race", hop: 0, max_hops: 6, deliver_as: "followUp", created_at: Date.now() }));
+			await loaded.emit("session_shutdown", {}, view.ctx);
+			await Bun.sleep(50);
+			const receiverFile = path.join(home, ".wayne", "peer-mesh", "client", `${os.hostname().split(".")[0]}:shutdown-race.json`);
+			expect(loaded.injections).toHaveLength(0);
+			expect(!fs.existsSync(receiverFile) || !JSON.parse(fs.readFileSync(receiverFile, "utf8")).includes("shutdown-race-id")).toBe(true);
+			expect(acks).not.toContain("shutdown-race-id");
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("R1-1b: buffered message/error events dispatched on client socket after session_shutdown are ignored", async () => {
+		const home = newHome();
+		const OriginalWebSocket = globalThis.WebSocket;
+		const sockets: WebSocket[] = [];
+		const acks: string[] = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					ws.send(JSON.stringify({ t: "welcome", peer: "buffered-shutdown", max_hops: 6, lease_ms: 45000 }));
+				},
+				message(_ws, raw) {
+					const frame = JSON.parse(String(raw)) as ClientFrame;
+					if (frame.t === "ack") acks.push(frame.msg_id);
+				},
+			},
+		});
+		globalThis.WebSocket = new Proxy(OriginalWebSocket, {
+			construct(target, args, newTarget) {
+				const ws = Reflect.construct(target, args, newTarget) as WebSocket;
+				sockets.push(ws);
+				return ws;
+			},
+		});
+		try {
+			configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "buffered-shutdown" });
+			const loaded = await load();
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => sockets.length === 1 && view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+			await loaded.emit("session_shutdown", {}, view.ctx);
+			const statusCountAtShutdown = view.statuses.length;
+			sockets[0].dispatchEvent(new MessageEvent("message", {
+				data: JSON.stringify({ t: "deliver", msg_id: "buffered-after-shutdown", from: "h:a", text: "late", hop: 0, max_hops: 6, deliver_as: "followUp", created_at: Date.now() }),
+			}));
+			sockets[0].dispatchEvent(new Event("error"));
+			await Bun.sleep(20);
+			const receiverFile = path.join(home, ".wayne", "peer-mesh", "client", `${os.hostname().split(".")[0]}:buffered-shutdown.json`);
+			expect(loaded.injections).toHaveLength(0);
+			expect(!fs.existsSync(receiverFile) || !JSON.parse(fs.readFileSync(receiverFile, "utf8")).includes("buffered-after-shutdown")).toBe(true);
+			expect(acks).not.toContain("buffered-after-shutdown");
+			expect(view.statuses.slice(statusCountAtShutdown)).toHaveLength(0);
+		} finally {
+			globalThis.WebSocket = OriginalWebSocket;
+			server.stop(true);
+		}
+	});
+
+	test("R1-2a: async sendUserMessage rejection does not ack, persist, or leak unhandled rejection", async () => {
+		const home = newHome();
+		let client: ServerWebSocket | undefined;
+		const acks: string[] = [];
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+		process.on("unhandledRejection", onUnhandled);
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					client = ws;
+					ws.send(JSON.stringify({ t: "welcome", peer: "async-fail", max_hops: 6, lease_ms: 45000 }));
+				},
+				message(_ws, raw) {
+					const frame = JSON.parse(String(raw)) as ClientFrame;
+					if (frame.t === "ack") acks.push(frame.msg_id);
+				},
+			},
+		});
+		try {
+			configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "async-fail" });
+			const loaded = await load({ inject: () => Promise.reject(new Error("queue failed")) });
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => client !== undefined && view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+			client!.send(JSON.stringify({ t: "deliver", msg_id: "async-fail-id", from: "h:a", text: "fail", hop: 0, max_hops: 6, deliver_as: "followUp", created_at: Date.now() }));
+			await until(() => view.notifications.some(([text]) => text === "peer-mesh: delivery failed: queue failed"));
+			await Bun.sleep(20);
+			const receiverFile = path.join(home, ".wayne", "peer-mesh", "client", `${os.hostname().split(".")[0]}:async-fail.json`);
+			expect(acks).not.toContain("async-fail-id");
+			expect(!fs.existsSync(receiverFile) || !JSON.parse(fs.readFileSync(receiverFile, "utf8")).includes("async-fail-id")).toBe(true);
+			expect(unhandled).toHaveLength(0);
+			await loaded.emit("session_shutdown", {}, view.ctx);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+			server.stop(true);
+		}
+	});
+
+	test("R1-2b: duplicate deliver while async sendUserMessage is pending injects and acks once", async () => {
+		const home = newHome();
+		let client: ServerWebSocket | undefined;
+		const acks: string[] = [];
+		const deferred = Promise.withResolvers<void>();
+		let attempts = 0;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					client = ws;
+					ws.send(JSON.stringify({ t: "welcome", peer: "async-dup", max_hops: 6, lease_ms: 45000 }));
+				},
+				message(_ws, raw) {
+					const frame = JSON.parse(String(raw)) as ClientFrame;
+					if (frame.t === "ack") acks.push(frame.msg_id);
+				},
+			},
+		});
+		try {
+			configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "async-dup" });
+			const loaded = await load({
+				inject: () => {
+					attempts++;
+					return deferred.promise;
+				},
+			});
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => client !== undefined && view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+			const frame = JSON.stringify({ t: "deliver", msg_id: "async-dup-id", from: "h:a", text: "dup", hop: 0, max_hops: 6, deliver_as: "followUp", created_at: Date.now() });
+			client!.send(frame);
+			client!.send(frame);
+			await until(() => attempts === 1);
+			await Bun.sleep(20);
+			expect(attempts).toBe(1);
+			expect(acks).toHaveLength(0);
+			deferred.resolve();
+			await until(() => acks.length === 1);
+			await Bun.sleep(20);
+			expect(loaded.injections).toHaveLength(1);
+			expect(acks).toEqual(["async-dup-id"]);
+			await loaded.emit("session_shutdown", {}, view.ctx);
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("R1-8a: probeAuth aborts hanging fetch after timeout and schedules reconnect", async () => {
+		const home = newHome();
+		const originalFetch = globalThis.fetch;
+		let authProbeCount = 0;
+		let client: ServerWebSocket | undefined;
+		let connections = 0;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					client = ws;
+					connections++;
+					ws.send(JSON.stringify({ t: "welcome", peer: "probe-timeout", max_hops: 6, lease_ms: 45000 }));
+				},
+				message() {},
+			},
+		});
+		globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+			if (String(input).includes("/v1/auth")) {
+				authProbeCount++;
+				const { promise, reject } = Promise.withResolvers<Response>();
+				const signal = init?.signal;
+				if (signal?.aborted) reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+				else signal?.addEventListener("abort", () => reject(signal.reason ?? new DOMException("Aborted", "AbortError")), { once: true });
+				return promise;
+			}
+			return originalFetch(input, init);
+		}) as typeof fetch;
+		try {
+			configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "probe-timeout" });
+			const loaded = await load();
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => connections === 1 && view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+			client!.close(1006, "drop");
+			await until(() => authProbeCount === 1);
+			view.advance(10_000);
+			await until(() => view.timers.some((t) => !t.cleared && t.ms >= 800 && t.ms < 1500));
+			expect(view.statuses.at(-1)?.[1]).toBe("mesh ↻");
+			for (const t of view.timers) if (!t.cleared && t.ms >= 800 && t.ms < 1500) t.fn();
+			await until(() => connections === 2);
+			await loaded.emit("session_shutdown", {}, view.ctx);
+		} finally {
+			globalThis.fetch = originalFetch;
+			server.stop(true);
+		}
+	});
+
+	test("R1-8b: stale probeAuth 401 after /peers reconnect does not affect new socket", async () => {
+		const home = newHome();
+		const originalFetch = globalThis.fetch;
+		const deferredAuth = Promise.withResolvers<Response>();
+		let authProbeCount = 0;
+		const clients: ServerWebSocket[] = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					clients.push(ws);
+					ws.send(JSON.stringify({ t: "welcome", peer: "probe-stale", max_hops: 6, lease_ms: 45000 }));
+				},
+				message() {},
+			},
+		});
+		globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+			if (String(input).includes("/v1/auth")) {
+				authProbeCount++;
+				return deferredAuth.promise;
+			}
+			return originalFetch(input, init);
+		}) as typeof fetch;
+		try {
+			configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "probe-stale" });
+			const loaded = await load();
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => clients.length === 1 && view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+			clients[0].close(1006, "drop");
+			await until(() => authProbeCount === 1);
+			await loaded.commands.get("peers").handler("reconnect", view.ctx);
+			await until(() => clients.length === 2 && view.statuses.filter(([, text]) => text?.startsWith("mesh ●")).length >= 2);
+			deferredAuth.resolve(new Response(null, { status: 401 }));
+			await Bun.sleep(20);
+			expect(view.statuses.some(([, text]) => text === "mesh: auth failed")).toBe(false);
+			expect(view.notifications.some(([text]) => text.includes("peer-mesh: auth failed"))).toBe(false);
+			expect(clients[1].readyState).toBe(1);
+			await loaded.emit("session_shutdown", {}, view.ctx);
+		} finally {
+			globalThis.fetch = originalFetch;
+			server.stop(true);
+		}
+	});
+
+	test("R1-10a: live foreign address lock blocks connection", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const own = `${os.hostname().split(".")[0]}:locked`;
+		const lockFile = path.join(home, ".wayne", "peer-mesh", "client", `${own}.lock`);
+		fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
+		fs.writeFileSync(lockFile, String(process.ppid));
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "locked" });
+		const loaded = await load();
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await Bun.sleep(30);
+		expect((await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online).toBe(0);
+		expect(view.statuses.some(([, text]) => text === `mesh: address in use by pid ${process.ppid}`)).toBe(true);
+		expect(view.notifications.some(([text]) => text === `peer-mesh: address ${own} in use by pid ${process.ppid}`)).toBe(true);
+		await loaded.emit("session_shutdown", {}, view.ctx);
+		expect(fs.readFileSync(lockFile, "utf8")).toBe(String(process.ppid));
+	});
+
+	test("R1-10b/c: dead pid lock is reclaimed and session_shutdown unlinks own lock", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const deadChild = Bun.spawn(["true"]);
+		await deadChild.exited;
+		const own = `${os.hostname().split(".")[0]}:reclaim`;
+		const lockFile = path.join(home, ".wayne", "peer-mesh", "client", `${own}.lock`);
+		fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
+		fs.writeFileSync(lockFile, String(deadChild.pid));
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "reclaim" });
+		const loaded = await load();
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		expect((await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online).toBe(1);
+		expect(fs.readFileSync(lockFile, "utf8")).toBe(String(process.pid));
+		await loaded.emit("session_shutdown", {}, view.ctx);
+		expect(fs.existsSync(lockFile)).toBe(false);
+	});
+
+	test("R1-10d: unexpected lock release error surfaces visibly on session_shutdown", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const own = `${os.hostname().split(".")[0]}:unlockfail`;
+		const lockFile = path.join(home, ".wayne", "peer-mesh", "client", `${own}.lock`);
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "unlockfail" });
+		const loaded = await load();
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		fs.rmSync(lockFile);
+		fs.mkdirSync(lockFile);
+		await loaded.emit("session_shutdown", {}, view.ctx);
+		expect(view.statuses.some(([, text]) => text?.startsWith("mesh: ") && text.includes("EISDIR"))).toBe(true);
+		expect(view.notifications.some(([text, level]) => level === "error" && text.startsWith("peer-mesh: ") && text.includes("EISDIR"))).toBe(true);
+	});
+
+	test("R1-11: same-host peer_send refuses target and tool descriptions mandate local peer talk", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "selfhost" });
+		const loaded = await load();
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		expect(loaded.tools.get("peer_send").description).toBe("Send a message to an omp session on another machine through the peer mesh. Sessions on this machine must use omp local peer talk instead: list them with agent://peers?all and message agent://<pid>. peer_send refuses targets on this machine.");
+		expect(loaded.tools.get("peer_list").description).toBe("List peer-mesh addresses of omp sessions on other machines. For sessions on this machine use agent://peers?all.");
+		const ownHost = os.hostname().split(".")[0].replace(/[^A-Za-z0-9._-]/gu, "-") || "x";
+		const withName = await execute(loaded.tools.get("peer_send"), { to: `${ownHost}:x`, text: "hi" }, view.ctx);
+		expect(withName.isError).toBe(true);
+		expect(withName.content[0].text.startsWith("same_host:")).toBe(true);
+		const hostOnly = await execute(loaded.tools.get("peer_send"), { to: ownHost, text: "hi" }, view.ctx);
+		expect(hostOnly.isError).toBe(true);
+		expect(hostOnly.content[0].text.startsWith("same_host:")).toBe(true);
+		const hist = await execute(loaded.tools.get("peer_history"), {}, view.ctx);
+		expect(hist.details.messages).toHaveLength(0);
+		await loaded.emit("session_shutdown", {}, view.ctx);
 	});
 });
