@@ -126,6 +126,8 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 	let partialWarned = false;
 	let modeWarned = false;
 	let chainParent: { msg_id: string; hop: number } | undefined;
+	let settledParent: { msg_id: string; hop: number } | undefined;
+	const pendingParents = new Map<string, number>();
 	let peerCount = 0;
 
 	function notify(message: string, level = "error"): void {
@@ -139,6 +141,14 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 
 	function status(text: string | undefined): void {
 		ctx?.ui.setStatus("peer-mesh", text);
+	}
+
+	function refreshChainParent(): void {
+		let next = settledParent;
+		for (const [msgId, hop] of pendingParents) {
+			if (!next || hop > next.hop) next = { msg_id: msgId, hop };
+		}
+		chainParent = next;
 	}
 
 	function surface(error: unknown): void {
@@ -279,17 +289,20 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		}
 		if (injecting.has(frame.msg_id)) return;
 		injecting.add(frame.msg_id);
-		const previousParent = chainParent;
-		if (!chainParent || frame.hop > chainParent.hop) chainParent = { msg_id: frame.msg_id, hop: frame.hop };
+		pendingParents.set(frame.msg_id, frame.hop);
+		refreshChainParent();
 		try {
 			await pi.sendUserMessage(formatInbound(frame), { deliverAs: frame.deliver_as, attribution: "agent" });
 		} catch (error) {
-			if (chainParent?.msg_id === frame.msg_id) chainParent = previousParent;
+			pendingParents.delete(frame.msg_id);
+			refreshChainParent();
 			notify(`peer-mesh: delivery failed: ${errorText(error)}`);
 			return;
 		} finally {
 			injecting.delete(frame.msg_id);
 		}
+		if (pendingParents.delete(frame.msg_id) && (!settledParent || frame.hop > settledParent.hop)) settledParent = { msg_id: frame.msg_id, hop: frame.hop };
+		refreshChainParent();
 		receiverIds.add(frame.msg_id);
 		try {
 			persistReceiverIds();
@@ -587,7 +600,11 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		if (isRoot(eventCtx)) ctx = eventCtx;
 	}));
 	pi.on("input", safe((event: unknown) => {
-		if (event && typeof event === "object" && "source" in event && event.source === "interactive") chainParent = undefined;
+		if (event && typeof event === "object" && "source" in event && event.source === "interactive") {
+			settledParent = undefined;
+			pendingParents.clear();
+			chainParent = undefined;
+		}
 	}));
 	pi.on("session_shutdown", safe((_event, eventCtx: RootContext) => {
 		stopped = true;

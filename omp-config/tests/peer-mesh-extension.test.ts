@@ -437,6 +437,125 @@ describe("I4 extension", () => {
 		await loaded.emit("session_shutdown", {}, view.ctx);
 	});
 
+	test("H1d: a rejected higher hop keeps the lower hop that resolved while it was pending", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const store = openStore(path.join(home, "hub.db"));
+		store.upsertPeer({ peer: "h:counterpart", host: "h", name: "counterpart", session: "s", cwd: "/counterpart" }, Date.now());
+		store.close();
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "overlap" });
+		const pendingA = Promise.withResolvers<void>();
+		let attempts = 0;
+		const loaded = await load({
+			inject: (text) => {
+				attempts++;
+				return String(text).includes("parent-a") ? pendingA.promise : undefined;
+			},
+		});
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		const sender = new WebSocket(`ws://127.0.0.1:${hub.port}/ws`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+		const opened = Promise.withResolvers<void>();
+		sender.addEventListener("open", () => opened.resolve(), { once: true });
+		await opened.promise;
+		sender.send(JSON.stringify({ t: "hello", v: 1, peer: "h:a", host: "h", name: "a", session: "sa", cwd: "/tmp" }));
+		await Bun.sleep(10);
+		const own = `${os.hostname().split(".")[0]}:overlap`;
+		sender.send(JSON.stringify({ t: "send", req: "a", msg_id: "parent-a", to: own, text: "parent-a", deliver_as: "followUp", chain_hop: 2 }));
+		await until(() => attempts === 1);
+		sender.send(JSON.stringify({ t: "send", req: "b", msg_id: "parent-b", to: own, text: "parent-b", deliver_as: "followUp", chain_hop: 1 }));
+		await until(() => loaded.injections.length === 1);
+		pendingA.reject(new Error("queue failed"));
+		await until(() => view.notifications.some(([text]) => text.includes("delivery failed")));
+		const result = await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "after overlap" }, view.ctx);
+		expect(messageRow(path.join(home, "hub.db"), result.details.msg_id)?.hop).toBe(3);
+		sender.close();
+		await loaded.emit("session_shutdown", {}, view.ctx);
+	});
+
+	test("H1e: an interactive reset during the overlap leaves a later peer_send at hop 0", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const store = openStore(path.join(home, "hub.db"));
+		store.upsertPeer({ peer: "h:counterpart", host: "h", name: "counterpart", session: "s", cwd: "/counterpart" }, Date.now());
+		store.close();
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "overlap-reset" });
+		const pendingA = Promise.withResolvers<void>();
+		let attempts = 0;
+		const loaded = await load({
+			inject: (text) => {
+				attempts++;
+				return String(text).includes("parent-a") ? pendingA.promise : undefined;
+			},
+		});
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		const sender = new WebSocket(`ws://127.0.0.1:${hub.port}/ws`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+		const opened = Promise.withResolvers<void>();
+		sender.addEventListener("open", () => opened.resolve(), { once: true });
+		await opened.promise;
+		sender.send(JSON.stringify({ t: "hello", v: 1, peer: "h:a", host: "h", name: "a", session: "sa", cwd: "/tmp" }));
+		await Bun.sleep(10);
+		const own = `${os.hostname().split(".")[0]}:overlap-reset`;
+		sender.send(JSON.stringify({ t: "send", req: "a", msg_id: "parent-a", to: own, text: "parent-a", deliver_as: "followUp", chain_hop: 2 }));
+		await until(() => attempts === 1);
+		sender.send(JSON.stringify({ t: "send", req: "b", msg_id: "parent-b", to: own, text: "parent-b", deliver_as: "followUp", chain_hop: 1 }));
+		await until(() => loaded.injections.length === 1);
+		await loaded.emit("input", { source: "interactive" }, view.ctx);
+		pendingA.reject(new Error("queue failed"));
+		await until(() => view.notifications.some(([text]) => text.includes("delivery failed")));
+		const result = await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "after reset" }, view.ctx);
+		expect(messageRow(path.join(home, "hub.db"), result.details.msg_id)?.hop).toBe(0);
+		sender.close();
+		await loaded.emit("session_shutdown", {}, view.ctx);
+	});
+
+	test("H1f: a rejected equal hop keeps the resolved equal hop and the next send hits the hop cap", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const store = openStore(path.join(home, "hub.db"));
+		store.upsertPeer({ peer: "h:counterpart", host: "h", name: "counterpart", session: "s", cwd: "/counterpart" }, Date.now());
+		store.close();
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "equal-hop" });
+		const pendingA = Promise.withResolvers<void>();
+		let attempts = 0;
+		const loaded = await load({
+			inject: (text) => {
+				attempts++;
+				return String(text).includes("parent-a") ? pendingA.promise : undefined;
+			},
+		});
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		const sender = new WebSocket(`ws://127.0.0.1:${hub.port}/ws`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+		const opened = Promise.withResolvers<void>();
+		sender.addEventListener("open", () => opened.resolve(), { once: true });
+		await opened.promise;
+		sender.send(JSON.stringify({ t: "hello", v: 1, peer: "h:a", host: "h", name: "a", session: "sa", cwd: "/tmp" }));
+		await Bun.sleep(10);
+		const own = `${os.hostname().split(".")[0]}:equal-hop`;
+		sender.send(JSON.stringify({ t: "send", req: "a", msg_id: "parent-a", to: own, text: "parent-a", deliver_as: "followUp", chain_hop: 5 }));
+		await until(() => attempts === 1);
+		sender.send(JSON.stringify({ t: "send", req: "b", msg_id: "parent-b", to: own, text: "parent-b", deliver_as: "followUp", chain_hop: 5 }));
+		await until(() => loaded.injections.length === 1);
+		pendingA.reject(new Error("queue failed"));
+		await until(() => view.notifications.some(([text]) => text.includes("delivery failed")));
+		const result = await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "after equal hop" }, view.ctx);
+		expect(result.isError).toBe(true);
+		expect(result.content[0].text.startsWith("hop_limit")).toBe(true);
+		const db = new Database(path.join(home, "hub.db"), { readonly: true });
+		try {
+			expect(db.query<{ count: number }, [string, string]>("SELECT count(*) AS count FROM messages WHERE text = ? AND \"to\" = ?").get("after equal hop", "h:counterpart")?.count).toBe(0);
+		} finally {
+			db.close();
+		}
+		sender.close();
+		await loaded.emit("session_shutdown", {}, view.ctx);
+	});
+
 	test("U34: list/history and /peers use the real hub", async () => {
 		const home = newHome();
 		const hub = makeHub(home);
