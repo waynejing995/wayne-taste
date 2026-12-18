@@ -111,7 +111,7 @@ def step (s : St) : Ev → St
     else { s with connected := true,
                   -- hub.ts:234-281: welcome, then every queued row as deliver (hub.ts:268)
                   down := if s.db = .queued then [.deliver] else [],
-                  -- extensions/peer-mesh.ts:293: on welcome, ack every id in the receiver set
+                  -- extensions/peer-mesh.ts:292: on welcome, ack every id in the receiver set
                   up := if s.mem then 1 else 0 }
   | .disconnect => { s with connected := false, down := [], up := 0 }
   | .hubRestart => { s with connected := false, down := [], up := 0 }
