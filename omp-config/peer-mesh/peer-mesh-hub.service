@@ -4,6 +4,7 @@ Description=omp peer-mesh hub
 [Service]
 EnvironmentFile=%h/.wayne/config.env
 EnvironmentFile=%h/.wayne/secrets/peer-mesh.env
+UMask=0077
 ExecStart=/bin/sh -c 'exec "$HOME/.bun/bin/bun" run "$WAYNE_SKILLS_DIR/omp-config/peer-mesh/hub.ts"'
 Restart=on-failure
 

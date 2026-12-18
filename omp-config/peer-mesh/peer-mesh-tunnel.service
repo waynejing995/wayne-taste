@@ -3,7 +3,7 @@ Description=omp peer-mesh SSH tunnel to hub
 
 [Service]
 EnvironmentFile=%h/.wayne/secrets/peer-mesh-tunnel.env
-ExecStart=/usr/bin/ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L ${PEER_MESH_PORT}:127.0.0.1:${PEER_MESH_PORT} ${PEER_MESH_HUB_SSH}
+ExecStart=/usr/bin/ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o GatewayPorts=no -o BatchMode=yes -L 127.0.0.1:${PEER_MESH_PORT}:127.0.0.1:${PEER_MESH_PORT} -- ${PEER_MESH_HUB_SSH}
 Restart=always
 RestartSec=5
 

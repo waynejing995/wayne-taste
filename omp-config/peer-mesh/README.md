@@ -33,6 +33,8 @@ PEER_MESH_MAX_HOPS=6
 
 `PEER_MESH_TOKEN` is required and must be at least 16 characters. `PEER_MESH_LISTEN`, `PEER_MESH_DB` and `PEER_MESH_MAX_HOPS` may be omitted; the values shown are the defaults.
 
+A leading `~/` in `PEER_MESH_DB` is expanded to the home directory by the hub; systemd does not expand it. `PEER_MESH_MAX_HOPS` must be an integer of at least 1. The hub unit runs with `UMask=0077`, and the hub keeps the database files at mode 600.
+
 The hub unit also reads `~/.wayne/config.env`, which must define `WAYNE_SKILLS_DIR` as the path of this repository.
 
 ### Client: `~/.wayne/secrets/peer-mesh.env`
@@ -52,7 +54,7 @@ PEER_MESH_HUB_SSH=<hub-host>
 PEER_MESH_PORT=18790
 ```
 
-`PEER_MESH_HUB_SSH` is the SSH destination of the hub host: a host name, an `ssh_config` alias, or `user@host`. The SSH key for that destination must already work without a password prompt. The tunnel unit runs `ssh -N`, so there is no shell on the remote end.
+`PEER_MESH_HUB_SSH` is the SSH destination of the hub host: a host name, an `ssh_config` alias, or `user@host`. The SSH key for that destination must already work without a password prompt. The tunnel unit runs `ssh -N`, so there is no shell on the remote end. The tunnel binds only `127.0.0.1` on the remote host whatever `GatewayPorts` says in ssh_config, and runs with `BatchMode=yes`, so a missing key fails the unit instead of waiting for a password.
 
 ## Token
 
@@ -97,6 +99,10 @@ curl -sS http://127.0.0.1:18790/healthz
 
 `/healthz` returns `200 {"ok":true,...}` when the hub is serving. It returns `503 {"ok":false,"last_error":"..."}` when it is not. On a remote host, run the same `curl` to check the tunnel: it reaches the hub through the forward.
 
+## Same machine or other machine
+
+peer-mesh is only for sessions on different machines. Sessions on the same machine must use omp's built-in local peer talk: list them with `agent://peers?all` and message one with `agent://<pid>`. `peer_send` refuses a target on the sender's own host with `same_host`.
+
 ## Use
 
 In an omp session:
@@ -115,6 +121,8 @@ The model has three tools:
 | `peer_history` | read recent messages, optionally filtered by `peer`; `limit` defaults to 20, maximum 200 |
 
 Use the address exactly as `/peers` or `peer_list` prints it.
+
+Each address belongs to one live omp process. A session takes a lock file `~/.wayne/peer-mesh/client/<address>.lock`; a second live session on the same host with the same address (for example `PEER_MESH_NAME` exported in a shell rc) does not connect and shows `mesh: address in use by pid <pid>` until the first exits and `/peers reconnect` runs. Give every host its own `PEER_MESH_HOST` (or a distinct hostname): two hosts with one host label are not detected, and the hub keeps only the newest connection (close code 4409).
 
 Messages are capped at 32 KiB. `PEER_MESH_MAX_HOPS` bounds how many hops a chain of messages may take. A host offline for more than 24 hours loses its queued mail as expired, and the sender is told.
 
@@ -149,7 +157,7 @@ rm ~/.omp/agent/extensions/peer-mesh.ts
 rm ~/.wayne/secrets/peer-mesh.env ~/.wayne/secrets/peer-mesh-tunnel.env
 ```
 
-The database at `~/.wayne/peer-mesh/hub.db` and the receiver files in `~/.wayne/peer-mesh/client/` remain until you delete them. Delete them only after the extension is removed.
+The database at `~/.wayne/peer-mesh/hub.db`, the receiver files and the `.lock` files in `~/.wayne/peer-mesh/client/` remain until you delete them. Delete them only after the extension is removed.
 
 ## Rollback
 
