@@ -122,7 +122,7 @@ The model has three tools:
 
 Use the address exactly as `/peers` or `peer_list` prints it.
 
-Each address belongs to one live omp process. A session takes a lock file `~/.wayne/peer-mesh/client/<address>.lock`; a second live session on the same host with the same address (for example `PEER_MESH_NAME` exported in a shell rc) does not connect and shows `mesh: address in use by pid <pid>` until the first exits and `/peers reconnect` runs. Give every host its own `PEER_MESH_HOST` (or a distinct hostname): two hosts with one host label are not detected, and the hub keeps only the newest connection (close code 4409).
+Each address belongs to one live omp process. A session takes a lock file `~/.wayne/peer-mesh/client/<address>.lock`; a second live session on the same host with the same address (for example `PEER_MESH_NAME` exported in a shell rc) does not connect and shows `mesh: address in use by pid <pid>` (or `by another process` when the lock file holds no pid) until the first exits and `/peers reconnect` runs. Give every host its own `PEER_MESH_HOST` (or a distinct hostname): two hosts with one host label are not detected, and the hub keeps only the newest connection (close code 4409).
 
 Messages are capped at 32 KiB. `PEER_MESH_MAX_HOPS` bounds how many hops a chain of messages may take. A host offline for more than 24 hours loses its queued mail as expired, and the sender is told.
 
