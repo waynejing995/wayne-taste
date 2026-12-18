@@ -1,0 +1,12 @@
+diff -r a/Model/Common/Hop.lean b/Model/Common/Hop.lean
+--- a/Model/Common/Hop.lean
++++ b/Model/Common/Hop.lean
+@@ -92,7 +92,7 @@
+                seen := some (match s.seen with | none => row.hop | some h => max h row.hop) }
+   | .humanInput => { s with ctx := none, seen := none }
+   | .retain id => { s with gone := fun j => if j = id then true else s.gone j }
+-  | .clientSend id r => { s with rows := storeInsert V s.rows (visible s) id r (s.ctx.map (·.1)) (s.ctx.map (·.2)) }
++  | .clientSend id r => { s with rows := storeInsert V s.rows (visible s) id r none none }
+ 
+ def hrun (V : Type) [Variant V] (s : HSt) (evs : List HEv) : HSt := evs.foldl (hstep V) s
+ 

@@ -1,0 +1,173 @@
+import Model.Common.Boundary
+
+/-!
+Delivery of one message id through the peer-mesh hub. Code: `omp-config/peer-mesh/hub.ts`,
+`omp-config/peer-mesh/store.ts` and `omp-config/extensions/peer-mesh.ts` at the `sync_commit`
+of `formal/peer-mesh/VERIFY.md`; line numbers below are at that commit.
+
+Threat model: every actor is trusted (Wayne's own machines sharing one token). The bearer
+check is modeled only as the boundary that keeps unauthenticated sockets from changing
+state. The hub, the receiving extension and the transport are the modeled components; omp's
+`sendUserMessage` and the file system are black boxes whose outcomes are event parameters.
+
+One message id and one live process per address are modeled (OBL-CALLER-01, D21; the
+`takeover` event names its violation). Every
+transition of the hub and the extension touches the state of one id only, except the
+synchronous deliver handler (D19), which blocks other deliveries while it runs; dropping the
+other ids therefore only adds behaviors (ledger APX-01, `over`).
+-/
+
+namespace Model
+
+/-- `messages.status` for this id, plus `none` before the row exists (design.md `### Store`). -/
+inductive Db where
+  | none
+  | queued
+  | delivered
+  | expired
+  deriving Repr, DecidableEq
+
+/-- Hub-to-client frames about this id (design.md `### Interfaces`, `HubFrame`). -/
+inductive Down where
+  | deliver
+  | acked
+  deriving Repr, DecidableEq
+
+structure St where
+  /-- Durable: SQLite row status. -/
+  db : Db
+  /-- Volatile: the recipient holds an authenticated socket registered under its address. -/
+  connected : Bool
+  /-- Volatile: frames on the recipient's socket, hub to client, in FIFO order (OBL-NET-01). -/
+  down : List Down
+  /-- Volatile: `ack` frames for this id on the socket, client to hub. -/
+  up : Nat
+  /-- Volatile: the id is in the extension's in-memory receiver set. -/
+  mem : Bool
+  /-- Durable: the id is in the receiver set file. -/
+  pending : Bool
+  /-- Volatile: the synchronous deliver handler injected the id and has not yet recorded it. -/
+  window : Bool
+  /-- Ghost: injections of this id into an omp session. -/
+  injections : Nat
+  /-- Ghost: process deaths while the id was injected but not yet durable (`window`, or in
+  memory without the file entry). -/
+  crashes : Nat
+  deriving Repr, DecidableEq
+
+inductive Ev where
+  /-- A sender's `send` frame for this id; `auth` is whether its socket passed the bearer check. -/
+  | send (auth : Bool)
+  /-- The recipient opens a socket and sends `hello`. -/
+  | connect (auth : Bool)
+  /-- The recipient's socket closes (network, lease 4408, client close). -/
+  | disconnect
+  /-- The hub process restarts: SIGTERM closes every socket with 1012; SQLite survives. -/
+  | hubRestart
+  /-- The client reads the head frame of its socket; a `deliver` of an unknown id is injected. -/
+  | clientRecv
+  /-- The client reads a `deliver` of an unknown id and `sendUserMessage` throws; `queued` is
+  whether omp queued the text before throwing (OBL-OMP-01 says it never does). -/
+  | clientRecvThrows (queued : Bool)
+  /-- Not a design transition: the client reads the newest frame first. It exists only so that
+  OBL-NET-01 (FIFO transport) is an explicit hypothesis of the theorems that need it. -/
+  | clientRecvReordered
+  /-- The deliver handler records the injected id and acks; `fileOk` is whether the
+  `writeFileSync` + `renameSync` of the receiver set succeeded. -/
+  | clientMark (fileOk : Bool)
+  /-- The hub reads one `ack` frame. -/
+  | hubRecvAck
+  /-- The recipient's omp process dies; on restart the extension reloads the file. -/
+  | clientCrash
+  /-- The sweep finds the queued row past its TTL. -/
+  | expire
+  /-- Not a design transition: a second live omp process claims the address (design.md
+  `## Failure and concurrency`, D21). The older process still reads the `deliver` already on
+  its socket and injects it; the newer one loads the file and connects. It exists only so that
+  OBL-CALLER-01 (one live process per address) is an explicit hypothesis. -/
+  | takeover
+  deriving Repr, DecidableEq
+
+def init : St := ⟨.none, false, [], 0, false, false, false, 0, 0⟩
+
+/-- The synchronous deliver handler on one frame `f`, with `rest` the other frames in order. -/
+def recvFrame (s : St) (f : Down) (rest : List Down) : St :=
+  match f with
+  | .acked => { s with down := rest, mem := false, pending := false }   -- extensions/peer-mesh.ts:310-318
+  | .deliver =>
+    if s.mem then { s with down := rest, up := s.up + 1 }              -- extensions/peer-mesh.ts:228-231
+    else { s with down := rest, window := true, injections := s.injections + 1 }
+
+def step (s : St) : Ev → St
+  | .send auth =>
+    if !auth then s                                -- hub.ts:182-185 (checkBearer, hub.ts:57)
+    else if s.db ≠ .none then s                    -- hub.ts:378-388: duplicate pushes nothing (D20)
+    else { s with db := .queued,                   -- hub.ts:352-411: insert, then push if online
+                  down := if s.connected then s.down ++ [.deliver] else s.down }
+  | .connect auth =>
+    -- hub.ts:182-185: 401; extensions/peer-mesh.ts connect(): no new socket while `current` is
+    -- set (one live process per address, OBL-CALLER-01)
+    if !auth || s.connected then s
+    else { s with connected := true,
+                  -- hub.ts:234-281: welcome, then every queued row as deliver (hub.ts:268)
+                  down := if s.db = .queued then [.deliver] else [],
+                  -- extensions/peer-mesh.ts:295: on welcome, ack every id in the receiver set
+                  up := if s.mem then 1 else 0 }
+  | .disconnect => { s with connected := false, down := [], up := 0 }
+  | .hubRestart => { s with connected := false, down := [], up := 0 }
+  | .clientRecv =>
+    if s.window then s                             -- extensions/peer-mesh.ts:227-244 is synchronous
+    else match s.down with
+      | [] => s
+      | f :: rest => recvFrame s f rest
+  | .clientRecvThrows q =>
+    if s.window then s
+    else match s.down with
+      | .deliver :: rest =>
+        if s.mem then recvFrame s .deliver rest
+        -- extensions/peer-mesh.ts:232-237: nothing recorded, nothing acked
+        else { s with down := rest, injections := if q then s.injections + 1 else s.injections }
+      | f :: rest => recvFrame s f rest
+      | [] => s
+  | .clientRecvReordered =>
+    if s.window then s
+    else match s.down.reverse with
+      | [] => s
+      | f :: restRev => recvFrame s f restRev.reverse
+  | .clientMark fileOk =>
+    if !s.window then s
+    else { s with window := false, mem := true,     -- extensions/peer-mesh.ts:238-243: memory, file, ack
+                  pending := s.pending || fileOk,
+                  up := if s.connected then s.up + 1 else s.up }
+  | .hubRecvAck =>
+    if s.up = 0 then s
+    else { s with up := s.up - 1,                   -- store.ts:218-226: delivered only from queued
+                  db := if s.db = .queued then .delivered else s.db,
+                  down := s.down ++ [.acked] }       -- hub.ts:415-419 always answers `acked`
+  | .clientCrash =>
+    { s with window := false, mem := s.pending,     -- restart reloads the set from the file
+             crashes := if s.window || (s.mem && !s.pending) then s.crashes + 1 else s.crashes,
+             connected := false, down := [], up := 0 }
+  | .expire => if s.db = .queued then { s with db := .expired } else s
+  | .takeover =>
+    { s with injections := if .deliver ∈ s.down && !s.mem && !s.window then s.injections + 1 else s.injections,
+             connected := true, window := false, mem := s.pending,
+             down := if s.db = .queued then [.deliver] else [],
+             up := if s.pending then 1 else 0 }
+
+def runTrace (s : St) (evs : List Ev) : St := evs.foldl step s
+
+/-- OBL-NET-01: frames on one WebSocket arrive in the order they were sent (TCP + RFC 6455):
+no trace reads a newer frame before an older one. -/
+def FifoTrace (evs : List Ev) : Prop := ∀ e ∈ evs, e ≠ .clientRecvReordered
+
+/-- OBL-OMP-01: a `sendUserMessage` call that throws queued nothing. -/
+def ThrowQueuesNothing (evs : List Ev) : Prop := ∀ e ∈ evs, e ≠ .clientRecvThrows true
+
+/-- OBL-CALLER-01: one live omp process per address. -/
+def OneProcessPerAddress (evs : List Ev) : Prop := ∀ e ∈ evs, e ≠ .takeover
+
+/-- Traces in which the recipient's omp process never dies. -/
+def NoClientCrash (evs : List Ev) : Prop := ∀ e ∈ evs, e ≠ .clientCrash
+
+end Model

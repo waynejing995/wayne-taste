@@ -1,0 +1,11 @@
+diff -r a/Model/Common/Hop.lean b/Model/Common/Hop.lean
+--- a/Model/Common/Hop.lean
++++ b/Model/Common/Hop.lean
+@@ -49,7 +49,6 @@
+ def storeInsert (V : Type) [Variant V] (rows vis : Rows) (id : Nat) (replyTo chain chainHop : Option Nat) : Rows :=
+   if (rows id).isSome then rows
+   else if replyTo.isSome ∧ hopOf vis replyTo = none then rows
+-  else if newHop vis replyTo chain chainHop > Variant.maxHops V then rows
+   else fun j => if j = id then some ⟨newHop vis replyTo chain chainHop, storedParents vis replyTo chain⟩ else rows j
+ 
+ structure HSt where
