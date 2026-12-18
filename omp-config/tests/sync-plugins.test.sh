@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# U26 (S19), U39 and U31 (S31): omp-config/sync.sh installs m365 and wayne-bot
-# plugins, retires the pi-ext-teams and pi-ext-outlook plugins m365 replaced, and
-# links the wb CLI onto PATH.
+# U26 (S19), U39, U31 (S31) and U36 (S34): omp-config/sync.sh installs m365 and wayne-bot
+# plugins, retires the pi-ext-teams and pi-ext-outlook plugins m365 replaced, links the
+# wb CLI onto PATH, and links the peer-mesh extension entry.
 #
 # Every case runs the real script with a temporary HOME and a fixture checkout built
 # under $TMP: two packages, pi-config/extensions/m365 ({"name":"pi-ext-m365"}) and
@@ -82,14 +82,18 @@ run_sync() {
 }
 
 # The fixture checkout: both plugin packages, the wb CLI the script links onto PATH,
-# plus the global-rules file the script links first. Both packages start without
-# node_modules, so a real run reaches the npm stub.
+# the peer-mesh extension entry with its helper module, plus the global-rules file the
+# script links first. Both packages start without node_modules, so a real run reaches
+# the npm stub.
 FIX="$TMP/fixture"
 mkdir -p "$FIX/pi-config/extensions/m365" "$FIX/pi-config/extensions/wayne-bot/bin"
 echo '{"name":"pi-ext-m365"}' > "$FIX/pi-config/extensions/m365/package.json"
 echo '{"name":"pi-ext-wayne-bot"}' > "$FIX/pi-config/extensions/wayne-bot/package.json"
 : > "$FIX/pi-config/extensions/wayne-bot/bin/wb"
 : > "$FIX/CLAUDE.md"
+mkdir -p "$FIX/omp-config/extensions" "$FIX/omp-config/peer-mesh"
+: > "$FIX/omp-config/extensions/peer-mesh.ts"
+: > "$FIX/omp-config/peer-mesh/hub.ts"
 
 # A. The lock holds a disabled unrelated plugin and settings. Two runs link both
 #    plugins and enable them once, and leave the rest of the lock alone; second run
@@ -275,6 +279,24 @@ expect "J: real run prints no ERROR" log_lacks "$TMP/j2.log" "ERROR:"
 expect "J: wb link points at the checkout's bin/wb" \
   bash -c '[ -L "$1" ] && [ "$(readlink -f -- "$1")" = "$(readlink -f -- "$2")" ]' _ \
   "$HOME_J/.local/bin/wb" "$FIX/pi-config/extensions/wayne-bot/bin/wb"
+
+# K. U36 (S34): the peer-mesh extension entry is linked into the omp extensions dir.
+#    Its helper module under omp-config/peer-mesh/ is not an entry, so no link is made
+#    for it anywhere under the home. A dry run prints the link it would make.
+HOME_K="$TMP/home-k"
+mkdir -p "$HOME_K"
+run_sync "$HOME_K" "$TMP/k1.log" "$FIX"
+expect "K: real run prints no ERROR" log_lacks "$TMP/k1.log" "ERROR:"
+expect "K: peer-mesh.ts link points at the checkout's extension file" \
+  bash -c '[ -L "$1" ] && [ "$(readlink -f -- "$1")" = "$(readlink -f -- "$2")" ]' _ \
+  "$HOME_K/.omp/agent/extensions/peer-mesh.ts" "$FIX/omp-config/extensions/peer-mesh.ts"
+expect "K: no link named hub.ts anywhere under the home" \
+  bash -c '[ -z "$(find "$1" -type l -name hub.ts)" ]' _ "$HOME_K"
+HOME_K2="$TMP/home-k2"
+mkdir -p "$HOME_K2"
+run_sync "$HOME_K2" "$TMP/k2.log" "$FIX" --dry-run
+expect "K: dry run WOULD link peer-mesh.ts" \
+  log_has "$TMP/k2.log" "WOULD ln -sfn $FIX/omp-config/extensions/peer-mesh.ts $HOME_K2/.omp/agent/extensions/peer-mesh.ts"
 
 echo
 if [ "$FAILS" -eq 0 ]; then
