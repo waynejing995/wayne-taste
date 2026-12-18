@@ -188,7 +188,7 @@ describe("U12: model-based store + simulated client delivery", () => {
     run(m: ModelState, r: RealSystem) {
       m.online = true;
       r.online = true;
-      const queued = r.store.queuedFor("h2:recv");
+      const queued = r.store.queuedFor("h2:recv", r.now);
       for (const item of queued) {
         r.channel.push(item);
       }
@@ -340,7 +340,7 @@ describe("U12: model-based store + simulated client delivery", () => {
               real.channel.length = 0;
             }
             real.online = true;
-            for (const q of real.store.queuedFor("h2:recv")) {
+            for (const q of real.store.queuedFor("h2:recv", real.now)) {
               real.channel.push(q);
             }
             while (real.channel.length > 0) {
@@ -352,7 +352,7 @@ describe("U12: model-based store + simulated client delivery", () => {
               real.store.ack(msg.msg_id, real.now);
             }
 
-            expect(real.store.queuedFor("h2:recv")).toEqual([]);
+            expect(real.store.queuedFor("h2:recv", real.now)).toEqual([]);
             for (const [id, meta] of model.inserted.entries()) {
               const count = real.injectCount.get(id) ?? 0;
               expect(count).toBeLessThanOrEqual(1);

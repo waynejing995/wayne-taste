@@ -300,6 +300,79 @@ describe("U14: token validation on startHub and CLI", () => {
   });
 });
 
+describe("hub path and range validation", () => {
+  test("CLI expands a leading tilde in PEER_MESH_DB relative to HOME", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "peer-mesh-path-test-"));
+    tempDirs.push(root);
+    const home = path.join(root, "home");
+    const cwd = path.join(root, "cwd");
+    fs.mkdirSync(home);
+    fs.mkdirSync(cwd);
+
+    const proc = Bun.spawn(["bun", "run", HUB_ENTRY], {
+      cwd,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        PEER_MESH_TOKEN: VALID_TOKEN,
+        PEER_MESH_LISTEN: "127.0.0.1:0",
+        PEER_MESH_DB: "~/db/hub.db",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    procs.push(proc);
+
+    const reader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
+    const decoder = new TextDecoder();
+    let listening = false;
+    while (!listening) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const text = decoder.decode(value, { stream: true });
+      listening = text.split("\n").some((line) => {
+        try {
+          const parsed: unknown = JSON.parse(line);
+          return typeof parsed === "object" && parsed !== null && "event" in parsed && parsed.event === "listening";
+        } catch {
+          return false;
+        }
+      });
+    }
+    reader.releaseLock();
+    expect(listening).toBe(true);
+    expect(fs.existsSync(path.join(home, "db", "hub.db"))).toBe(true);
+    expect(fs.existsSync(path.join(cwd, "~"))).toBe(false);
+  });
+
+  test("startHub rejects maxHops outside the positive integer range", () => {
+    for (const maxHops of [0, 1.5]) {
+      expect(() => makeHub({ maxHops })).toThrow(/positive integer/);
+    }
+  });
+
+  test("CLI rejects PEER_MESH_MAX_HOPS=0 through startHub validation", async () => {
+    const proc = Bun.spawn(["bun", "run", HUB_ENTRY], {
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "/tmp",
+        PEER_MESH_TOKEN: VALID_TOKEN,
+        PEER_MESH_LISTEN: "127.0.0.1:0",
+        PEER_MESH_DB: makeTempDb(),
+        PEER_MESH_MAX_HOPS: "0",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    procs.push(proc);
+
+    const exitCode = await proc.exited;
+    const stderr = await new Response(proc.stderr).text();
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("maxHops must be a positive integer");
+  });
+});
+
 describe("U15: hello, list, history, and pre-hello 4400", () => {
   test("hello returns welcome with max_hops and lease_ms; list shows peer online; first frame list closes 4400", async () => {
     const hub = makeHub();
@@ -553,6 +626,52 @@ describe("U19: payload byte limit", () => {
 });
 
 describe("U20: duplicate send and hop limit", () => {
+  test("duplicate msg_id is accepted with the original target before host-label resolution", async () => {
+    const hub = makeHub();
+    const { client: sender } = await registerClient(hub.port, "h1:sender");
+    const { client: first } = await registerClient(hub.port, "h2:x");
+    first.close();
+    await first.closed;
+
+    sender.send({
+      t: "send",
+      req: "orig",
+      msg_id: "host-duplicate",
+      to: "h2",
+      text: "first",
+      deliver_as: "followUp",
+    });
+    const original = (await sender.nextFrame((f) => f.t === "sent" && f.req === "orig")) as Extract<
+      HubFrame,
+      { t: "sent" }
+    >;
+    expect(original).toMatchObject({ to: "h2:x", status: "queued", hop: 0 });
+
+    const { client: second } = await registerClient(hub.port, "h2:y");
+    sender.send({
+      t: "send",
+      req: "retry",
+      msg_id: "host-duplicate",
+      to: "h2",
+      text: "changed",
+      deliver_as: "steer",
+    });
+    const retry = (await sender.nextFrame((f) => f.t === "sent" && f.req === "retry")) as Extract<
+      HubFrame,
+      { t: "sent" }
+    >;
+    expect(retry).toEqual({
+      t: "sent",
+      req: "retry",
+      msg_id: "host-duplicate",
+      to: "h2:x",
+      status: "duplicate",
+      hop: 0,
+    });
+    second.send({ t: "hb" });
+    await second.nextFrame((f) => f.t === "hb_ok");
+  });
+
   test("duplicate msg_id (including after ack) returns sent duplicate without second deliver; 8-step ping-pong hits hop_limit", async () => {
     const hub = makeHub();
     const { client: a } = await registerClient(hub.port, "h1:a");
@@ -646,6 +765,32 @@ describe("U20: duplicate send and hop limit", () => {
 });
 
 describe("U21: hello drain and sweep expiration notice", () => {
+  test("startup sweep expires queued rows before the recipient hello", async () => {
+    const t0 = 20_000_000;
+    const dbPath = makeTempDb();
+    const store = openStore(dbPath);
+    store.insertMessage({
+      msg_id: "expired-on-restart",
+      from: "h1:a",
+      to: "h2:b",
+      text: "stale",
+      deliver_as: "followUp",
+      now: t0,
+      maxHops: DEFAULT_MAX_HOPS,
+    });
+    store.close();
+
+    const hub = makeHub({ dbPath, now: () => t0 + QUEUE_TTL_MS + 1, sweepMs: 3_600_000 });
+    const { client } = await registerClient(hub.port, "h2:b");
+    client.send({ t: "hb" });
+    await client.nextFrame((f) => f.t === "hb_ok");
+    expect(client.frames.filter((f) => f.t === "deliver")).toHaveLength(0);
+
+    const raw = openStore(dbPath);
+    stores.push(raw);
+    expect(raw.history("h2:b", undefined, 10)).toMatchObject([{ msg_id: "expired-on-restart", status: "expired" }]);
+  });
+
   test("queued rows delivered in order on hello; expired row notifies online sender", async () => {
     let clock = 5_000_000;
     const hub = makeHub({ now: () => clock, sweepMs: 20 });
@@ -728,7 +873,8 @@ describe("U22: fault isolation and healthz 503", () => {
         return realStore.insertMessage(m);
       },
       ack: (id, now) => realStore.ack(id, now),
-      queuedFor: (p) => realStore.queuedFor(p),
+      findMessage: (id) => realStore.findMessage(id),
+      queuedFor: (p, now) => realStore.queuedFor(p, now),
       history: (p, c, l) => realStore.history(p, c, l),
       sweep: (now) => {
         try {

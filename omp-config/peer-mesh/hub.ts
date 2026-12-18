@@ -70,9 +70,19 @@ function sendFrame(ws: ServerWebSocket<SocketState>, frame: HubFrame): void {
   }
 }
 
+export function resolveDbPath(raw: string | undefined, home = os.homedir()): string {
+  if (raw === undefined || raw === "") return path.join(home, ".wayne", "peer-mesh", "hub.db");
+  if (raw === "~") return home;
+  if (raw.startsWith("~/")) return path.join(home, raw.slice(2));
+  return raw;
+}
+
 export function startHub(opts: HubOptions): RunningHub {
   if (typeof opts.token !== "string" || opts.token.length < MIN_TOKEN_LENGTH) {
     throw new Error(`token must be at least ${MIN_TOKEN_LENGTH} characters`);
+  }
+  if (!Number.isInteger(opts.maxHops) || opts.maxHops < 1) {
+    throw new Error("maxHops must be a positive integer");
   }
 
   const { hostname, port: requestedPort } = parseListen(opts.listen);
@@ -164,7 +174,7 @@ export function startHub(opts: HubOptions): RunningHub {
             const peers = store.knownPeers();
             let queued = 0;
             for (const p of peers) {
-              queued += store.queuedFor(p.peer).length;
+              queued += store.queuedFor(p.peer, now()).length;
             }
             return Response.json({ ok: true, online: sockets.size, queued }, { status: 200 });
           } catch (err) {
@@ -265,7 +275,7 @@ export function startHub(opts: HubOptions): RunningHub {
                   lease_ms: LEASE_MS,
                 });
 
-                const queued = store.queuedFor(parsed.peer);
+                const queued = store.queuedFor(parsed.peer, currentNow);
                 for (const m of queued) {
                   sendFrame(ws, {
                     t: "deliver",
@@ -295,6 +305,19 @@ export function startHub(opts: HubOptions): RunningHub {
                     req: parsed.req,
                     code: "too_large",
                     message: `message text exceeds ${MAX_TEXT_BYTES} bytes`,
+                  });
+                  return;
+                }
+
+                const existing = store.findMessage(parsed.msg_id);
+                if (existing) {
+                  sendFrame(ws, {
+                    t: "sent",
+                    req: parsed.req,
+                    msg_id: parsed.msg_id,
+                    to: existing.to,
+                    status: "duplicate",
+                    hop: existing.hop,
                   });
                   return;
                 }
@@ -449,6 +472,7 @@ export function startHub(opts: HubOptions): RunningHub {
     throw err;
   }
 
+  runSweep();
   const timer = setInterval(runSweep, sweepMs);
   const actualPort = server.port ?? requestedPort;
   logEvent("listening", { port: actualPort, listen: opts.listen });
@@ -503,14 +527,11 @@ if (import.meta.main) {
   }
 
   const listen = process.env.PEER_MESH_LISTEN || DEFAULT_LISTEN;
-  const dbPath =
-    process.env.PEER_MESH_DB || path.join(os.homedir(), ".wayne", "peer-mesh", "hub.db");
+  const dbPath = resolveDbPath(process.env.PEER_MESH_DB);
   const rawMaxHops = process.env.PEER_MESH_MAX_HOPS;
   let maxHops = DEFAULT_MAX_HOPS;
   if (rawMaxHops !== undefined && rawMaxHops !== "") {
-    const parsed = Number(rawMaxHops);
-    if (!Number.isInteger(parsed) || parsed < 0) exitWithFault("PEER_MESH_MAX_HOPS must be a non-negative integer");
-    maxHops = parsed;
+    maxHops = Number(rawMaxHops);
   }
 
   let hub: RunningHub;

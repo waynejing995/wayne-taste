@@ -36,6 +36,38 @@ afterEach(() => {
 });
 
 describe("openStore setup and peers", () => {
+  test("creates and repairs database and WAL sidecar modes as 0600", () => {
+    const previousUmask = process.umask(0o022);
+    try {
+      for (const precreate of [false, true]) {
+        const { dbPath } = makeTempDbPath(precreate ? "existing.db" : "fresh.db");
+        if (precreate) {
+          fs.writeFileSync(dbPath, "", { mode: 0o644 });
+          fs.chmodSync(dbPath, 0o644);
+        }
+
+        const store = trackStore(openStore(dbPath));
+        store.insertMessage({
+          msg_id: precreate ? "mode-existing" : "mode-fresh",
+          from: "h1:a",
+          to: "h2:b",
+          text: "mode check",
+          deliver_as: "followUp",
+          now: 1000,
+          maxHops: 6,
+        });
+
+        expect(fs.statSync(dbPath).mode & 0o777).toBe(0o600);
+        for (const sidecar of [`${dbPath}-wal`, `${dbPath}-shm`]) {
+          expect(fs.existsSync(sidecar)).toBe(true);
+          expect(fs.statSync(sidecar).mode & 0o777).toBe(0o600);
+        }
+      }
+    } finally {
+      process.umask(previousUmask);
+    }
+  });
+
   test("creates missing parent directory with mode 0700 and configures WAL + FULL + busy_timeout", () => {
     const { dbPath } = makeTempDbPath("nested/sub/mesh.db");
     const store = trackStore(openStore(dbPath));
@@ -134,7 +166,7 @@ describe("U7: idempotent insertMessage", () => {
     });
     expect(dup).toEqual({ status: "duplicate", hop: 1 });
 
-    const queuedA = store.queuedFor("h1:a");
+    const queuedA = store.queuedFor("h1:a", 2000);
     expect(queuedA).toHaveLength(1);
     expect(queuedA[0].text).toBe("reply");
   });
@@ -173,7 +205,7 @@ describe("U8: hop computation, cap, reply_to, chain, chainHop", () => {
       maxHops: 6,
     });
     expect(eighth).toEqual({ error: "hop_limit", hop: 7 });
-    expect(store.queuedFor("h1:a").some((m) => m.msg_id === "m7")).toBe(false);
+    expect(store.queuedFor("h1:a", 2000).some((m) => m.msg_id === "m7")).toBe(false);
   });
 
   test("unknown reply_to returns bad_reply_to and unknown chain is ignored (hop 0)", () => {
@@ -191,7 +223,7 @@ describe("U8: hop computation, cap, reply_to, chain, chainHop", () => {
       maxHops: 6,
     });
     expect(bad).toEqual({ error: "bad_reply_to" });
-    expect(store.queuedFor("h2:b")).toHaveLength(0);
+    expect(store.queuedFor("h2:b", 1_000_000_000_020)).toHaveLength(0);
 
     const ignoredChain = store.insertMessage({
       msg_id: "c-1",
@@ -339,11 +371,29 @@ describe("U9 and E2: queuedFor, ack, sweep, persistence", () => {
       maxHops: 6,
     });
 
-    expect(store.queuedFor("h2:b").map((m) => m.msg_id)).toEqual(["q1", "q2", "q3"]);
+    expect(store.queuedFor("h2:b", 1005).map((m) => m.msg_id)).toEqual(["q1", "q2", "q3"]);
 
     store.close();
     store = trackStore(openStore(dbPath));
-    expect(store.queuedFor("h2:b").map((m) => m.msg_id)).toEqual(["q1", "q2", "q3"]);
+    expect(store.queuedFor("h2:b", 1005).map((m) => m.msg_id)).toEqual(["q1", "q2", "q3"]);
+  });
+
+  test("queuedFor excludes a row exactly at its expiry time", () => {
+    const { dbPath } = makeTempDbPath();
+    const store = trackStore(openStore(dbPath));
+    const t0 = 1_000_000;
+    store.insertMessage({
+      msg_id: "expires-at-boundary",
+      from: "h1:a",
+      to: "h2:b",
+      text: "time limited",
+      deliver_as: "followUp",
+      now: t0,
+      maxHops: 6,
+    });
+
+    expect(store.queuedFor("h2:b", t0 + QUEUE_TTL_MS - 1)).toHaveLength(1);
+    expect(store.queuedFor("h2:b", t0 + QUEUE_TTL_MS)).toEqual([]);
   });
 
   test("ack transitions and sweep expiry + 30-day retention", () => {
@@ -384,7 +434,7 @@ describe("U9 and E2: queuedFor, ack, sweep, persistence", () => {
     expect(expired1.map((m) => m.msg_id)).toEqual(["old-exp"]);
     expect(expired1[0].status).toBe("expired");
     expect(store.ack("old-exp", t0 + QUEUE_TTL_MS + 5)).toBe("expired");
-    expect(store.queuedFor("h2:b")).toEqual([]);
+    expect(store.queuedFor("h2:b", 1_000_000_000_020)).toEqual([]);
 
     // Delivered row 29 days before final sweep
     const finalSweepAt = t0 + QUEUE_TTL_MS + RETAIN_MS + 1000;

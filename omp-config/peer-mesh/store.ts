@@ -28,7 +28,8 @@ export interface Store {
     maxHops: number;
   }): { status: "inserted" | "duplicate"; hop: number } | { error: "hop_limit" | "bad_reply_to"; hop?: number };
   ack(msg_id: string, now: number): MessageStatus | "unknown";
-  queuedFor(peer: string): MessageView[];
+  findMessage(msg_id: string): { to: string; hop: number } | undefined;
+  queuedFor(peer: string, now: number): MessageView[];
   history(peer: string, counterpart: string | undefined, limit: number): MessageView[];
   sweep(now: number): MessageView[];
   close(): void;
@@ -72,6 +73,10 @@ function toMessageView(row: RawMessageRow, statusOverride?: MessageStatus): Mess
 export function openStore(dbPath: string): Store {
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+    if (!fs.existsSync(dbPath)) {
+      fs.closeSync(fs.openSync(dbPath, "a", 0o600));
+    }
+    fs.chmodSync(dbPath, 0o600);
   }
 
   const db = new Database(dbPath);
@@ -102,6 +107,11 @@ export function openStore(dbPath: string): Store {
       );
       CREATE INDEX IF NOT EXISTS messages_to_status ON messages(to_peer, status, created_at);
     `);
+    if (dbPath !== ":memory:") {
+      for (const sidecar of [`${dbPath}-wal`, `${dbPath}-shm`]) {
+        if (fs.existsSync(sidecar)) fs.chmodSync(sidecar, 0o600);
+      }
+    }
   } catch (err) {
     db.close();
     throw err;
@@ -120,6 +130,9 @@ export function openStore(dbPath: string): Store {
   const touchPeerStmt = db.query("UPDATE peers SET last_seen = ? WHERE peer = ?");
   const knownPeersStmt = db.query("SELECT peer, host, name, last_seen, session, cwd FROM peers");
   const getHopStmt = db.query<{ hop: number }, [string]>("SELECT hop FROM messages WHERE msg_id = ?");
+  const findMessageStmt = db.query<{ to_peer: string; hop: number }, [string]>(
+    "SELECT to_peer, hop FROM messages WHERE msg_id = ?",
+  );
   const insertMsgStmt = db.query(`
     INSERT INTO messages(
       msg_id, from_peer, to_peer, text, hop, parent_id,
@@ -132,10 +145,10 @@ export function openStore(dbPath: string): Store {
   const ackStmt = db.query(
     "UPDATE messages SET status = 'delivered', delivered_at = ? WHERE msg_id = ? AND status = 'queued'",
   );
-  const queuedForStmt = db.query<RawMessageRow, [string]>(`
+  const queuedForStmt = db.query<RawMessageRow, [string, number]>(`
     SELECT msg_id, from_peer, to_peer, text, hop, deliver_as, status, created_at, delivered_at
     FROM messages
-    WHERE status = 'queued' AND to_peer = ?
+    WHERE status = 'queued' AND to_peer = ? AND expires_at > ?
     ORDER BY created_at ASC, rowid ASC
   `);
   const historyAllStmt = db.query<RawMessageRow, [string, string, number]>(`
@@ -258,8 +271,12 @@ export function openStore(dbPath: string): Store {
     ack(msgId, now) {
       return ackTx(msgId, now);
     },
-    queuedFor(peer) {
-      return queuedForStmt.all(peer).map((r) => toMessageView(r));
+    findMessage(msgId) {
+      const row = findMessageStmt.get(msgId);
+      return row ? { to: row.to_peer, hop: row.hop } : undefined;
+    },
+    queuedFor(peer, now) {
+      return queuedForStmt.all(peer, now).map((r) => toMessageView(r));
     },
     history(peer, counterpart, limit) {
       const raw = Number.isFinite(limit) ? Math.trunc(limit) : 1;
