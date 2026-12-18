@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { dlopen } from "bun:ffi";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import {
 	HEARTBEAT_MS,
@@ -58,20 +59,14 @@ type MeshPi = ExtensionAPI & {
 	sendUserMessage(text: string, options: { deliverAs: "followUp" | "steer"; attribution: "agent" }): void | Promise<void>;
 };
 
-function errorCode(error: unknown): string | undefined {
-	if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
-		return error.code;
-	}
-	return undefined;
-}
+const LOCK_EX_NB = 6;
+let flockFn: ((fd: number, operation: number) => number) | undefined;
 
-function isPidAlive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (error) {
-		return errorCode(error) === "EPERM";
-	}
+function flock(fd: number, operation: number): number {
+	flockFn ??= dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", {
+		flock: { args: ["i32", "i32"], returns: "i32" },
+	}).symbols.flock;
+	return flockFn(fd, operation);
 }
 
 function homeDirectory(): string {
@@ -114,7 +109,7 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 	let receiverReady = false;
 	let address: string | undefined;
 	let receiverFile: string | undefined;
-	let lockFile: string | undefined;
+	let lockFd: number | undefined;
 	let config = resolved.kind === "on" ? resolved.config : undefined;
 	const receiverIds = new Set<string>();
 	const injecting = new Set<string>();
@@ -174,40 +169,23 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		fs.renameSync(temp, receiverFile);
 	}
 
-	function writeLockFile(lockPath: string): void {
-		const fd = fs.openSync(lockPath, "wx", 0o600);
-		try {
-			fs.writeFileSync(fd, String(process.pid));
-		} finally {
-			fs.closeSync(fd);
-		}
-	}
-
 	function acquireAddressLock(lockPath: string): boolean {
+		if (lockFd !== undefined) return true;
 		fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
 		fs.chmodSync(path.dirname(lockPath), 0o700);
-		try {
-			writeLockFile(lockPath);
-			lockFile = lockPath;
-			return true;
-		} catch (error) {
-			if (errorCode(error) !== "EEXIST") throw error;
-			const raw = fs.readFileSync(lockPath, "utf8").trim();
-			const pid = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
-			if (pid === process.pid) {
-				lockFile = lockPath;
-				return true;
-			}
-			if (Number.isInteger(pid) && pid > 0 && isPidAlive(pid)) {
-				status(`mesh: address in use by pid ${pid}`);
-				notify(`peer-mesh: address ${address} in use by pid ${pid}`);
-				return false;
-			}
-			fs.rmSync(lockPath, { force: true });
-			writeLockFile(lockPath);
-			lockFile = lockPath;
-			return true;
+		const fd = fs.openSync(lockPath, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600);
+		if (flock(fd, LOCK_EX_NB) !== 0) {
+			const text = fs.readFileSync(lockPath, "utf8");
+			fs.closeSync(fd);
+			const holder = /^\d+$/.test(text.trim()) ? `pid ${text.trim()}` : "another process";
+			status(`mesh: address in use by ${holder}`);
+			notify(`peer-mesh: address ${address} in use by ${holder}`);
+			return false;
 		}
+		fs.ftruncateSync(fd, 0);
+		fs.writeSync(fd, String(process.pid), 0);
+		lockFd = fd;
+		return true;
 	}
 
 	function loadReceiverIds(): boolean {
@@ -301,9 +279,12 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		}
 		if (injecting.has(frame.msg_id)) return;
 		injecting.add(frame.msg_id);
+		const previousParent = chainParent;
+		if (!chainParent || frame.hop > chainParent.hop) chainParent = { msg_id: frame.msg_id, hop: frame.hop };
 		try {
 			await pi.sendUserMessage(formatInbound(frame), { deliverAs: frame.deliver_as, attribution: "agent" });
 		} catch (error) {
+			if (chainParent?.msg_id === frame.msg_id) chainParent = previousParent;
 			notify(`peer-mesh: delivery failed: ${errorText(error)}`);
 			return;
 		} finally {
@@ -316,7 +297,6 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 			notify(`peer-mesh: receiver write failed: ${errorText(error)}`);
 		}
 		send({ t: "ack", msg_id: frame.msg_id });
-		if (!chainParent || frame.hop > chainParent.hop) chainParent = { msg_id: frame.msg_id, hop: frame.hop };
 	}
 
 	function completePending(req: string, frame: HubFrame): void {
@@ -618,8 +598,9 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 		pending.clear();
 		current?.close(1000, "omp shutdown");
 		current = undefined;
-		const ownLock = lockFile;
-		lockFile = undefined;
-		if (ownLock && fs.existsSync(ownLock) && fs.readFileSync(ownLock, "utf8").trim() === String(process.pid)) fs.unlinkSync(ownLock);
+		if (lockFd !== undefined) {
+			fs.closeSync(lockFd);
+			lockFd = undefined;
+		}
 	}));
 }

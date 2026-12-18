@@ -341,6 +341,102 @@ describe("I4 extension", () => {
 		}
 	});
 
+	test("H1a: peer_send during a pending inbound deliver stores hop 4", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const store = openStore(path.join(home, "hub.db"));
+		store.upsertPeer({ peer: "h:counterpart", host: "h", name: "counterpart", session: "s", cwd: "/counterpart" }, Date.now());
+		store.close();
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "pending" });
+		const deferred = Promise.withResolvers<void>();
+		let attempts = 0;
+		const loaded = await load({
+			inject: () => {
+				attempts++;
+				return deferred.promise;
+			},
+		});
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		const sender = new WebSocket(`ws://127.0.0.1:${hub.port}/ws`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+		const opened = Promise.withResolvers<void>();
+		sender.addEventListener("open", () => opened.resolve(), { once: true });
+		await opened.promise;
+		sender.send(JSON.stringify({ t: "hello", v: 1, peer: "h:a", host: "h", name: "a", session: "sa", cwd: "/tmp" }));
+		await Bun.sleep(10);
+		sender.send(JSON.stringify({ t: "send", req: "pending", msg_id: "pending-parent", to: `${os.hostname().split(".")[0]}:pending`, text: "parent", deliver_as: "followUp", chain_hop: 2 }));
+		await until(() => attempts === 1);
+		await Bun.sleep(20);
+		const result = await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "while pending" }, view.ctx);
+		expect(messageRow(path.join(home, "hub.db"), result.details.msg_id)?.hop).toBe(4);
+		deferred.resolve();
+		await until(() => loaded.injections.length === 1);
+		sender.close();
+		await loaded.emit("session_shutdown", {}, view.ctx);
+	});
+
+	test("H1b: interactive input during a pending deliver wins after the call settles", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const store = openStore(path.join(home, "hub.db"));
+		store.upsertPeer({ peer: "h:counterpart", host: "h", name: "counterpart", session: "s", cwd: "/counterpart" }, Date.now());
+		store.close();
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "reset-pending" });
+		const deferred = Promise.withResolvers<void>();
+		let attempts = 0;
+		const loaded = await load({
+			inject: () => {
+				attempts++;
+				return deferred.promise;
+			},
+		});
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		const sender = new WebSocket(`ws://127.0.0.1:${hub.port}/ws`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+		const opened = Promise.withResolvers<void>();
+		sender.addEventListener("open", () => opened.resolve(), { once: true });
+		await opened.promise;
+		sender.send(JSON.stringify({ t: "hello", v: 1, peer: "h:a", host: "h", name: "a", session: "sa", cwd: "/tmp" }));
+		await Bun.sleep(10);
+		sender.send(JSON.stringify({ t: "send", req: "reset", msg_id: "reset-parent", to: `${os.hostname().split(".")[0]}:reset-pending`, text: "parent", deliver_as: "followUp", chain_hop: 2 }));
+		await until(() => attempts === 1);
+		await Bun.sleep(20);
+		await loaded.emit("input", { source: "interactive" }, view.ctx);
+		deferred.resolve();
+		await until(() => loaded.injections.length === 1);
+		const result = await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "after reset" }, view.ctx);
+		expect(messageRow(path.join(home, "hub.db"), result.details.msg_id)?.hop).toBe(0);
+		sender.close();
+		await loaded.emit("session_shutdown", {}, view.ctx);
+	});
+
+	test("H1c: a rejected inbound deliver leaves a later peer_send at hop 0", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const store = openStore(path.join(home, "hub.db"));
+		store.upsertPeer({ peer: "h:counterpart", host: "h", name: "counterpart", session: "s", cwd: "/counterpart" }, Date.now());
+		store.close();
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "reject-pending" });
+		const loaded = await load({ inject: () => Promise.reject(new Error("queue failed")) });
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		const sender = new WebSocket(`ws://127.0.0.1:${hub.port}/ws`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+		const opened = Promise.withResolvers<void>();
+		sender.addEventListener("open", () => opened.resolve(), { once: true });
+		await opened.promise;
+		sender.send(JSON.stringify({ t: "hello", v: 1, peer: "h:a", host: "h", name: "a", session: "sa", cwd: "/tmp" }));
+		await Bun.sleep(10);
+		sender.send(JSON.stringify({ t: "send", req: "reject", msg_id: "reject-parent", to: `${os.hostname().split(".")[0]}:reject-pending`, text: "parent", deliver_as: "followUp", chain_hop: 2 }));
+		await until(() => view.notifications.some(([text]) => text.includes("delivery failed")));
+		const result = await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "after reject" }, view.ctx);
+		expect(messageRow(path.join(home, "hub.db"), result.details.msg_id)?.hop).toBe(0);
+		sender.close();
+		await loaded.emit("session_shutdown", {}, view.ctx);
+	});
+
 	test("U34: list/history and /peers use the real hub", async () => {
 		const home = newHome();
 		const hub = makeHub(home);
@@ -1051,26 +1147,102 @@ describe("I4 extension", () => {
 		}
 	});
 
-	test("R1-10a: live foreign address lock blocks connection", async () => {
+	test("R1-10a: a child holding the address lock blocks an in-process instance", async () => {
 		const home = newHome();
 		const hub = makeHub(home);
 		const own = `${os.hostname().split(".")[0]}:locked`;
-		const lockFile = path.join(home, ".wayne", "peer-mesh", "client", `${own}.lock`);
-		fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
-		fs.writeFileSync(lockFile, String(process.ppid));
+		const child = Bun.spawn(["bun", "run", path.join(import.meta.dir, "peer-mesh-lock-child.ts")], {
+			env: {
+				...process.env,
+				HOME: home,
+				PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`,
+				PEER_MESH_TOKEN: TOKEN,
+				PEER_MESH_NAME: "locked",
+				PEER_MESH_ENV: path.join(home, "missing.env"),
+				HOLD_MS: "30000",
+			},
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		children.push(child);
+		const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+		const decoder = new TextDecoder();
+		let buffered = "";
+		while (!buffered.includes("\n")) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			buffered += decoder.decode(chunk.value);
+		}
+		reader.releaseLock();
+		const line = buffered.split("\n")[0] ?? "";
+		expect(line).toBe("LOCKED");
 		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "locked" });
 		const loaded = await load();
 		const view = makeContext();
 		await loaded.emit("session_start", {}, view.ctx);
 		await Bun.sleep(30);
-		expect((await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online).toBe(0);
-		expect(view.statuses.some(([, text]) => text === `mesh: address in use by pid ${process.ppid}`)).toBe(true);
-		expect(view.notifications.some(([text]) => text === `peer-mesh: address ${own} in use by pid ${process.ppid}`)).toBe(true);
+		expect((await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online).toBe(1);
+		expect(view.statuses.some(([, text]) => text === `mesh: address in use by pid ${child.pid}`)).toBe(true);
+		expect(view.notifications.some(([text]) => text === `peer-mesh: address ${own} in use by pid ${child.pid}`)).toBe(true);
 		await loaded.emit("session_shutdown", {}, view.ctx);
-		expect(fs.readFileSync(lockFile, "utf8")).toBe(String(process.ppid));
+		child.kill("SIGKILL");
+		await child.exited;
 	});
 
-	test("R1-10b/c: dead pid lock is reclaimed and session_shutdown unlinks own lock", async () => {
+	test("H2: a live flock holder keeps the address even when the file content is empty or names a dead pid", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const own = `${os.hostname().split(".")[0]}:held`;
+		const lockFile = path.join(home, ".wayne", "peer-mesh", "client", `${own}.lock`);
+		const childPath = path.join(import.meta.dir, "peer-mesh-lock-child.ts");
+		const childEnv = {
+			...process.env,
+			HOME: home,
+			PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`,
+			PEER_MESH_TOKEN: TOKEN,
+			PEER_MESH_NAME: "held",
+			PEER_MESH_ENV: path.join(home, "missing.env"),
+		};
+		async function firstLine(child: ReturnType<typeof Bun.spawn>): Promise<string> {
+			const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+			const decoder = new TextDecoder();
+			let buffered = "";
+			while (!buffered.includes("\n")) {
+				const chunk = await reader.read();
+				if (chunk.done) break;
+				buffered += decoder.decode(chunk.value);
+			}
+			reader.releaseLock();
+			return buffered.split("\n")[0] ?? "";
+		}
+		const holder = Bun.spawn(["bun", "run", childPath], { env: { ...childEnv, HOLD_MS: "30000" }, stdout: "pipe", stderr: "pipe" });
+		children.push(holder);
+		expect(await firstLine(holder)).toBe("LOCKED");
+		fs.writeFileSync(lockFile, "");
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "held" });
+		const loaded = await load();
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await Bun.sleep(30);
+		expect((await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online).toBe(1);
+		expect(view.statuses.some(([, text]) => text === "mesh: address in use by another process")).toBe(true);
+		await loaded.emit("session_shutdown", {}, view.ctx);
+		const dead = Bun.spawn(["true"]);
+		await dead.exited;
+		fs.writeFileSync(lockFile, String(dead.pid));
+		const second = Bun.spawn(["bun", "run", childPath], { env: { ...childEnv, HOLD_MS: "0" }, stdout: "pipe", stderr: "pipe" });
+		children.push(second);
+		expect((await firstLine(second)).startsWith("BUSY")).toBe(true);
+		expect(await second.exited).toBe(0);
+		holder.kill("SIGKILL");
+		await holder.exited;
+		const released = Bun.spawn(["bun", "run", childPath], { env: { ...childEnv, HOLD_MS: "0" }, stdout: "pipe", stderr: "pipe" });
+		children.push(released);
+		expect(await firstLine(released)).toBe("LOCKED");
+		expect(await released.exited).toBe(0);
+	});
+
+	test("R1-10b/c: dead pid lock is reclaimed and session_shutdown releases it without unlinking", async () => {
 		const home = newHome();
 		const hub = makeHub(home);
 		const deadChild = Bun.spawn(["true"]);
@@ -1087,24 +1259,15 @@ describe("I4 extension", () => {
 		expect((await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online).toBe(1);
 		expect(fs.readFileSync(lockFile, "utf8")).toBe(String(process.pid));
 		await loaded.emit("session_shutdown", {}, view.ctx);
-		expect(fs.existsSync(lockFile)).toBe(false);
-	});
+		expect(fs.existsSync(lockFile)).toBe(true);
 
-	test("R1-10d: unexpected lock release error surfaces visibly on session_shutdown", async () => {
-		const home = newHome();
-		const hub = makeHub(home);
-		const own = `${os.hostname().split(".")[0]}:unlockfail`;
-		const lockFile = path.join(home, ".wayne", "peer-mesh", "client", `${own}.lock`);
-		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "unlockfail" });
-		const loaded = await load();
-		const view = makeContext();
-		await loaded.emit("session_start", {}, view.ctx);
-		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
-		fs.rmSync(lockFile);
-		fs.mkdirSync(lockFile);
-		await loaded.emit("session_shutdown", {}, view.ctx);
-		expect(view.statuses.some(([, text]) => text?.startsWith("mesh: ") && text.includes("EISDIR"))).toBe(true);
-		expect(view.notifications.some(([text, level]) => level === "error" && text.startsWith("peer-mesh: ") && text.includes("EISDIR"))).toBe(true);
+		const next = await load();
+		const nextView = makeContext();
+		await next.emit("session_start", {}, nextView.ctx);
+		await until(() => nextView.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		expect((await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online).toBe(1);
+		expect(fs.existsSync(lockFile)).toBe(true);
+		await next.emit("session_shutdown", {}, nextView.ctx);
 	});
 
 	test("R1-11: same-host peer_send refuses target and tool descriptions mandate local peer talk", async () => {
