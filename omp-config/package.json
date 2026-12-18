@@ -1,0 +1,11 @@
+{
+  "name": "omp-config-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test tests/peer-mesh"
+  },
+  "devDependencies": {
+    "fast-check": "^4.11.0"
+  }
+}
