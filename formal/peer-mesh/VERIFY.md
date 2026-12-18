@@ -2,7 +2,7 @@
 
 Each message id is injected into an omp session at most once more than the number of times the receiving omp process died mid-delivery. An accepted message survives hub restarts until it is acknowledged or expires. Agent-to-agent chains stop at the hop cap, and a reply always sits above every hop the session injected since the last human prompt. When this breaks, a session repeats a peer's instruction, loses one, or two agents ping-pong without end.
 
-sync_commit: 7341a0ef649e3d18a33e6127f93ecf6a8ec35940
+sync_commit: e42e8a2d8eb41782e8a7c10723810c2f208c7e1b
 tool: Lean 4.35.0 (`core/lean-toolchain`), Veil 6f3645f79e4d75dcaea6d68c8878e6c19a7b9da4
 run: `bash wayne-formal-verify/scripts/lean_gate.sh formal/peer-mesh/core` and `bash wayne-formal-verify/scripts/lean_gate.sh formal/peer-mesh/veil --veil <prebuilt Veil checkout>`
 able-to-fail (each must report `mutation: caught`):

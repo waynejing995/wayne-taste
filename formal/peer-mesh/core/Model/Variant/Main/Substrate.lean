@@ -65,9 +65,9 @@ def approximations : List ApproxLedgerEntry := [
     kind := "under"
     evidence := "A failed removal leaves a stale id in the file; after a restart the id is known and only acked, never injected; no safety claim depends on the removal; the auxiliary invariant pendMem holds only for a successful removal."
     trust := .agentReviewed },
-  { id := "APX-11", element := "Hop model: inject is the start of the deliver call; a failed call's chain-parent rollback is not modeled"
+  { id := "APX-11", element := "Hop model: inject is the start of the deliver call; a failed call's removal from the chain parent is not modeled"
     kind := "over"
-    evidence := "extensions/peer-mesh.ts::deliver sets chainParent before awaiting sendUserMessage and, when the call fails, restores the previous parent only if chainParent is still this message. client_reply_exceeds_seen is local to one send: the store stores 1 + max of the parent hops and chain_hop, so it exceeds whatever chain_hop the client sends; the rollback changes which value is sent, not the inequality."
+    evidence := "extensions/peer-mesh.ts::deliver keeps the chain parent as the highest hop among calls resolved and calls in flight since the last interactive input (settledParent, pendingParents); a failed call removes only itself, so every message injected meanwhile still counts. The model never removes an inject, so its seen hop is at least the code's; client_reply_exceeds_seen is local to one send (the store stores 1 + max of the parent hops and chain_hop), so it holds for whatever chain_hop the client sends."
     trust := .agentReviewed }
 ]
 
