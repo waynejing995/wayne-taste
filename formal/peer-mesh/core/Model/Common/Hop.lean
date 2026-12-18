@@ -65,7 +65,7 @@ structure HSt where
 inductive HEv where
   /-- Any peer's `send`, as the store receives it. -/
   | insert (id : Nat) (replyTo chain chainHop : Option Nat)
-  /-- The client under study injects stored row `id` (`extensions/peer-mesh.ts::deliver`). -/
+  /-- The client under study starts injecting stored row `id` (`extensions/peer-mesh.ts::deliver`, before the await). -/
   | inject (id : Nat)
   /-- An `input` event with source `interactive` (D23, `extensions/peer-mesh.ts` `input` handler). -/
   | humanInput

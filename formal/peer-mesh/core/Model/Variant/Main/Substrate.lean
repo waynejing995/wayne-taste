@@ -64,6 +64,10 @@ def approximations : List ApproxLedgerEntry := [
   { id := "APX-10", element := "acked path: removing the id from the receiver file succeeds"
     kind := "under"
     evidence := "A failed removal leaves a stale id in the file; after a restart the id is known and only acked, never injected; no safety claim depends on the removal; the auxiliary invariant pendMem holds only for a successful removal."
+    trust := .agentReviewed },
+  { id := "APX-11", element := "Hop model: inject is the start of the deliver call; a failed call's chain-parent rollback is not modeled"
+    kind := "over"
+    evidence := "extensions/peer-mesh.ts::deliver sets chainParent before awaiting sendUserMessage and, when the call fails, restores the previous parent only if chainParent is still this message. client_reply_exceeds_seen is local to one send: the store stores 1 + max of the parent hops and chain_hop, so it exceeds whatever chain_hop the client sends; the rollback changes which value is sent, not the inequality."
     trust := .agentReviewed }
 ]
 
