@@ -8,7 +8,7 @@ def maxHops : Nat := 6
 
 def obligations : List OpenObligation := [
   { id := "OBL-NET-01", owner := "platform"
-    source := { file := "omp-config/extensions/peer-mesh.ts", lines := "343-387 (connect: one WebSocket)", rev := "sync_commit" }
+    source := { file := "omp-config/extensions/peer-mesh.ts", lines := "341-385 (connect: one WebSocket)", rev := "sync_commit" }
     assumption := "Frames on one WebSocket reach the peer in the order they were sent (TCP, RFC 6455)."
     hypothesis := ``Model.FifoTrace
     ifViolated := "An acked frame overtaking a deliver frame removes the id from the receiver set first; the id is injected twice. See Model.Tests.trace_reorder_duplicates." },
@@ -31,7 +31,7 @@ def approximations : List ApproxLedgerEntry := [
     trust := .agentReviewed },
   { id := "APX-02", element := "Deliver handler as clientRecv then clientMark, with crash points between and after"
     kind := "exact"
-    evidence := "extensions/peer-mesh.ts:227-244 (D19): check, sendUserMessage (returns void), memory, writeFileSync+renameSync, ack, with no await."
+    evidence := "extensions/peer-mesh.ts:227-246 (D19): check, sendUserMessage (returns void), memory, writeFileSync+renameSync, ack, with no await."
     trust := .agentReviewed },
   { id := "APX-03", element := "SQLite rows survive hubRestart"
     kind := "exact"

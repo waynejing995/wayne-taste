@@ -93,7 +93,7 @@ def init : St := ⟨.none, false, [], 0, false, false, false, 0, 0⟩
 /-- The synchronous deliver handler on one frame `f`, with `rest` the other frames in order. -/
 def recvFrame (s : St) (f : Down) (rest : List Down) : St :=
   match f with
-  | .acked => { s with down := rest, mem := false, pending := false }   -- extensions/peer-mesh.ts:310-318
+  | .acked => { s with down := rest, mem := false, pending := false }   -- extensions/peer-mesh.ts:308-316
   | .deliver =>
     if s.mem then { s with down := rest, up := s.up + 1 }              -- extensions/peer-mesh.ts:228-231
     else { s with down := rest, window := true, injections := s.injections + 1 }
@@ -101,8 +101,8 @@ def recvFrame (s : St) (f : Down) (rest : List Down) : St :=
 def step (s : St) : Ev → St
   | .send auth =>
     if !auth then s                                -- hub.ts:182-185 (checkBearer, hub.ts:57)
-    else if s.db ≠ .none then s                    -- hub.ts:378-388: duplicate pushes nothing (D20)
-    else { s with db := .queued,                   -- hub.ts:352-411: insert, then push if online
+    else if s.db ≠ .none then s                    -- hub.ts:368-378: duplicate pushes nothing (D20)
+    else { s with db := .queued,                   -- hub.ts:342-401: insert, then push if online
                   down := if s.connected then s.down ++ [.deliver] else s.down }
   | .connect auth =>
     -- hub.ts:182-185: 401; extensions/peer-mesh.ts connect(): no new socket while `current` is
@@ -111,12 +111,12 @@ def step (s : St) : Ev → St
     else { s with connected := true,
                   -- hub.ts:234-281: welcome, then every queued row as deliver (hub.ts:268)
                   down := if s.db = .queued then [.deliver] else [],
-                  -- extensions/peer-mesh.ts:295: on welcome, ack every id in the receiver set
+                  -- extensions/peer-mesh.ts:293: on welcome, ack every id in the receiver set
                   up := if s.mem then 1 else 0 }
   | .disconnect => { s with connected := false, down := [], up := 0 }
   | .hubRestart => { s with connected := false, down := [], up := 0 }
   | .clientRecv =>
-    if s.window then s                             -- extensions/peer-mesh.ts:227-244 is synchronous
+    if s.window then s                             -- extensions/peer-mesh.ts:227-246 is synchronous
     else match s.down with
       | [] => s
       | f :: rest => recvFrame s f rest
@@ -143,7 +143,7 @@ def step (s : St) : Ev → St
     if s.up = 0 then s
     else { s with up := s.up - 1,                   -- store.ts:218-226: delivered only from queued
                   db := if s.db = .queued then .delivered else s.db,
-                  down := s.down ++ [.acked] }       -- hub.ts:415-419 always answers `acked`
+                  down := s.down ++ [.acked] }       -- hub.ts:405-409 always answers `acked`
   | .clientCrash =>
     { s with window := false, mem := s.pending,     -- restart reloads the set from the file
              crashes := if s.window || (s.mem && !s.pending) then s.crashes + 1 else s.crashes,

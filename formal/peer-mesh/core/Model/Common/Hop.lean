@@ -2,7 +2,7 @@ import Model.Common.Boundary
 
 /-!
 Hop counting and the client chain parent: `omp-config/peer-mesh/store.ts:166-216` (insert) and
-`omp-config/extensions/peer-mesh.ts` (chain parent: deliver 244, peer_send 450, input 524).
+`omp-config/extensions/peer-mesh.ts` (chain parent: deliver 245, peer_send 448, input 522).
 
 The store computes a new row's hop from the stored hops of its parents and the client's
 `chain_hop` (D22); the client passes as `chain` and `chain_hop` the highest-hop message it
@@ -65,13 +65,13 @@ structure HSt where
 inductive HEv where
   /-- Any peer's `send`, as the store receives it. -/
   | insert (id : Nat) (replyTo chain chainHop : Option Nat)
-  /-- The client under study injects stored row `id` (`extensions/peer-mesh.ts:244`). -/
+  /-- The client under study injects stored row `id` (`extensions/peer-mesh.ts:245`). -/
   | inject (id : Nat)
-  /-- An `input` event with source `interactive` (D23, `extensions/peer-mesh.ts:524`). -/
+  /-- An `input` event with source `interactive` (D23, `extensions/peer-mesh.ts:522`). -/
   | humanInput
   /-- The sweep deletes a finished row (`store.ts:233`). -/
   | retain (id : Nat)
-  /-- The client under study calls `peer_send`; the extension adds its chain parent (`extensions/peer-mesh.ts:450`). -/
+  /-- The client under study calls `peer_send`; the extension adds its chain parent (`extensions/peer-mesh.ts:448`). -/
   | clientSend (id : Nat) (replyTo : Option Nat)
 
 def hinit : HSt := ⟨fun _ => none, fun _ => false, none, none⟩
