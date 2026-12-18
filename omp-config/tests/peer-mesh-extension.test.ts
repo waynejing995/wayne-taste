@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import type { ServerWebSocket } from "bun";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -115,15 +117,33 @@ function newHome(): string {
 	return home;
 }
 
-function makeHub(home: string, maxHops = DEFAULT_MAX_HOPS): RunningHub {
+function makeHub(home: string, maxHops = DEFAULT_MAX_HOPS, listen = "127.0.0.1:0"): RunningHub {
 	const hub = startHub({
-		listen: "127.0.0.1:0",
+		listen,
 		token: TOKEN,
 		dbPath: path.join(home, "hub.db"),
 		maxHops,
 	});
 	hubs.push(hub);
 	return hub;
+}
+
+function messageRow(dbPath: string, msgId: string): { status: string; hop: number } | null {
+	const db = new Database(dbPath, { readonly: true });
+	try {
+		return db.query<{ status: string; hop: number }, [string]>("SELECT status, hop FROM messages WHERE msg_id = ?").get(msgId);
+	} finally {
+		db.close();
+	}
+}
+
+function countRows(dbPath: string, msgId: string): number {
+	const db = new Database(dbPath, { readonly: true });
+	try {
+		return db.query<{ count: number }, [string]>("SELECT count(*) AS count FROM messages WHERE msg_id = ?").get(msgId)?.count ?? 0;
+	} finally {
+		db.close();
+	}
 }
 
 async function until(predicate: () => boolean, timeout = 3000): Promise<void> {
@@ -170,43 +190,130 @@ describe("I4 extension", () => {
 		expect(view.notifications).toEqual([["peer-mesh: PEER_MESH_TOKEN is not set; mesh disabled", "warning"]]);
 	});
 
-	test("U26: non-root sessions remove peer tools and cannot execute them", async () => {
-		const home = newHome();
-		configureEnv(home, { PEER_MESH_URL: "ws://127.0.0.1:1/ws", PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "a" });
-		const loaded = await load();
-		const view = makeContext({ mode: "rpc" });
-		await loaded.emit("session_start", {}, view.ctx);
-		expect(loaded.activeChanges.at(-1)).toEqual(["read"]);
-		const result = await execute(loaded.tools.get("peer_send"), { to: "x", text: "hello" }, view.ctx);
-		expect(result.isError).toBe(true);
-	});
-
-	test("U30: delivery injects synchronously, attributes agent, persists before ack, and removes after acked", async () => {
+	test("U26: non-root sessions never register with the hub and cannot execute peer tools", async () => {
 		const home = newHome();
 		const hub = makeHub(home);
-		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "b" });
-		const loaded = await load();
-		const view = makeContext();
-		await loaded.emit("session_start", {}, view.ctx);
-		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
-		const sender = new WebSocket(`ws://127.0.0.1:${hub.port}/ws`, { headers: { Authorization: `Bearer ${TOKEN}` } });
-		const opened = Promise.withResolvers<void>();
-		sender.addEventListener("open", () => opened.resolve(), { once: true });
-		await opened.promise;
-		sender.send(JSON.stringify({ t: "hello", v: 1, peer: "h:a", host: "h", name: "a", session: "sa", cwd: "/tmp" }));
-		await Bun.sleep(20);
-		sender.send(JSON.stringify({ t: "send", req: "r1", msg_id: "delivery-1", to: `${os.hostname().split(".")[0]}:b`, text: "hello", deliver_as: "steer" }));
-		await until(() => loaded.injections.length === 1);
-		const expected = formatInbound({ from: "h:a", msg_id: "delivery-1", hop: 0, max_hops: DEFAULT_MAX_HOPS, text: "hello" });
-		expect(loaded.injections[0]).toEqual([expected, { deliverAs: "steer", attribution: "agent" }]);
-		const receiverFile = path.join(home, ".wayne", "peer-mesh", "client", `${os.hostname().split(".")[0]}:b.json`);
-		await until(() => fs.existsSync(receiverFile));
-		await until(() => JSON.parse(fs.readFileSync(receiverFile, "utf8")).length === 0);
-		sender.close();
-		await loaded.emit("session_shutdown", {}, view.ctx);
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${hub.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "a" });
+		for (const context of [
+			{ hasUI: false },
+			{ hasUI: true, mode: "rpc" },
+			{ hasUI: true, mode: "tui", agent: { kind: "sub" } },
+		]) {
+			const loaded = await load();
+			const view = makeContext(context);
+			await loaded.emit("session_start", {}, view.ctx);
+			expect(loaded.activeChanges.at(-1)).not.toContain("peer_list");
+			expect(loaded.activeChanges.at(-1)).not.toContain("peer_send");
+			expect(loaded.activeChanges.at(-1)).not.toContain("peer_history");
+			const result = await execute(loaded.tools.get("peer_send"), { to: "x", text: "hello" }, view.ctx);
+			expect(result.isError).toBe(true);
+		}
+		expect((await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online).toBe(0);
 	});
 
-	test("U29/U34: chain follows injected parent and list/history use the real hub", async () => {
+	test("U30: delivery uses agent attribution and persists before each ack", async () => {
+		const home = newHome();
+		let client: ServerWebSocket | undefined;
+		const ackSawId: boolean[] = [];
+		const receiverFile = path.join(home, ".wayne", "peer-mesh", "client", `${os.hostname().split(".")[0]}:b.json`);
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					client = ws;
+					ws.send(JSON.stringify({ t: "welcome", peer: "b", max_hops: 6, lease_ms: 45000 }));
+				},
+				message(ws, raw) {
+					const frame = JSON.parse(String(raw)) as ClientFrame;
+					if (frame.t === "ack") {
+						ackSawId.push(fs.existsSync(receiverFile) && JSON.parse(fs.readFileSync(receiverFile, "utf8")).includes(frame.msg_id));
+						ws.send(JSON.stringify({ t: "acked", msg_id: frame.msg_id, status: "delivered" }));
+					}
+				},
+			},
+		});
+		try {
+			configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "b" });
+			const loaded = await load();
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => client !== undefined);
+			for (const [msgId, deliverAs] of [["delivery-follow", "followUp"], ["delivery-steer", "steer"]] as const) {
+				client!.send(JSON.stringify({ t: "deliver", msg_id: msgId, from: "h:a", text: msgId, hop: 0, max_hops: 6, deliver_as: deliverAs, created_at: Date.now() }));
+			}
+			await until(() => loaded.injections.length === 2 && ackSawId.length === 2);
+			expect(loaded.injections).toEqual([
+				[formatInbound({ from: "h:a", msg_id: "delivery-follow", hop: 0, max_hops: 6, text: "delivery-follow" }), { deliverAs: "followUp", attribution: "agent" }],
+				[formatInbound({ from: "h:a", msg_id: "delivery-steer", hop: 0, max_hops: 6, text: "delivery-steer" }), { deliverAs: "steer", attribution: "agent" }],
+			]);
+			expect(ackSawId).toEqual([true, true]);
+			await until(() => JSON.parse(fs.readFileSync(receiverFile, "utf8")).length === 0);
+			await loaded.emit("session_shutdown", {}, view.ctx);
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("U29: chain sends capture hop 3 and real hub stores hop 4 until interactive reset", async () => {
+		const scriptedHome = newHome();
+		const realHome = newHome();
+		let client: ServerWebSocket | undefined;
+		const sends: Array<Extract<ClientFrame, { t: "send" }>> = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					client = ws;
+					ws.send(JSON.stringify({ t: "welcome", peer: "scripted-b", max_hops: 6, lease_ms: 45000 }));
+				},
+				message(ws, raw) {
+					const frame = JSON.parse(String(raw)) as ClientFrame;
+					if (frame.t === "send") {
+						sends.push(frame);
+						ws.send(JSON.stringify({ t: "sent", req: frame.req, msg_id: frame.msg_id, to: frame.to, status: "pushed", hop: 4 }));
+					}
+				},
+			},
+		});
+		try {
+			configureEnv(scriptedHome, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "b" });
+			const loaded = await load();
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => client !== undefined);
+			client!.send(JSON.stringify({ t: "deliver", msg_id: "unknown-parent", from: "h:a", text: "parent", hop: 3, max_hops: 6, deliver_as: "followUp", created_at: Date.now() }));
+			await until(() => loaded.injections.length === 1);
+			await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "captured" }, view.ctx);
+			expect(sends[0]?.chain_hop).toBe(3);
+
+			const hub = makeHub(realHome);
+			const store = openStore(path.join(realHome, "hub.db"));
+			store.upsertPeer({ peer: "h:counterpart", host: "h", name: "counterpart", session: "s", cwd: "/counterpart" }, Date.now());
+			store.close();
+			process.env.HOME = realHome;
+			process.env.PEER_MESH_URL = `ws://127.0.0.1:${hub.port}/ws`;
+			await loaded.commands.get("peers").handler("reconnect", view.ctx);
+			await until(() => view.statuses.filter(([, text]) => text?.startsWith("mesh ●")).length >= 2);
+			const result = await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "rpc chain" }, view.ctx);
+			expect(result.details).toMatchObject({ hop: 4 });
+			expect(messageRow(path.join(realHome, "hub.db"), result.details.msg_id)?.hop).toBe(4);
+			await loaded.emit("input", { source: "rpc" }, view.ctx);
+			const rpc = await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "rpc stays" }, view.ctx);
+			expect(rpc.details).toMatchObject({ hop: 4 });
+			await loaded.emit("input", { source: "interactive" }, view.ctx);
+			const reset = await execute(loaded.tools.get("peer_send"), { to: "h:counterpart", text: "reset" }, view.ctx);
+			expect(reset.details).toMatchObject({ hop: 0 });
+			await loaded.emit("session_shutdown", {}, view.ctx);
+		} finally {
+			server.stop(true);
+		}
+	});
+
+	test("U34: list/history and /peers use the real hub", async () => {
 		const home = newHome();
 		const hub = makeHub(home);
 		const store = openStore(path.join(home, "hub.db"));
@@ -239,15 +346,23 @@ describe("I4 extension", () => {
 
 		const list = await execute(loaded.tools.get("peer_list"), {}, view.ctx);
 		expect(list.content[0].text).toContain("(this session)");
-		const history = await execute(loaded.tools.get("peer_history"), { limit: 500, peer: "h:counterpart" }, view.ctx);
-		expect(history.content[0].text).toContain("h:counterpart");
+		const storeRows = openStore(path.join(home, "hub.db"));
+		try {
+			for (let i = 0; i < 225; i++) storeRows.insertMessage({ msg_id: `history-${i}`, from: "h:counterpart", to: own, text: `history ${i}`, deliver_as: "followUp", now: Date.now() - i, maxHops: DEFAULT_MAX_HOPS });
+		} finally {
+			storeRows.close();
+		}
+		const history = await execute(loaded.tools.get("peer_history"), { peer: "h:counterpart" }, view.ctx);
+		expect(history.details.messages).toHaveLength(20);
+		const capped = await execute(loaded.tools.get("peer_history"), { limit: 500, peer: "h:counterpart" }, view.ctx);
+		expect(capped.details.messages).toHaveLength(200);
 		await loaded.commands.get("peers").handler("", view.ctx);
 		expect(view.notifications.at(-1)?.[0]).toContain(own);
 		sender.close();
 		await loaded.emit("session_shutdown", {}, view.ctx);
 	});
 
-		test("U27: wrong token stops reconnect and /peers reconnect uses corrected token", async () => {
+	test("U27: wrong token stops reconnect and /peers reconnect uses corrected token", async () => {
 		const home = newHome();
 		const hub = makeHub(home);
 		configureEnv(home, {
@@ -270,58 +385,97 @@ describe("I4 extension", () => {
 		await loaded.emit("session_shutdown", {}, view.ctx);
 	});
 
-	test("U28: disconnected timeout is removed; lost sent reply resends the same id", async () => {
+	test("U28: timed-out pending send is removed; disconnected send is delivered once; lost sent is idempotent", async () => {
 		const home = newHome();
-		configureEnv(home, { PEER_MESH_URL: "ws://127.0.0.1:1/ws", PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "timeout" });
+		const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("free") });
+		const port = probe.port;
+		probe.stop(true);
+		configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "timeout" });
 		const loaded = await load();
 		const view = makeContext();
 		await loaded.emit("session_start", {}, view.ctx);
-		const timeout = execute(loaded.tools.get("peer_send"), { to: "missing", text: "timeout" }, view.ctx);
+		const timedOut = execute(loaded.tools.get("peer_send"), { to: "h:target", text: "timeout" }, view.ctx);
 		view.advance(15_000);
-		const result = await timeout;
-		expect(result.isError).toBe(true);
-		expect(result.content[0].text).toMatch(/no answer from the hub within 15 s for msg_id [0-9a-f-]+/);
+		const timeoutResult = await timedOut;
+		const timedOutId = timeoutResult.content[0].text.match(/msg_id ([0-9a-f-]+)/)?.[1];
+		expect(timeoutResult.isError).toBe(true);
+		expect(timedOutId).toBeDefined();
+
+		const pending = execute(loaded.tools.get("peer_send"), { to: "h:target", text: "after welcome" }, view.ctx);
+		const seed = openStore(path.join(home, "hub.db"));
+		seed.upsertPeer({ peer: "h:target", host: "h", name: "target", session: "offline", cwd: "/tmp" }, Date.now());
+		seed.close();
+		makeHub(home, DEFAULT_MAX_HOPS, `127.0.0.1:${port}`);
+		await until(() => view.timers.some((timer) => !timer.cleared && timer.ms >= 800 && timer.ms < 1500));
+		for (const timer of view.timers) if (!timer.cleared && timer.ms >= 800 && timer.ms < 1500) timer.fn();
+		const pendingResult = await pending;
+		expect(pendingResult.isError).not.toBe(true);
+		await until(() => countRows(path.join(home, "hub.db"), pendingResult.details.msg_id) === 1);
+		expect(countRows(path.join(home, "hub.db"), timedOutId!)).toBe(0);
+		expect(countRows(path.join(home, "hub.db"), pendingResult.details.msg_id)).toBe(1);
 		await loaded.emit("session_shutdown", {}, view.ctx);
 
-		const sends: ClientFrame[] = [];
-		let connections = 0;
-		const server = Bun.serve({
+		const retryHome = newHome();
+		const retryHub = makeHub(retryHome);
+		const retrySeed = openStore(path.join(retryHome, "hub.db"));
+		retrySeed.upsertPeer({ peer: "h:target", host: "h", name: "target", session: "offline", cwd: "/tmp" }, Date.now());
+		retrySeed.close();
+		const sends: Array<Extract<ClientFrame, { t: "send" }>> = [];
+		const upstreamByClient = new Map<ServerWebSocket, WebSocket>();
+		const bufferedByClient = new Map<ServerWebSocket, string[]>();
+		let suppressFirstSent = true;
+		const server = Bun.serve<{ client: ServerWebSocket | null }>({
 			hostname: "127.0.0.1",
 			port: 0,
-			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			fetch(req, srv) { return srv.upgrade(req, { data: { client: null } }) ? undefined : new Response("no", { status: 400 }); },
 			websocket: {
 				open(ws) {
-					connections++;
-					ws.send(JSON.stringify({ t: "welcome", peer: "scripted", max_hops: 6, lease_ms: 45000 }));
+					ws.data.client = ws;
+					const upstream = new WebSocket(`ws://127.0.0.1:${retryHub.port}/ws`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+					upstreamByClient.set(ws, upstream);
+					upstream.addEventListener("open", () => {
+						for (const raw of bufferedByClient.get(ws) ?? []) upstream.send(raw);
+						bufferedByClient.delete(ws);
+					});
+					upstream.addEventListener("message", (event) => {
+						const frame = JSON.parse(String(event.data));
+						if (frame.t === "sent" && suppressFirstSent) {
+							suppressFirstSent = false;
+							ws.close(1012, "lost sent");
+							return;
+						}
+						ws.send(String(event.data));
+					});
 				},
 				message(ws, raw) {
 					const frame = JSON.parse(String(raw)) as ClientFrame;
-					if (frame.t === "send") {
-						sends.push(frame);
-						if (sends.length === 1) ws.close(1012, "lost sent");
-						else ws.send(JSON.stringify({ t: "sent", req: frame.req, msg_id: frame.msg_id, to: frame.to, status: "duplicate", hop: 0 }));
-					}
+					if (frame.t === "send") sends.push(frame);
+					const upstream = upstreamByClient.get(ws);
+					if (upstream?.readyState === WebSocket.OPEN) upstream.send(String(raw));
+					else bufferedByClient.set(ws, [...(bufferedByClient.get(ws) ?? []), String(raw)]);
 				},
+				close(ws) { upstreamByClient.get(ws)?.close(); upstreamByClient.delete(ws); },
 			},
 		});
-		configureEnv(newHome(), { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "resend" });
-		const retry = await load();
-		const retryView = makeContext();
-		await retry.emit("session_start", {}, retryView.ctx);
-		await until(() => retryView.statuses.some(([, text]) => text?.startsWith("mesh ●")));
-		const sent = execute(retry.tools.get("peer_send"), { to: "other", text: "retry" }, retryView.ctx);
-		await until(() => sends.length === 1);
-		await until(() => retryView.timers.some((timer) => !timer.cleared && timer.ms >= 800 && timer.ms < 1500));
-		for (const timer of retryView.timers) {
-			if (!timer.cleared && timer.ms >= 800 && timer.ms < 1500) timer.fn();
+		try {
+			configureEnv(retryHome, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "resend" });
+			const retry = await load();
+			const retryView = makeContext();
+			await retry.emit("session_start", {}, retryView.ctx);
+			await until(() => retryView.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+			const resend = execute(retry.tools.get("peer_send"), { to: "h:target", text: "retry" }, retryView.ctx);
+			await until(() => sends.length === 1 && !suppressFirstSent);
+			await until(() => retryView.timers.some((timer) => !timer.cleared && timer.ms >= 800 && timer.ms < 1500));
+			for (const timer of retryView.timers) if (!timer.cleared && timer.ms >= 800 && timer.ms < 1500) timer.fn();
+			const resendResult = await resend;
+			expect(resendResult.isError).not.toBe(true);
+			expect(sends).toHaveLength(2);
+			expect(sends[1].msg_id).toBe(sends[0].msg_id);
+			expect(countRows(path.join(retryHome, "hub.db"), sends[0].msg_id)).toBe(1);
+			await retry.emit("session_shutdown", {}, retryView.ctx);
+		} finally {
+			server.stop(true);
 		}
-		await until(() => sends.length === 2);
-		const sentResult = await sent;
-		expect(sentResult.isError).not.toBe(true);
-		expect(sends.map((frame) => frame.t === "send" && frame.msg_id)).toEqual([sends[0]?.t === "send" ? sends[0].msg_id : "", sends[0]?.t === "send" ? sends[0].msg_id : ""]);
-		expect(connections).toBeGreaterThanOrEqual(2);
-		await retry.emit("session_shutdown", {}, retryView.ctx);
-		server.stop(true);
 	});
 
 	test("U39: receiver file failure still injects and acks once", async () => {
@@ -353,6 +507,51 @@ describe("I4 extension", () => {
 		await loaded.emit("session_shutdown", {}, view.ctx);
 	});
 
+	test("U39: reconnect preserves an id held only in memory after a receiver write failure", async () => {
+		const home = newHome();
+		let client: ServerWebSocket | undefined;
+		let connections = 0;
+		const acks: ClientFrame[] = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					client = ws;
+					connections++;
+					ws.send(JSON.stringify({ t: "welcome", peer: "write-fail", max_hops: 6, lease_ms: 45000 }));
+				},
+				message(_ws, raw) {
+					const frame = JSON.parse(String(raw)) as ClientFrame;
+					if (frame.t === "ack") acks.push(frame);
+				},
+			},
+		});
+		try {
+			configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "writefail" });
+			const loaded = await load();
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => connections === 1);
+			const receiverFile = path.join(home, ".wayne", "peer-mesh", "client", `${os.hostname().split(".")[0]}:writefail.json`);
+			fs.mkdirSync(path.dirname(receiverFile), { recursive: true });
+			fs.writeFileSync(receiverFile, "[]");
+			fs.mkdirSync(`${receiverFile}.tmp`);
+			const deliver = { t: "deliver", msg_id: "write-fail-memory-only", from: "h:a", text: "once", hop: 0, max_hops: 6, deliver_as: "followUp", created_at: Date.now() };
+			client!.send(JSON.stringify(deliver));
+			await until(() => loaded.injections.length === 1 && acks.length === 1);
+			await loaded.commands.get("peers").handler("reconnect", view.ctx);
+			await until(() => connections === 2);
+			client!.send(JSON.stringify(deliver));
+			await until(() => acks.length === 2);
+			expect(loaded.injections).toHaveLength(1);
+			await loaded.emit("session_shutdown", {}, view.ctx);
+		} finally {
+			server.stop(true);
+		}
+	});
+
 	test("U40: another hello supersedes this address and stops reconnect", async () => {
 		const home = newHome();
 		const hub = makeHub(home);
@@ -370,8 +569,43 @@ describe("I4 extension", () => {
 		await until(() => view.statuses.some(([, text]) => text === "mesh: replaced by another session"));
 		view.advance(60_000);
 		expect(view.notifications.filter(([text]) => text.includes("replaced by another session"))).toHaveLength(1);
+		const online = (await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online;
+		expect(online).toBe(1);
+		expect(view.timers.filter((timer) => !timer.cleared && timer.ms >= 800 && timer.ms < 1500)).toHaveLength(0);
 		other.close();
 		await loaded.emit("session_shutdown", {}, view.ctx);
+	});
+
+	test("U31: same-instance redelivery injects once", async () => {
+		const home = newHome();
+		let client: ServerWebSocket | undefined;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response("no", { status: 400 }); },
+			websocket: {
+				open(ws) {
+					client = ws;
+					ws.send(JSON.stringify({ t: "welcome", peer: "scripted-b", max_hops: 6, lease_ms: 45000 }));
+				},
+				message() {},
+			},
+		});
+		try {
+			configureEnv(home, { PEER_MESH_URL: `ws://127.0.0.1:${server.port}/ws`, PEER_MESH_TOKEN: TOKEN, PEER_MESH_NAME: "redelivery" });
+			const loaded = await load();
+			const view = makeContext();
+			await loaded.emit("session_start", {}, view.ctx);
+			await until(() => client !== undefined);
+			const deliver = { t: "deliver", msg_id: "same-instance", from: "h:a", text: "once", hop: 0, max_hops: 6, deliver_as: "followUp", created_at: Date.now() };
+			client!.send(JSON.stringify(deliver));
+			client!.send(JSON.stringify(deliver));
+			await until(() => loaded.injections.length === 1);
+			expect(loaded.injections).toHaveLength(1);
+			await loaded.emit("session_shutdown", {}, view.ctx);
+		} finally {
+			server.stop(true);
+		}
 	});
 
 	test("U31/U32: delivery error keeps queued row and durable instance deduplicates", async () => {
@@ -390,10 +624,13 @@ describe("I4 extension", () => {
 		await Bun.sleep(10);
 		sender.send(JSON.stringify({ t: "send", req: "r-fail", msg_id: "delivery-fail", to: `${os.hostname().split(".")[0]}:b`, text: "fail", deliver_as: "followUp" }));
 		await until(() => view.notifications.some(([text]) => text.includes("inject failed")));
+		const receiverFile = path.join(home, ".wayne", "peer-mesh", "client", `${os.hostname().split(".")[0]}:b.json`);
+		expect(!fs.existsSync(receiverFile) || !JSON.parse(fs.readFileSync(receiverFile, "utf8")).includes("delivery-fail")).toBe(true);
+		expect(messageRow(path.join(home, "hub.db"), "delivery-fail")?.status).toBe("queued");
+		expect(view.notifications.filter(([text]) => text.includes("delivery failed"))).toHaveLength(1);
 		await failing.emit("session_shutdown", {}, view.ctx);
 		sender.close();
 
-		const receiverFile = path.join(home, ".wayne", "peer-mesh", "client", `${os.hostname().split(".")[0]}:b.json`);
 		fs.mkdirSync(path.dirname(receiverFile), { recursive: true, mode: 0o700 });
 		fs.writeFileSync(receiverFile, JSON.stringify(["delivery-fail"]));
 		const next = await load();
@@ -463,6 +700,8 @@ describe("I4 extension", () => {
 		await receiver.emit("session_start", {}, receiverView.ctx);
 		await until(() => receiver.injections.length === 1);
 		expect(receiver.injections[0][0]).toContain("restart-id");
+		await until(() => messageRow(dbPath, "restart-id")?.status === "delivered");
+		expect(messageRow(dbPath, "restart-id")?.status).toBe("delivered");
 		await receiver.emit("session_shutdown", {}, receiverView.ctx);
 		second.child.kill("SIGTERM");
 		expect(await second.child.exited).toBe(0);

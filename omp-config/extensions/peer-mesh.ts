@@ -289,14 +289,14 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 				if (reconnectTimer !== undefined && ctx) ctx.clearTimer(reconnectTimer);
 				reconnectTimer = undefined;
 				status("mesh ● 1");
-				send({ t: "list", req: "__peer_mesh_status__" });
 				for (const id of receiverIds) send({ t: "ack", msg_id: id });
 				for (const entry of pending.values()) send(entry.frame);
+				send({ t: "list", req: "__peer_mesh_status__" });
 				clearHeartbeat();
 				heartbeatTimer = ctx?.setInterval(safe(() => {
 					if (!current || current.readyState !== WebSocket.OPEN) return;
 					if (Date.now() - lastFrameAt > LEASE_MS) {
-						current.close(1000, "lease expired");
+						current.close(4000, "lease expired");
 						return;
 					}
 					send({ t: "hb" });
@@ -489,10 +489,10 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 				reconnectDelay = 0;
 				if (reconnectTimer !== undefined) commandCtx.clearTimer(reconnectTimer);
 				reconnectTimer = undefined;
-				if (!loadReceiverIds()) return;
+				if (!receiverReady && !loadReceiverIds()) return;
 				if (current) {
 					localReconnect = true;
-					current.close(1000, "reconnect requested");
+					current.close(4000, "reconnect requested");
 				} else connect();
 				return;
 			}
