@@ -47,7 +47,7 @@ def approximations : List ApproxLedgerEntry := [
     trust := .proved },
   { id := "APX-06", element := "omp keeps a follow-up it accepted"
     kind := "under"
-    evidence := "Outside the model: an omp crash after sendUserMessage returned may drop the queued follow-up; design.md ## Failure and concurrency states it."
+    evidence := "Outside the model: an omp crash or shutdown after sendUserMessage resolved may drop the queued follow-up, including a call that resolves after session_shutdown (deliver still records the id, and the next start acks it); design.md ## Failure and concurrency states it."
     trust := .unknown },
   { id := "APX-07", element := "Second live process per address modeled as one takeover event"
     kind := "over"

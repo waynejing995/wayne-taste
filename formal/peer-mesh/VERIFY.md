@@ -36,7 +36,7 @@ The gate and mutation scripts ship once in this repository under `wayne-formal-v
 - Target resolution, `too_large`, `self_send`, list and history: request validation, covered by `omp-config/tests/peer-mesh-hub.test.ts`.
 - The address lock, `same_host` refusal and the `probeAuth` timeout and generation check: covered by `omp-config/tests/peer-mesh-extension.test.ts`; the model takes one live process per address as OBL-CALLER-01.
 - Lease expiry timing, heartbeats and reconnect backoff: liveness, covered by the hub and extension tests; the model lets sockets close at any time.
-- omp dropping a follow-up it already accepted when omp itself crashes (APX-06): outside the extension's control.
+- omp dropping a follow-up it already accepted when omp itself crashes or shuts down, including a `sendUserMessage` call that resolves after `session_shutdown` (APX-06): outside the extension's control.
 - A `msg_id` reused after retention deleted its row (APX-08): ids are fresh UUIDs, resent only within the 15 s pending window.
 
 ## When a change touches covered code
