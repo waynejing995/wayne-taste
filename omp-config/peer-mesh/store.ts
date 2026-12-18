@@ -72,7 +72,13 @@ function toMessageView(row: RawMessageRow, statusOverride?: MessageStatus): Mess
 
 export function openStore(dbPath: string): Store {
   if (dbPath !== ":memory:") {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
+    const dir = path.dirname(dbPath);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dirStat = fs.statSync(dir);
+    if ((dirStat.mode & 0o002) !== 0 || dirStat.uid !== process.getuid!()) {
+      throw new Error(`database directory ${dir} must be a private directory owned by this user`);
+    }
+    fs.chmodSync(dir, 0o700);
     if (!fs.existsSync(dbPath)) {
       fs.closeSync(fs.openSync(dbPath, "a", 0o600));
     }

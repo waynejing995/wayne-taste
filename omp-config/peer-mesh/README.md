@@ -33,7 +33,7 @@ PEER_MESH_MAX_HOPS=6
 
 `PEER_MESH_TOKEN` is required and must be at least 16 characters. `PEER_MESH_LISTEN`, `PEER_MESH_DB` and `PEER_MESH_MAX_HOPS` may be omitted; the values shown are the defaults.
 
-A leading `~/` in `PEER_MESH_DB` is expanded to the home directory by the hub; systemd does not expand it. `PEER_MESH_MAX_HOPS` must be an integer of at least 1. The hub unit runs with `UMask=0077`, and the hub keeps the database files at mode 600.
+A leading `~/` in `PEER_MESH_DB` is expanded to the home directory by the hub; systemd does not expand it. `PEER_MESH_MAX_HOPS` must be an integer of at least 1. The hub unit runs with `UMask=0077`. The hub sets the database directory to mode 700 and the database files to mode 600, and refuses to start when that directory is writable by other users (such as `/tmp`) or owned by another user.
 
 The hub unit also reads `~/.wayne/config.env`, which must define `WAYNE_SKILLS_DIR` as the path of this repository.
 

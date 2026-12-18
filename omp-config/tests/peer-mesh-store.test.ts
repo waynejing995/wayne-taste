@@ -68,6 +68,35 @@ describe("openStore setup and peers", () => {
     }
   });
 
+  test("tightens a pre-existing database directory to mode 0700", () => {
+    const { dir } = makeTempDbPath("shared/mesh.db");
+    for (const [name, mode] of [
+      ["shared", 0o755],
+      ["group", 0o775],
+    ] as const) {
+      const shared = path.join(dir, name);
+      fs.mkdirSync(shared, { mode });
+      fs.chmodSync(shared, mode);
+
+      const store = trackStore(openStore(path.join(shared, "mesh.db")));
+      expect(fs.statSync(shared).mode & 0o7777).toBe(0o700);
+      store.close();
+    }
+  });
+
+  test("refuses a world-writable shared directory without changing it", () => {
+    const { dir } = makeTempDbPath();
+    const sharedTmp = path.join(dir, "shared-tmp");
+    fs.mkdirSync(sharedTmp);
+    fs.chmodSync(sharedTmp, 0o1777);
+
+    expect(() => openStore(path.join(sharedTmp, "mesh.db"))).toThrow(
+      /private directory owned by this user/,
+    );
+    expect(fs.statSync(sharedTmp).mode & 0o777).toBe(0o777);
+    expect(fs.existsSync(path.join(sharedTmp, "mesh.db"))).toBe(false);
+  });
+
   test("creates missing parent directory with mode 0700 and configures WAL + FULL + busy_timeout", () => {
     const { dbPath } = makeTempDbPath("nested/sub/mesh.db");
     const store = trackStore(openStore(dbPath));
