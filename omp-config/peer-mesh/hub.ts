@@ -306,26 +306,16 @@ export function startHub(opts: HubOptions): RunningHub {
                 } else {
                   const hostPeers = known.filter((p) => p.host === parsed.to);
                   const onlineHostPeers = hostPeers.filter((p) => sockets.has(p.peer));
-                  if (onlineHostPeers.length === 1) {
-                    resolvedTo = onlineHostPeers[0].peer;
-                  } else if (onlineHostPeers.length > 1) {
+                  const pool = onlineHostPeers.length > 0 ? onlineHostPeers : hostPeers;
+                  if (pool.length === 1) {
+                    resolvedTo = pool[0].peer;
+                  } else if (pool.length > 1) {
                     sendFrame(ws, {
                       t: "error",
                       req: parsed.req,
                       code: "ambiguous_target",
                       message: `ambiguous host target: ${parsed.to}`,
-                      candidates: onlineHostPeers.map((p) => p.peer).sort(),
-                    });
-                    return;
-                  } else if (hostPeers.length === 1) {
-                    resolvedTo = hostPeers[0].peer;
-                  } else if (hostPeers.length > 1) {
-                    sendFrame(ws, {
-                      t: "error",
-                      req: parsed.req,
-                      code: "ambiguous_target",
-                      message: `ambiguous host target: ${parsed.to}`,
-                      candidates: hostPeers.map((p) => p.peer).sort(),
+                      candidates: pool.map((p) => p.peer).sort(),
                     });
                     return;
                   } else {
@@ -479,21 +469,14 @@ export function startHub(opts: HubOptions): RunningHub {
               allSockets.delete(ws);
             }
           }
-          // Let loopback sockets flush the 1012 close frame before stopping the listener.
-          const flush = Promise.withResolvers<void>();
-          const flushTimer = setTimeout(flush.resolve, STOP_GRACE_MS);
-          await flush.promise;
-          clearTimeout(flushTimer);
+          await Bun.sleep(STOP_GRACE_MS);
         }
         allSockets.clear();
         sockets.clear();
 
-        const stopGrace = Promise.withResolvers<void>();
-        const stopTimer = setTimeout(stopGrace.resolve, STOP_GRACE_MS);
         try {
-          await Promise.race([server.stop(true), stopGrace.promise]);
+          await Promise.race([server.stop(true), Bun.sleep(STOP_GRACE_MS)]);
         } finally {
-          clearTimeout(stopTimer);
           if (ownsStore) {
             try {
               store.close();
@@ -508,17 +491,15 @@ export function startHub(opts: HubOptions): RunningHub {
   };
 }
 
+function exitWithFault(message: string): never {
+  process.stderr.write(JSON.stringify({ ts: new Date().toISOString(), event: "fault", message }) + "\n");
+  process.exit(1);
+}
+
 if (import.meta.main) {
   const token = process.env.PEER_MESH_TOKEN;
   if (!token || token.length < MIN_TOKEN_LENGTH) {
-    process.stderr.write(
-      JSON.stringify({
-        ts: new Date().toISOString(),
-        event: "fault",
-        message: `PEER_MESH_TOKEN must be set and at least ${MIN_TOKEN_LENGTH} characters`,
-      }) + "\n",
-    );
-    process.exit(1);
+    exitWithFault(`PEER_MESH_TOKEN must be set and at least ${MIN_TOKEN_LENGTH} characters`);
   }
 
   const listen = process.env.PEER_MESH_LISTEN || DEFAULT_LISTEN;
@@ -528,16 +509,7 @@ if (import.meta.main) {
   let maxHops = DEFAULT_MAX_HOPS;
   if (rawMaxHops !== undefined && rawMaxHops !== "") {
     const parsed = Number(rawMaxHops);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      process.stderr.write(
-        JSON.stringify({
-          ts: new Date().toISOString(),
-          event: "fault",
-          message: `PEER_MESH_MAX_HOPS must be a non-negative integer`,
-        }) + "\n",
-      );
-      process.exit(1);
-    }
+    if (!Number.isInteger(parsed) || parsed < 0) exitWithFault("PEER_MESH_MAX_HOPS must be a non-negative integer");
     maxHops = parsed;
   }
 
@@ -545,11 +517,7 @@ if (import.meta.main) {
   try {
     hub = startHub({ listen, token, dbPath, maxHops });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(
-      JSON.stringify({ ts: new Date().toISOString(), event: "fault", message: msg }) + "\n",
-    );
-    process.exit(1);
+    exitWithFault(err instanceof Error ? err.message : String(err));
   }
 
   let shuttingDown = false;

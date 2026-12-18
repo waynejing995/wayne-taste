@@ -263,8 +263,6 @@ export default function peerMesh(inputPi: ExtensionAPI): void {
 			return;
 		}
 		if (frame.t === "peers" && entry.kind === "list") {
-			peerCount = frame.peers.filter((peer) => peer.online).length;
-			status(`mesh ● ${peerCount}`);
 			const lines = frame.peers.map((peer) => `${peer.peer}${peer.peer === address ? " (this session)" : ""} · ${peer.online ? "online" : "offline"} · ${new Date(peer.last_seen).toISOString()} · ${peer.cwd}`);
 			entry.resolve({ content: [{ type: "text", text: lines.join("\n") }], details: { peers: frame.peers } });
 			return;
