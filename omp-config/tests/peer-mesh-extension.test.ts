@@ -190,6 +190,23 @@ describe("I4 extension", () => {
 		expect(view.notifications).toEqual([["peer-mesh: PEER_MESH_TOKEN is not set; mesh disabled", "warning"]]);
 	});
 
+	test("U25: full config in a group-readable env file warns once and connects", async () => {
+		const home = newHome();
+		const hub = makeHub(home);
+		const envFile = path.join(home, "peer-mesh.env");
+		fs.writeFileSync(envFile, `PEER_MESH_URL=ws://127.0.0.1:${hub.port}/ws\nPEER_MESH_TOKEN=${TOKEN}\n`);
+		fs.chmodSync(envFile, 0o644);
+		configureEnv(home, { PEER_MESH_ENV: envFile, PEER_MESH_NAME: "env-b" });
+		const loaded = await load();
+		const view = makeContext();
+		await loaded.emit("session_start", {}, view.ctx);
+		await loaded.emit("session_start", {}, view.ctx);
+		await until(() => view.statuses.some(([, text]) => text?.startsWith("mesh ●")));
+		expect(view.notifications).toEqual([["peer-mesh: environment file permissions allow group or other access", "warning"]]);
+		expect((await (await fetch(`http://127.0.0.1:${hub.port}/healthz`)).json()).online).toBe(1);
+		await loaded.emit("session_shutdown", {}, view.ctx);
+	});
+
 	test("U26: non-root sessions never register with the hub and cannot execute peer tools", async () => {
 		const home = newHome();
 		const hub = makeHub(home);
@@ -349,15 +366,26 @@ describe("I4 extension", () => {
 		const storeRows = openStore(path.join(home, "hub.db"));
 		try {
 			for (let i = 0; i < 225; i++) storeRows.insertMessage({ msg_id: `history-${i}`, from: "h:counterpart", to: own, text: `history ${i}`, deliver_as: "followUp", now: Date.now() - i, maxHops: DEFAULT_MAX_HOPS });
+			storeRows.insertMessage({ msg_id: "other-in", from: "h:other", to: own, text: "other in", deliver_as: "followUp", now: Date.now() + 1000, maxHops: DEFAULT_MAX_HOPS });
+			storeRows.insertMessage({ msg_id: "other-out", from: own, to: "h:other", text: "other out", deliver_as: "followUp", now: Date.now() + 1000, maxHops: DEFAULT_MAX_HOPS });
+			storeRows.upsertPeer({ peer: "h:other", host: "h", name: "other", session: "o", cwd: "/other" }, Date.now());
 		} finally {
 			storeRows.close();
 		}
 		const history = await execute(loaded.tools.get("peer_history"), { peer: "h:counterpart" }, view.ctx);
 		expect(history.details.messages).toHaveLength(20);
+		for (const message of history.details.messages as Array<{ from: string; to: string }>) {
+			expect([message.from, message.to]).toContain("h:counterpart");
+			expect([message.from, message.to]).not.toContain("h:other");
+		}
 		const capped = await execute(loaded.tools.get("peer_history"), { limit: 500, peer: "h:counterpart" }, view.ctx);
 		expect(capped.details.messages).toHaveLength(200);
 		await loaded.commands.get("peers").handler("", view.ctx);
-		expect(view.notifications.at(-1)?.[0]).toContain(own);
+		const peersNotice = view.notifications.at(-1)?.[0] ?? "";
+		expect(peersNotice).toContain(own);
+		expect(peersNotice).toContain("connection: connected");
+		expect(peersNotice).toContain("h:counterpart");
+		expect(peersNotice).toContain("h:other");
 		sender.close();
 		await loaded.emit("session_shutdown", {}, view.ctx);
 	});
@@ -579,6 +607,7 @@ describe("I4 extension", () => {
 	test("U31: same-instance redelivery injects once", async () => {
 		const home = newHome();
 		let client: ServerWebSocket | undefined;
+		const acks: string[] = [];
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
 			port: 0,
@@ -588,7 +617,10 @@ describe("I4 extension", () => {
 					client = ws;
 					ws.send(JSON.stringify({ t: "welcome", peer: "scripted-b", max_hops: 6, lease_ms: 45000 }));
 				},
-				message() {},
+				message(_ws, raw) {
+					const frame = JSON.parse(String(raw)) as ClientFrame;
+					if (frame.t === "ack") acks.push(frame.msg_id);
+				},
 			},
 		});
 		try {
@@ -600,7 +632,8 @@ describe("I4 extension", () => {
 			const deliver = { t: "deliver", msg_id: "same-instance", from: "h:a", text: "once", hop: 0, max_hops: 6, deliver_as: "followUp", created_at: Date.now() };
 			client!.send(JSON.stringify(deliver));
 			client!.send(JSON.stringify(deliver));
-			await until(() => loaded.injections.length === 1);
+			await until(() => acks.length === 2);
+			expect(acks).toEqual(["same-instance", "same-instance"]);
 			expect(loaded.injections).toHaveLength(1);
 			await loaded.emit("session_shutdown", {}, view.ctx);
 		} finally {
@@ -726,6 +759,7 @@ describe("I4 extension", () => {
 		const view = makeContext();
 		await loaded.emit("session_start", {}, view.ctx);
 		await until(() => view.notifications.some(([text]) => text.includes("bad frame")));
+		expect(view.statuses.some(([key, text]) => key === "peer-mesh" && text?.startsWith("mesh: "))).toBe(true);
 		await loaded.emit("session_shutdown", {}, view.ctx);
 		server.stop(true);
 	});
